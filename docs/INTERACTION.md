@@ -46,4 +46,8 @@
 | 승인 작업 | Mark complete 대신 Approve · Request changes · Reject, 고른 것은 "Approved/Changes requested/Rejected" 색 바탕 | 같음(다시 누르면 pending) |
 | 마일스톤 | 제목 위 "◇ Milestone" | 같음 |
 | 하위 작업 | "Subtasks 0 / 1 +" 머리글, 맨 끝 "Add subtask" 입력 줄(Enter 로 만들고 다음 줄 유지) | 같음 |
+| 프로젝트 줄 | "Projects +"(프로젝트 찾기, Tab P), 프로젝트마다 섹션 ▾(그 프로젝트 섹션으로 옮기기)·빼기 | 같음 |
+| 태그 | ⋯ Add tags(Tab T) → 태그 찾기, 칩 × 로 빼기 | 같음(태그는 있거나 고르는 중일 때만 줄이 보임) |
+| 의존 관계 | "Add dependencies" → 작업 찾기, "⧖ Blocked by · FS ▾ ◯ 작업". 웹은 처음에 "Show hidden dependencies" 뒤에 숨기기도 함 | 찾기·붙이기·빼기 같음. FS(관계 종류) ▾ 는 없음 |
+| 협업자 "+" | 협업자 목록(빼기) + 이름·이메일로 추가 | 같음 |
 | 활동 정렬 | 기본 "Newest"(최신 위) | 구현 |

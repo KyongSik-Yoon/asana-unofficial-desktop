@@ -141,6 +141,15 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 		f.mu.Unlock()
 		data(w, `{"gid":"st9","name":"Sub","parent":{"gid":"t1","name":"A"}}`)
 	})
+	for _, op := range []string{"addProject", "removeProject", "addTag", "removeTag", "addDependencies", "removeDependencies", "addFollowers", "removeFollowers"} {
+		mux.HandleFunc("POST /tasks/t1/"+op, func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			f.mu.Lock()
+			f.posts = append(f.posts, r.URL.Path+" "+string(b))
+			f.mu.Unlock()
+			data(w, `{}`)
+		})
+	}
 	mux.HandleFunc("POST /sections/s2/addTask", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -815,6 +824,47 @@ func TestSubtaskConvertApprove(t *testing.T) {
 	}
 	if last := f.puts[len(f.puts)-1]; last != `{"data":{"approval_status":"approved","resource_subtype":"milestone"}}` {
 		t.Fatalf("put %s", last)
+	}
+}
+
+func TestTaskRelations(t *testing.T) {
+	f, _, api := newTestServer(t)
+	steps := []struct{ method, path, body string }{
+		{"POST", "/v1/tasks/t1/rel/projects", `{"gid":"p1","section_gid":"s2"}`},
+		{"DELETE", "/v1/tasks/t1/rel/projects/p1", ""},
+		{"POST", "/v1/tasks/t1/rel/tags", `{"gid":"g1"}`},
+		{"DELETE", "/v1/tasks/t1/rel/tags/g1", ""},
+		{"POST", "/v1/tasks/t1/rel/dependencies", `{"gid":"t9"}`},
+		{"DELETE", "/v1/tasks/t1/rel/dependencies/t9", ""},
+		{"POST", "/v1/tasks/t1/rel/followers", `{"gid":"u2"}`},
+		{"DELETE", "/v1/tasks/t1/rel/followers/u2", ""},
+	}
+	for _, st := range steps {
+		if code, b := doReq(t, st.method, api.URL+st.path, st.body); code != 200 || !strings.Contains(b, `"gid":"t1"`) {
+			t.Fatalf("%s %s: %d %s", st.method, st.path, code, b)
+		}
+	}
+	if code, _ := doReq(t, "POST", api.URL+"/v1/tasks/t1/rel/likes", `{"gid":"x"}`); code != 400 {
+		t.Fatalf("unknown relation must be 400")
+	}
+	if code, _ := doReq(t, "POST", api.URL+"/v1/tasks/t1/rel/tags", `{}`); code != 400 {
+		t.Fatalf("missing gid must be 400")
+	}
+	f.mu.Lock()
+	got := append([]string(nil), f.posts...)
+	f.mu.Unlock()
+	want := []string{
+		`/tasks/t1/addProject {"data":{"project":"p1","section":"s2"}}`,
+		`/tasks/t1/removeProject {"data":{"project":"p1"}}`,
+		`/tasks/t1/addTag {"data":{"tag":"g1"}}`,
+		`/tasks/t1/removeTag {"data":{"tag":"g1"}}`,
+		`/tasks/t1/addDependencies {"data":{"dependencies":["t9"]}}`,
+		`/tasks/t1/removeDependencies {"data":{"dependencies":["t9"]}}`,
+		`/tasks/t1/addFollowers {"data":{"followers":["u2"]}}`,
+		`/tasks/t1/removeFollowers {"data":{"followers":["u2"]}}`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got %q", got)
 	}
 }
 

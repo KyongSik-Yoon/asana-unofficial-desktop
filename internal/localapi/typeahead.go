@@ -33,15 +33,16 @@ type TypeaheadTask struct {
 	Assignee  *UserRef     `json:"assignee"`
 }
 
-// Typeahead always carries all three keys; types that were not requested stay empty.
+// Typeahead always carries all keys; types that were not requested stay empty.
 type Typeahead struct {
 	Users    []TypeaheadUser `json:"users"`
 	Projects []ProjectRef    `json:"projects"`
 	Tasks    []TypeaheadTask `json:"tasks"`
+	Tags     []Ref           `json:"tags"`
 }
 
 func newTypeahead() *Typeahead {
-	return &Typeahead{Users: []TypeaheadUser{}, Projects: []ProjectRef{}, Tasks: []TypeaheadTask{}}
+	return &Typeahead{Users: []TypeaheadUser{}, Projects: []ProjectRef{}, Tasks: []TypeaheadTask{}, Tags: []Ref{}}
 }
 
 // typeaheadGet fetches (ws, typ, query, count) through a 20s TTL cache + singleflight.
@@ -88,6 +89,19 @@ func (s *Server) typeaheadGet(ctx context.Context, ws, typ, query string, count 
 				return nil
 			})
 		}
+		// 태그는 "all" 에 넣지 않는다(검색 화면은 태그를 보이지 않음)
+		if typ == "tag" {
+			fns = append(fns, func() error {
+				var raw []aRef
+				if err := s.typeaheadFetch(ctx, ws, "tag", "name", query, count, &raw); err != nil {
+					return err
+				}
+				for _, t := range raw {
+					out.Tags = append(out.Tags, Ref{GID: t.GID, Name: t.Name})
+				}
+				return nil
+			})
+		}
 		if err := par(fns...); err != nil {
 			return nil, err
 		}
@@ -107,9 +121,9 @@ func (s *Server) handleTypeahead(w http.ResponseWriter, r *http.Request) {
 		typ = "all"
 	}
 	switch typ {
-	case "user", "task", "project", "all":
+	case "user", "task", "project", "tag", "all":
 	default:
-		badRequest(w, "type must be user, task, project or all")
+		badRequest(w, "type must be user, task, project, tag or all")
 		return
 	}
 	count := typeaheadDefaultCount

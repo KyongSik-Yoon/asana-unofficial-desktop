@@ -132,6 +132,8 @@ func (s *Server) Handler() http.Handler {
 	v1("POST /v1/tasks", s.handleCreateTask)
 	v1("POST /v1/tasks/{gid}/move", s.handleMoveTask)
 	v1("POST /v1/tasks/{gid}/subtasks", s.handleCreateSubtask)
+	v1("POST /v1/tasks/{gid}/rel/{rel}", s.handleTaskRelation)
+	v1("DELETE /v1/tasks/{gid}/rel/{rel}/{other}", s.handleTaskRelation)
 	v1("POST /v1/sections", s.handleCreateSection)
 	v1("PATCH /v1/sections/{gid}", s.handleRenameSection)
 	v1("DELETE /v1/sections/{gid}", s.handleDeleteSection)
@@ -426,6 +428,22 @@ func (s *Server) getTask(ctx context.Context, gid string) (*TaskDetail, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Asana 는 dependencies.name 을 펼쳐 주지 않는다 — 이름이 빈 것만 따로 받는다(보통 0~3개, 작업 캐시와 함께 저장)
+		var fns []func() error
+		for i := range t.Dependencies {
+			if t.Dependencies[i].Name != "" {
+				continue
+			}
+			dep := &t.Dependencies[i]
+			fns = append(fns, func() error {
+				var x aRef
+				if err := s.ac.Get(ctx, "/tasks/"+url.PathEscape(dep.GID), url.Values{"opt_fields": {"name"}}, &x); err == nil {
+					dep.Name = x.Name
+				}
+				return nil
+			})
+		}
+		_ = par(fns...)
 		return toDetail(t, subs, stories, s.customTypeOptions(ctx, []aTask{t}, subs)), nil
 	})
 }
@@ -747,6 +765,62 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		sec = myTaskSection(t)
 	}
 	writeJSON(w, 200, toRow(t, sec, s.customTypeOptions(ctx, []aTask{t})))
+}
+
+// taskRelations maps a relation name to the upstream add/remove endpoints and how the other gid is sent.
+var taskRelations = map[string]struct {
+	add, remove, key string
+	list             bool
+}{
+	"projects":     {"addProject", "removeProject", "project", false},
+	"tags":         {"addTag", "removeTag", "tag", false},
+	"dependencies": {"addDependencies", "removeDependencies", "dependencies", true},
+	"followers":    {"addFollowers", "removeFollowers", "followers", true},
+}
+
+// handleTaskRelation attaches (POST body {gid, section_gid?}) or detaches (DELETE …/{other}) a project, tag,
+// dependency or follower, then returns the fresh TaskDetail. section_gid only applies to projects.
+func (s *Server) handleTaskRelation(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	rel, ok := taskRelations[r.PathValue("rel")]
+	if !ok {
+		badRequest(w, "relation must be projects, tags, dependencies or followers")
+		return
+	}
+	other, op := r.PathValue("other"), rel.remove
+	var body struct {
+		GID        string `json:"gid"`
+		SectionGID string `json:"section_gid"`
+	}
+	if r.Method == http.MethodPost {
+		op = rel.add
+		if err := decodeBody(r, &body); err != nil || body.GID == "" {
+			badRequest(w, "gid is required")
+			return
+		}
+		other = body.GID
+	}
+	data := map[string]any{}
+	if rel.list {
+		data[rel.key] = []string{other}
+	} else {
+		data[rel.key] = other
+	}
+	if op == "addProject" && body.SectionGID != "" {
+		data["section"] = body.SectionGID
+	}
+	err := s.ac.Post(r.Context(), "/tasks/"+url.PathEscape(gid)+"/"+op, nil, data, nil)
+	s.invalidateMutation(gid)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	d, err := s.getTask(r.Context(), gid)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, d)
 }
 
 // handleCreateSubtask adds a subtask at the end: POST /tasks/{gid}/subtasks {"data":{name}} → TaskRow.

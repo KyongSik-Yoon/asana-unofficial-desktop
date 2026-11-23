@@ -750,3 +750,40 @@ fn pane_subtask_input_and_approval_buttons() {
     assert!(ui.find("Mark complete").is_err());
     assert!(ui.find("This approval is private to you.").is_ok());
 }
+
+#[test]
+fn pane_pickers_projects_tags_deps_followers() {
+    use crate::ipc::{Membership, ProjectRef, Typeahead, TypeaheadTask};
+    let mut app = with_pane("default_task");
+    if let Some(d) = app.details.get_mut("t1") {
+        d.memberships = vec![Membership { project: ProjectRef { gid: "p1".into(), name: "Alpha".into(), ..Default::default() }, section: Some(Ref { gid: "ps1".into(), name: "Doing".into() }) }];
+    }
+    // Tab+P → 프로젝트 찾기, 결과를 눌러 붙이기(이미 붙은 Alpha 는 결과에서 빠짐)
+    let _ = app.update(Message::TabKey(true));
+    key(&mut app, Key::Character("p".into()), keyboard::Modifiers::empty());
+    let _ = app.update(Message::TabKey(false));
+    assert_eq!(app.pane_picker.as_ref().map(|p| p.kind), Some(crate::PickKind::Projects));
+    let seq = 1;
+    let res = Typeahead {
+        projects: vec![ProjectRef { gid: "p1".into(), name: "Alpha".into(), ..Default::default() }, ProjectRef { gid: "p2".into(), name: "Beta".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    let _ = app.update(Message::PanePickerResults(seq, Ok(res)));
+    let msgs = press(&app, "Beta");
+    assert!(msgs.iter().any(|m| matches!(m, Message::PanePick(crate::PickKind::Projects, g) if g == "p2")), "{msgs:?}");
+    // 섹션 ▾ → 그 프로젝트 섹션으로 옮기기
+    let _ = app.update(Message::ClosePanePicker);
+    app.projects.insert("p1".into(), TaskList { gid: "p1".into(), sections: vec![Ref { gid: "ps1".into(), name: "Doing".into() }, Ref { gid: "ps2".into(), name: "Done".into() }], ..Default::default() });
+    click(&mut app, "Doing");
+    assert_eq!(app.pane_section_menu.as_deref(), Some("p1"));
+    let msgs = press(&app, "Done");
+    assert!(msgs.iter().any(|m| matches!(m, Message::PaneMoveSection(t, s) if t == "t1" && s == "ps2")), "{msgs:?}");
+    // 의존 관계 찾기
+    let _ = app.update(Message::PaneSectionMenu(None));
+    click(&mut app, "Add dependencies");
+    assert_eq!(app.pane_picker.as_ref().map(|p| p.kind), Some(crate::PickKind::Deps));
+    let res = Typeahead { tasks: vec![TypeaheadTask { gid: "t9".into(), name: "Blocker".into(), ..Default::default() }], ..Default::default() };
+    let _ = app.update(Message::PanePickerResults(app.pane_picker.as_ref().unwrap().seq_for_test(), Ok(res)));
+    let msgs = press(&app, "Blocker");
+    assert!(msgs.iter().any(|m| matches!(m, Message::PanePick(crate::PickKind::Deps, g) if g == "t9")), "{msgs:?}");
+}

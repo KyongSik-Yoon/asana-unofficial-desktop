@@ -85,19 +85,19 @@ type CustomField struct {
 
 type TaskDetail struct {
 	TaskRow
-	Notes        string        `json:"notes"`
-	HTMLNotes    string        `json:"html_notes"`
+	Notes     string `json:"notes"`
+	HTMLNotes string `json:"html_notes"`
 	// ApprovalStatus: approval tasks only (pending | approved | rejected | changes_requested), else ""
-	ApprovalStatus string `json:"approval_status"`
-	Followers    []UserRef     `json:"followers"` // uncapped; shadows TaskRow.Followers
-	CustomType   *CustomType   `json:"custom_type"`
-	PermalinkURL string        `json:"permalink_url"`
-	Memberships  []Membership  `json:"memberships"`
-	Tags         []Ref         `json:"tags"`
-	CustomFields []CustomField `json:"custom_fields"`
-	Dependencies []Ref         `json:"dependencies"`
-	Subtasks     []TaskRow     `json:"subtasks"`
-	Stories      []Story       `json:"stories"`
+	ApprovalStatus string        `json:"approval_status"`
+	Followers      []UserRef     `json:"followers"` // uncapped; shadows TaskRow.Followers
+	CustomType     *CustomType   `json:"custom_type"`
+	PermalinkURL   string        `json:"permalink_url"`
+	Memberships    []Membership  `json:"memberships"`
+	Tags           []Ref         `json:"tags"`
+	CustomFields   []CustomField `json:"custom_fields"`
+	Dependencies   []Ref         `json:"dependencies"`
+	Subtasks       []TaskRow     `json:"subtasks"`
+	Stories        []Story       `json:"stories"`
 }
 
 type WorkObject struct {

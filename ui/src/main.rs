@@ -204,6 +204,50 @@ fn strip_block_prefix(line: &str) -> &str {
     }
 }
 
+/// 태스크 패널에서 붙이는 것(웹: Projects +, Tags, Add dependencies, 협업자 +)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickKind {
+    Projects,
+    Tags,
+    Deps,
+    Followers,
+}
+
+impl PickKind {
+    pub fn rel(self) -> &'static str {
+        match self {
+            PickKind::Projects => "projects",
+            PickKind::Tags => "tags",
+            PickKind::Deps => "dependencies",
+            PickKind::Followers => "followers",
+        }
+    }
+
+    fn typeahead(self) -> &'static str {
+        match self {
+            PickKind::Projects => "project",
+            PickKind::Tags => "tag",
+            PickKind::Deps => "task",
+            PickKind::Followers => "user",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PanePicker {
+    pub kind: PickKind,
+    pub query: String,
+    pub results: Option<ipc::Typeahead>,
+    seq: u64,
+}
+
+#[cfg(test)]
+impl PanePicker {
+    pub fn seq_for_test(&self) -> u64 {
+        self.seq
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct AssigneePicker {
     pub gid: String,
@@ -252,6 +296,9 @@ pub struct App {
     /// 태스크 패널 ⋯ 메뉴, 패널 안 하위 작업 입력
     pub pane_menu: bool,
     pub subtask_input: Option<String>,
+    pub pane_picker: Option<PanePicker>,
+    /// 프로젝트 줄의 섹션 ▾ 가 열린 프로젝트
+    pub pane_section_menu: Option<String>,
     /// 열 머리글에 마우스가 올라간 열(Some(None) = 이름 열)
     pub header_hover: Option<Option<viewopts::ColId>>,
     /// 이 작업 바로 아래에 새 작업 입력 줄(웹: 이름 편집 중 Enter)
@@ -393,6 +440,16 @@ pub enum Message {
     StartAddSection(SecPos),
     StartAddTop(String),
     PaneMenu(bool),
+    OpenPanePicker(PickKind),
+    PanePickerQuery(String),
+    PanePickerResults(u64, Result<ipc::Typeahead, String>),
+    PanePick(PickKind, String),
+    RemoveRel(PickKind, String),
+    ClosePanePicker,
+    PaneSectionMenu(Option<String>),
+    /// 패널 프로젝트 줄에서 섹션 바꾸기(작업, 섹션)
+    PaneMoveSection(String, String),
+    RelDone(String, Result<(), String>),
     /// 웹 "Convert to"(작업·마일스톤·승인)
     Convert(String, &'static str),
     /// 승인 작업: Approve · Request changes · Reject
@@ -487,6 +544,8 @@ impl App {
             header_hover: None,
             pane_menu: false,
             subtask_input: None,
+            pane_picker: None,
+            pane_section_menu: None,
             adding_after: None,
             renaming: None,
             hovered: None,
@@ -743,6 +802,14 @@ impl App {
         Task::perform(ipc::move_task(gid, section, before, after), Message::Moved)
     }
 
+    fn fetch_pane_picker(&mut self) -> Task<Message> {
+        let ws = self.workspace();
+        let Some(p) = self.pane_picker.as_mut() else { return Task::none() };
+        p.seq += 1;
+        let (seq, q, kind) = (p.seq, p.query.clone(), p.kind.typeahead());
+        Task::perform(ipc::typeahead(ws, kind, q), move |r| Message::PanePickerResults(seq, r))
+    }
+
     fn fetch_assignees(&mut self) -> Task<Message> {
         let ws = self.workspace();
         let Some(p) = self.assignee_picker.as_mut() else { return Task::none() };
@@ -935,6 +1002,8 @@ impl App {
                 let flush = self.flush_draft();
                 self.pane_menu = false;
                 self.subtask_input = None;
+                self.pane_picker = None;
+                self.pane_section_menu = None;
                 self.tab_mut().pane = Some(gid.clone());
                 self.tab_mut().selected = Some(gid.clone());
                 if let Some(d) = self.details.get(&gid).cloned() {
@@ -1138,6 +1207,65 @@ impl App {
             Message::PaneMenu(open) => {
                 self.pane_menu = open;
                 Task::none()
+            }
+            Message::OpenPanePicker(kind) => {
+                self.pane_menu = false;
+                if self.tab().pane.is_none() {
+                    return Task::none();
+                }
+                self.pane_picker = Some(PanePicker { kind, query: String::new(), results: None, seq: 0 });
+                Task::batch([self.fetch_pane_picker(), iced::widget::operation::focus(pane::PICKER_ID)])
+            }
+            Message::PanePickerQuery(q) => {
+                if let Some(p) = self.pane_picker.as_mut() {
+                    p.query = q;
+                }
+                self.fetch_pane_picker()
+            }
+            Message::PanePickerResults(seq, r) => {
+                if let Some(p) = self.pane_picker.as_mut()
+                    && p.seq == seq
+                    && let Ok(t) = r
+                {
+                    let photos: Vec<Option<String>> = t.users.iter().map(|u| u.photo.clone()).collect();
+                    p.results = Some(t);
+                    return self.want_images(photos.iter().map(|x| x.as_deref()));
+                }
+                Task::none()
+            }
+            Message::ClosePanePicker => {
+                self.pane_picker = None;
+                Task::none()
+            }
+            Message::PanePick(kind, other) => {
+                self.pane_picker = None;
+                let Some(gid) = self.tab().pane.clone() else { return Task::none() };
+                let g = gid.clone();
+                Task::perform(ipc::task_rel_add(gid, kind.rel(), other), move |r| Message::PatchedReload(g.clone(), r))
+            }
+            Message::RemoveRel(kind, other) => {
+                let Some(gid) = self.tab().pane.clone() else { return Task::none() };
+                let g = gid.clone();
+                Task::perform(ipc::task_rel_remove(gid, kind.rel(), other), move |r| Message::PatchedReload(g.clone(), r))
+            }
+            Message::PaneSectionMenu(p) => {
+                self.pane_section_menu = p.clone();
+                // 섹션 목록이 없으면 그 프로젝트를 읽는다(캐시)
+                match p.filter(|g| !self.projects.contains_key(g)) {
+                    Some(g) => Task::perform(ipc::project(g.clone()), move |r| Message::ProjectLoaded(g.clone(), r)),
+                    None => Task::none(),
+                }
+            }
+            Message::PaneMoveSection(task, section) => {
+                self.pane_section_menu = None;
+                let t = task.clone();
+                Task::perform(ipc::move_task(task, section, None, None), move |r| Message::RelDone(t.clone(), r))
+            }
+            Message::RelDone(gid, r) => {
+                if let Err(e) = r {
+                    self.toast = Some(e);
+                }
+                Task::batch([self.load_task(gid), self.load_page()])
             }
             Message::Convert(gid, kind) => {
                 self.pane_menu = false;
@@ -2097,6 +2225,11 @@ impl App {
                         self.pane_menu = false;
                         self.update(Message::StartSubtask)
                     }
+                    "p3-followers" => {
+                        self.subtask_input = None;
+                        self.update(Message::OpenPanePicker(PickKind::Followers))
+                    }
+                    "p4-projects" => self.update(Message::OpenPanePicker(PickKind::Projects)),
                     "v0-open" | "p0-open" => match std::env::var("ASANA_UI_WATCH_TASK") {
                         Ok(g) => self.update(Message::OpenTask(g)),
                         Err(_) => Task::none(),
@@ -2361,6 +2494,8 @@ impl App {
                     "m" => Some(Message::AssignMe),
                     "n" => Some(Message::StartAddSection(SecPos::Top)),
                     "s" => Some(Message::StartSubtask),
+                    "p" => Some(Message::OpenPanePicker(PickKind::Projects)),
+                    "t" => Some(Message::OpenPanePicker(PickKind::Tags)),
                     "k" => Some(Message::ToggleLike),
                     "c" => Some(Message::FocusComment),
                     "r" => Some(Message::FocusDescription),
@@ -2471,6 +2606,10 @@ impl App {
                     Task::none()
                 } else if self.renaming.is_some() {
                     self.renaming = None;
+                    Task::none()
+                } else if self.pane_picker.is_some() || self.pane_section_menu.is_some() {
+                    self.pane_picker = None;
+                    self.pane_section_menu = None;
                     Task::none()
                 } else if self.pane_menu {
                     self.pane_menu = false;

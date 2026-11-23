@@ -14,8 +14,127 @@ pub const COMMENT_ID: &str = "comment-editor";
 pub const NOTES_ID: &str = "notes-editor";
 pub const ASSIGNEE_ID: &str = "assignee-input";
 pub const SUBTASK_INPUT_ID: &str = "subtask-input";
+pub const PICKER_ID: &str = "pane-picker-input";
 
-/// 웹 태스크 ⋯ 메뉴(2026-11-24 실측). 공개 API 가 없는 항목(후속 작업·중복 병합·AI·인쇄·공개 전환·태그·프로젝트·첨부)은
+/// 패널에서 붙일 것을 찾는 팝업(입력 + 결과). 이미 붙은 것은 결과에서 뺀다.
+fn picker_popup<'a>(app: &'a App, d: &'a TaskDetail) -> Option<Element<'a, Message>> {
+    use crate::PickKind;
+    let p = app.pane_picker.as_ref()?;
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let ph = match (p.kind, ko) {
+        (PickKind::Projects, false) => "Add task to a project",
+        (PickKind::Projects, true) => "프로젝트에 작업 추가",
+        (PickKind::Tags, false) => "Add a tag",
+        (PickKind::Tags, true) => "태그 추가",
+        (PickKind::Deps, false) => "Search for a task",
+        (PickKind::Deps, true) => "작업 찾기",
+        (PickKind::Followers, false) => "Add a collaborator by name or email",
+        (PickKind::Followers, true) => "이름이나 이메일로 협업자 추가",
+    };
+    let input = iced::widget::text_input(ph, &p.query)
+        .id(PICKER_ID)
+        .on_input(Message::PanePickerQuery)
+        .size(14)
+        .padding([6, 10])
+        .font(theme::regular())
+        .style(move |_, _| iced::widget::text_input::Style {
+            background: Background::Color(pal.bg),
+            border: Border { radius: 6.0.into(), width: 1.0, color: pal.primary_bg },
+            icon: pal.icon,
+            placeholder: pal.text_disabled,
+            value: pal.text,
+            selection: pal.selected_bg,
+        });
+    let row_btn = |content: Element<'a, Message>, msg: Message| -> Element<'a, Message> {
+        button(content).on_press(msg).width(Length::Fill).height(Length::Fixed(36.0)).padding([0, 8]).style(widgets::ghost_style(pal, 6.0, pal.text)).into()
+    };
+    let mut list = column![].spacing(0);
+    // 협업자: 지금 협업자(×로 빼기)를 먼저(웹 "Collaborators" 상자)
+    if p.kind == PickKind::Followers {
+        for f in &d.row.followers {
+            list = list.push(
+                row![app.avatar(&f.gid, &f.name, f.photo.as_deref(), 24.0), t(ellipsize(&f.name, 28), ty::BODY, pal.text, theme::regular()), space::horizontal(), icon_button(pal, Icon::Close, 12.0, 24.0, Message::RemoveRel(PickKind::Followers, f.gid.clone()))]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .height(Length::Fixed(36.0))
+                    .padding([0, 8]),
+            );
+        }
+        list = list.push(widgets::divider(pal.border));
+    }
+    match &p.results {
+        None => list = list.push(container(t(app.s.loading, ty::SMALL, pal.text_weak, theme::regular())).padding(8)),
+        Some(r) => match p.kind {
+            PickKind::Projects => {
+                for x in r.projects.iter().filter(|x| !d.memberships.iter().any(|m| m.project.gid == x.gid)) {
+                    list = list.push(row_btn(row![widgets::swatch(x.color.as_deref(), 12.0, 3.0), t(ellipsize(&x.name, 34), ty::BODY, pal.text, theme::regular())].spacing(8).align_y(Alignment::Center).height(Length::Fill).into(), Message::PanePick(PickKind::Projects, x.gid.clone())));
+                }
+            }
+            PickKind::Tags => {
+                for x in r.tags.iter().filter(|x| !d.tags.iter().any(|g| g.gid == x.gid)) {
+                    list = list.push(row_btn(row![Icon::Customize.view(14.0, pal.icon), t(ellipsize(&x.name, 34), ty::BODY, pal.text, theme::regular())].spacing(8).align_y(Alignment::Center).height(Length::Fill).into(), Message::PanePick(PickKind::Tags, x.gid.clone())));
+                }
+            }
+            PickKind::Deps => {
+                for x in r.tasks.iter().filter(|x| x.gid != d.row.gid && !d.dependencies.iter().any(|g| g.gid == x.gid)) {
+                    let proj = x.projects.first().map(|p| p.name.clone()).unwrap_or_default();
+                    list = list.push(row_btn(
+                        row![
+                            (if x.completed { Icon::CheckCircleFilled } else { Icon::CheckCircle }).view(14.0, pal.icon),
+                            t(ellipsize(&x.name, 30), ty::BODY, pal.text, theme::regular()),
+                            space::horizontal(),
+                            t(ellipsize(&proj, 14), ty::SMALL, pal.text_weak, theme::regular())
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .height(Length::Fill)
+                        .into(),
+                        Message::PanePick(PickKind::Deps, x.gid.clone()),
+                    ));
+                }
+            }
+            PickKind::Followers => {
+                for x in r.users.iter().filter(|x| !d.row.followers.iter().any(|f| f.gid == x.gid)) {
+                    list = list.push(row_btn(
+                        row![app.avatar(&x.gid, &x.name, x.photo.as_deref(), 24.0), t(ellipsize(&x.name, 22), ty::BODY, pal.text, theme::regular()), t(x.email.clone().unwrap_or_default(), ty::SMALL, pal.text_weak, theme::regular())]
+                            .spacing(8)
+                            .align_y(Alignment::Center)
+                            .height(Length::Fill)
+                            .into(),
+                        Message::PanePick(PickKind::Followers, x.gid.clone()),
+                    ));
+                }
+            }
+        },
+    }
+    Some(container(column![input, list].spacing(6).padding(8)).width(Length::Fixed(360.0)).style(widgets::menu_style(pal)).into())
+}
+
+/// 프로젝트 줄 섹션 ▾ 목록(그 프로젝트의 섹션, 고르면 옮김)
+fn section_dropdown<'a>(app: &'a App, task: &str, project: &str, current: Option<&str>) -> Element<'a, Message> {
+    let pal = app.pal;
+    let mut col = column![].spacing(0).padding(4);
+    match app.projects.get(project) {
+        None => col = col.push(container(t(app.s.loading, ty::SMALL, pal.text_weak, theme::regular())).padding(8)),
+        Some(l) => {
+            for sec in &l.sections {
+                let on = current == Some(sec.gid.as_str());
+                col = col.push(
+                    button(row![container(if on { Element::from(Icon::Check.view(12.0, pal.text)) } else { space().width(12).into() }).width(Length::Fixed(14.0)), t(ellipsize(&sec.name, 30), ty::BODY, pal.text, theme::regular())].spacing(8).align_y(Alignment::Center).height(Length::Fill))
+                        .on_press(Message::PaneMoveSection(task.to_string(), sec.gid.clone()))
+                        .width(Length::Fill)
+                        .height(Length::Fixed(32.0))
+                        .padding([0, 8])
+                        .style(widgets::ghost_style(pal, 6.0, pal.text)),
+                );
+            }
+        }
+    }
+    container(col).width(Length::Fixed(260.0)).style(widgets::menu_style(pal)).into()
+}
+
+/// 웹 태스크 ⋯ 메뉴(2026-11-24 실측). 공개 API 가 없는 항목(후속 작업·중복 병합·AI·인쇄·공개 전환·첨부)은
 /// 브라우저로 연다.
 fn task_menu<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     let pal = app.pal;
@@ -39,9 +158,9 @@ fn task_menu<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     let sep = || -> Element<'a, Message> { container(widgets::divider(pal.border)).padding([4, 0]).into() };
     let kind = d.row.resource_subtype.as_str();
     let mut col = column![
-        item(Icon::Clipboard, "Add to projects", "프로젝트에 추가", &["Tab", "P"], web.clone(), false),
+        item(Icon::Clipboard, "Add to projects", "프로젝트에 추가", &["Tab", "P"], Message::OpenPanePicker(crate::PickKind::Projects), false),
         item(Icon::Subtask, "Add subtask", "하위 작업 추가", &["Tab", "S"], Message::StartSubtask, false),
-        item(Icon::Customize, "Add tags", "태그 추가", &["Tab", "T"], web.clone(), false),
+        item(Icon::Customize, "Add tags", "태그 추가", &["Tab", "T"], Message::OpenPanePicker(crate::PickKind::Tags), false),
         item(Icon::Attach, "Attach files", "파일 첨부", &[], web.clone(), false),
         item(Icon::CheckCircle, "Create follow-up task", "후속 작업 만들기", &["Shift", "Tab", "F"], web.clone(), false),
         item(Icon::Copy, "Merge duplicate tasks", "중복 작업 병합", &["Shift", "Tab", "D"], web.clone(), false),
@@ -284,13 +403,19 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
             avatars = avatars.push(app.avatar(&f.gid, &f.name, f.photo.as_deref(), 24.0));
         }
     }
-    avatars = avatars.push(
-        container(Icon::Plus.view(12.0, pal.icon)).center(Length::Fixed(24.0)).style(move |_| container::Style {
-            background: Some(Background::Color(pal.bg)),
+    // 웹: 협업자 아바타 옆 "+" → 협업자 추가·빼기
+    let plus = button(container(Icon::Plus.view(12.0, pal.icon)).center(Length::Fill))
+        .on_press(Message::OpenPanePicker(crate::PickKind::Followers))
+        .width(Length::Fixed(24.0))
+        .height(Length::Fixed(24.0))
+        .padding(0)
+        .style(move |_, st| button::Style {
+            background: Some(Background::Color(if matches!(st, button::Status::Hovered) { pal.bg_hover } else { pal.bg })),
             border: Border { radius: 12.0.into(), width: 1.0, color: pal.border_hover },
             ..Default::default()
-        }),
-    );
+        });
+    let followers_open = app.pane_picker.as_ref().is_some_and(|p| p.kind == crate::PickKind::Followers);
+    avatars = avatars.push(crate::popover::popover(plus, detail.filter(|_| followers_open).and_then(|d| picker_popup(app, d)), Message::ClosePanePicker));
     let share = button(row![Icon::Users.view(12.0, pal.text), t(s.share, ty::SMALL, pal.text, theme::regular())].spacing(4).align_y(Alignment::Center).height(Length::Fill))
         .on_press(Message::OpenUrl(permalink.clone()))
         .height(Length::Fixed(28.0))
@@ -459,10 +584,9 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     )
     .into();
 
+    use crate::PickKind;
+    let picking = |k: PickKind| app.pane_picker.as_ref().is_some_and(|p| p.kind == k);
     let mut projects = column![].spacing(4);
-    if d.memberships.is_empty() {
-        projects = projects.push(weak(app, "—"));
-    }
     for m in &d.memberships {
         let mut r = row![
             widgets::swatch(m.project.color.as_deref(), 12.0, 3.0),
@@ -473,30 +597,73 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        if let Some(sec) = &m.section {
-            r = r.push(
-                row![t(ellipsize(&sec.name, 24), ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronDown.view(12.0, pal.icon)]
-                    .spacing(2)
-                    .align_y(Alignment::Center),
-            );
-        }
+        // 웹: 섹션 이름 ▾ → 그 프로젝트의 섹션으로 옮기기
+        let open = app.pane_section_menu.as_deref() == Some(m.project.gid.as_str());
+        let sec_name = m.section.as_ref().map(|x| x.name.clone()).unwrap_or_else(|| if app.lang == crate::i18n::Lang::Ko { "섹션 없음".into() } else { "Untitled section".into() });
+        let chip = button(row![t(ellipsize(&sec_name, 24), ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronDown.view(12.0, pal.icon)].spacing(2).align_y(Alignment::Center))
+            .on_press(Message::PaneSectionMenu(if open { None } else { Some(m.project.gid.clone()) }))
+            .padding([2, 6])
+            .style(widgets::ghost_style(pal, 4.0, pal.text_weak));
+        r = r.push(crate::popover::popover(chip, open.then(|| section_dropdown(app, &d.row.gid, &m.project.gid, m.section.as_ref().map(|x| x.gid.as_str()))), Message::PaneSectionMenu(None)));
+        r = r.push(icon_button(pal, Icon::Close, 12.0, 22.0, Message::RemoveRel(PickKind::Projects, m.project.gid.clone())));
         projects = projects.push(r);
     }
+    let add_project = crate::popover::popover(
+        icon_button(pal, Icon::Plus, 14.0, 24.0, Message::OpenPanePicker(PickKind::Projects)),
+        if picking(PickKind::Projects) { picker_popup(app, d) } else { None },
+        Message::ClosePanePicker,
+    );
+    let projects_label = row![t(s.col_projects, ty::SMALL, pal.text_weak, theme::regular()), add_project].spacing(2).align_y(Alignment::Center);
+
+    // 태그: 있거나 고르는 중이면 줄을 보인다(웹 Tab+T)
+    let tags: Option<Element<Message>> = (!d.tags.is_empty() || picking(PickKind::Tags)).then(|| {
+        let mut r = row![].spacing(6).align_y(Alignment::Center);
+        for g in &d.tags {
+            r = r.push(
+                container(row![t(ellipsize(&g.name, 20), ty::SMALL, pal.text, theme::regular()), icon_button(pal, Icon::Close, 10.0, 18.0, Message::RemoveRel(PickKind::Tags, g.gid.clone()))].spacing(2).align_y(Alignment::Center))
+                    .padding(Padding { left: 8.0, right: 2.0, top: 2.0, bottom: 2.0 })
+                    .style(move |_| container::Style { background: Some(Background::Color(pal.bg_medium)), border: Border { radius: 12.0.into(), ..Border::default() }, ..Default::default() }),
+            );
+        }
+        r = r.push(crate::popover::popover(
+            icon_button(pal, Icon::Plus, 14.0, 24.0, Message::OpenPanePicker(PickKind::Tags)),
+            if picking(PickKind::Tags) { picker_popup(app, d) } else { None },
+            Message::ClosePanePicker,
+        ));
+        field(app, if app.lang == crate::i18n::Lang::Ko { "태그" } else { "Tags" }, r.into())
+    });
+
+    // 의존 관계: 목록(× 빼기) + "Add dependencies"
+    let mut deps = column![].spacing(2);
+    for x in &d.dependencies {
+        deps = deps.push(
+            row![
+                // 웹: "⧖ Blocked by · ◯ 작업"
+                Icon::Clock.view(12.0, pal.text_weak),
+                t(if app.lang == crate::i18n::Lang::Ko { "선행 작업" } else { "Blocked by" }, ty::SMALL, pal.text_weak, theme::regular()),
+                Icon::CheckCircle.view(14.0, pal.icon),
+                button(t(ellipsize(&x.name, 40), ty::BODY, pal.text, theme::regular())).on_press(Message::OpenTask(x.gid.clone())).padding(0).style(row_style(Color::TRANSPARENT, None)),
+                icon_button(pal, Icon::Close, 12.0, 22.0, Message::RemoveRel(PickKind::Deps, x.gid.clone())),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+    }
+    deps = deps.push(crate::popover::popover(
+        button(t(s.add_dependencies, ty::BODY, pal.text_weak, theme::regular())).on_press(Message::OpenPanePicker(PickKind::Deps)).padding([2, 4]).style(widgets::ghost_style(pal, 4.0, pal.text_weak)),
+        if picking(PickKind::Deps) { picker_popup(app, d) } else { None },
+        Message::ClosePanePicker,
+    ));
 
     let mut fields = column![
         field(app, s.assignee, assignee),
         field(app, s.due_date, due),
-        row![container(t(s.col_projects, ty::SMALL, pal.text_weak, theme::regular())).width(Length::Fixed(120.0)).padding(Padding { top: 9.0, ..Padding::ZERO }), projects.padding([8, 0])],
-        field(
-            app,
-            s.dependencies,
-            if d.dependencies.is_empty() {
-                weak(app, s.add_dependencies)
-            } else {
-                column(d.dependencies.iter().map(|x| t(ellipsize(&x.name, 50), ty::BODY, pal.text, theme::regular()).into())).into()
-            },
-        ),
+        row![container(t(s.dependencies, ty::SMALL, pal.text, theme::regular())).width(Length::Fixed(128.0)).padding(Padding { top: 10.0, ..Padding::ZERO }), deps.padding([6, 0])],
+        row![container(projects_label).width(Length::Fixed(128.0)).padding(Padding { top: 6.0, ..Padding::ZERO }), projects.padding([8, 0])],
     ];
+    if let Some(tg) = tags {
+        fields = fields.push(tg);
+    }
     let visible_fields: Vec<_> = d.custom_fields.iter().collect();
     if !visible_fields.is_empty() {
         let mut box_ = column![].spacing(0);

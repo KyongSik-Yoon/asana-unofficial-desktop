@@ -323,6 +323,8 @@ pub struct Typeahead {
     pub projects: Vec<ProjectRef>,
     #[serde(default)]
     pub tasks: Vec<TypeaheadTask>,
+    #[serde(default)]
+    pub tags: Vec<Ref>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -579,6 +581,16 @@ pub async fn create_section(project_gid: String, name: String, insert_before: Op
     }
     let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
     json("POST", "/v1/sections", Some(&bytes)).await
+}
+
+/// 작업에 프로젝트·태그·의존 관계·협업자를 붙인다(rel = projects|tags|dependencies|followers)
+pub async fn task_rel_add(gid: String, rel: &'static str, other: String) -> Result<TaskDetail, String> {
+    let bytes = serde_json::to_vec(&serde_json::json!({ "gid": other })).map_err(|e| e.to_string())?;
+    json("POST", &format!("/v1/tasks/{}/rel/{rel}", enc(&gid)), Some(&bytes)).await
+}
+
+pub async fn task_rel_remove(gid: String, rel: &'static str, other: String) -> Result<TaskDetail, String> {
+    json("DELETE", &format!("/v1/tasks/{}/rel/{rel}/{}", enc(&gid), enc(&other)), None).await
 }
 
 pub async fn create_subtask(parent: String, name: String) -> Result<TaskRow, String> {
