@@ -22,18 +22,20 @@ import (
 const (
 	taskRowFields = "gid,name,completed,completed_at,due_on,due_at,start_on,resource_subtype," +
 		"assignee.gid,assignee.name,assignee.photo.image_60x60,assignee_section.gid," +
-		"projects.gid,projects.name,projects.color,num_subtasks,num_likes,liked,parent.gid,parent.name," +
-		"memberships.project.gid,memberships.section.gid"
+		"projects.gid,projects.name,projects.color,projects.icon,num_subtasks,num_likes,liked,parent.gid,parent.name," +
+		"memberships.project.gid,memberships.section.gid," +
+		"custom_type_status_option.name,custom_type_status_option.color,followers.gid,followers.name,followers.photo.image_60x60"
 	taskDetailFields = taskRowFields + ",notes,html_notes,created_at,modified_at," +
 		"created_by.gid,created_by.name,created_by.photo.image_60x60," +
-		"followers.gid,followers.name,followers.photo.image_60x60,permalink_url," +
-		"memberships.project.name,memberships.project.color,memberships.section.name," +
+		"permalink_url,custom_type.name," +
+		"memberships.project.name,memberships.project.color,memberships.project.icon,memberships.section.name," +
 		"tags.gid,tags.name,custom_fields.gid,custom_fields.name,custom_fields.type,custom_fields.display_value," +
 		"custom_fields.enum_value.color,dependencies.gid,dependencies.name"
 	storyFields = "gid,type,resource_subtype,text,html_text,created_at,created_by.gid,created_by.name," +
 		"created_by.photo.image_60x60,num_likes,liked"
 	notifFields = "created_at,is_read,created_by.gid,created_by.name,created_by.photo.image_60x60,story.gid," +
-		"story_resource_subtype,work_objects.gid,work_objects.name,work_objects.resource_type"
+		"story.text,story_resource_subtype,work_objects.gid,work_objects.name,work_objects.resource_type," +
+		"work_objects.projects.name,work_objects.projects.color,work_objects.projects.icon"
 
 	maxListItems    = 500
 	recentCompleted = 7 * 24 * time.Hour
@@ -257,7 +259,7 @@ func (s *Server) getSidebar(ctx context.Context, ws string) (*Sidebar, error) {
 		err := par(
 			func() (err error) {
 				favs, err = asana.GetAll[aProject](ctx, s.ac, "/users/me/favorites", url.Values{
-					"resource_type": {"project"}, "workspace": {ws}, "opt_fields": {"gid,name,color"}}, 100)
+					"resource_type": {"project"}, "workspace": {ws}, "opt_fields": {"gid,name,color,icon"}}, 100)
 				return
 			},
 			func() error {
@@ -286,7 +288,7 @@ func (s *Server) getSidebar(ctx context.Context, ws string) (*Sidebar, error) {
 				sem <- struct{}{}
 				defer func() { <-sem }()
 				perTeam[i], err = asana.GetAll[aProject](ctx, s.ac, "/teams/"+t.GID+"/projects", url.Values{
-					"archived": {"false"}, "opt_fields": {"gid,name,color"}}, 50)
+					"archived": {"false"}, "opt_fields": {"gid,name,color,icon"}}, 50)
 				return
 			}
 		}
@@ -362,7 +364,7 @@ func (s *Server) getProject(ctx context.Context, gid string) (*ProjectView, erro
 		var tasks []aTask
 		err := par(
 			func() error {
-				return s.ac.Get(ctx, "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {"gid,name,color,permalink_url"}}, &p)
+				return s.ac.Get(ctx, "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {"gid,name,color,icon,permalink_url"}}, &p)
 			},
 			func() (err error) {
 				secs, err = asana.GetAll[aRef](ctx, s.ac, "/projects/"+url.PathEscape(gid)+"/sections", url.Values{"opt_fields": {"gid,name"}}, maxListItems)
@@ -377,7 +379,7 @@ func (s *Server) getProject(ctx context.Context, gid string) (*ProjectView, erro
 		if err != nil {
 			return nil, err
 		}
-		out := &ProjectView{GID: p.GID, Name: p.Name, Color: p.Color, PermalinkURL: p.PermalinkURL,
+		out := &ProjectView{GID: p.GID, Name: p.Name, Color: p.Color, Icon: p.Icon, PermalinkURL: p.PermalinkURL,
 			Sections: refs(secs), Tasks: make([]TaskRow, 0, len(tasks))}
 		for _, t := range tasks {
 			out.Tasks = append(out.Tasks, toRow(t, sectionIn(t, gid)))

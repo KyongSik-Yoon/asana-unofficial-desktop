@@ -19,24 +19,39 @@ type ProjectRef struct {
 	GID   string  `json:"gid"`
 	Name  string  `json:"name"`
 	Color *string `json:"color"`
+	Icon  *string `json:"icon"`
 }
 
+type CustomStatus struct {
+	Name  string `json:"name"`
+	Color string `json:"color"`
+}
+
+type CustomType struct {
+	Name string `json:"name"`
+}
+
+// maxRowFollowers caps TaskRow.Followers (list Collaborators column).
+const maxRowFollowers = 8
+
 type TaskRow struct {
-	GID             string       `json:"gid"`
-	Name            string       `json:"name"`
-	Completed       bool         `json:"completed"`
-	CompletedAt     *string      `json:"completed_at"`
-	DueOn           *string      `json:"due_on"`
-	DueAt           *string      `json:"due_at"`
-	StartOn         *string      `json:"start_on"`
-	ResourceSubtype string       `json:"resource_subtype"`
-	Assignee        *UserRef     `json:"assignee"`
-	SectionGID      *string      `json:"section_gid"`
-	Projects        []ProjectRef `json:"projects"`
-	NumSubtasks     int          `json:"num_subtasks"`
-	NumLikes        int          `json:"num_likes"`
-	Liked           bool         `json:"liked"`
-	Parent          *Ref         `json:"parent"`
+	GID             string        `json:"gid"`
+	Name            string        `json:"name"`
+	Completed       bool          `json:"completed"`
+	CompletedAt     *string       `json:"completed_at"`
+	DueOn           *string       `json:"due_on"`
+	DueAt           *string       `json:"due_at"`
+	StartOn         *string       `json:"start_on"`
+	ResourceSubtype string        `json:"resource_subtype"`
+	Assignee        *UserRef      `json:"assignee"`
+	SectionGID      *string       `json:"section_gid"`
+	Projects        []ProjectRef  `json:"projects"`
+	NumSubtasks     int           `json:"num_subtasks"`
+	NumLikes        int           `json:"num_likes"`
+	Liked           bool          `json:"liked"`
+	Parent          *Ref          `json:"parent"`
+	CustomStatus    *CustomStatus `json:"custom_status"`
+	Followers       []UserRef     `json:"followers"`
 }
 
 type Story struct {
@@ -71,7 +86,8 @@ type TaskDetail struct {
 	CreatedAt    string        `json:"created_at"`
 	ModifiedAt   string        `json:"modified_at"`
 	CreatedBy    *UserRef      `json:"created_by"`
-	Followers    []UserRef     `json:"followers"`
+	Followers    []UserRef     `json:"followers"` // uncapped; shadows TaskRow.Followers
+	CustomType   *CustomType   `json:"custom_type"`
 	PermalinkURL string        `json:"permalink_url"`
 	Memberships  []Membership  `json:"memberships"`
 	Tags         []Ref         `json:"tags"`
@@ -95,6 +111,8 @@ type Notification struct {
 	StoryResourceSubtype string       `json:"story_resource_subtype"`
 	StoryGID             *string      `json:"story_gid"`
 	WorkObjects          []WorkObject `json:"work_objects"`
+	StoryText            string       `json:"story_text"`
+	Project              *ProjectRef  `json:"project"`
 }
 
 type Me struct {
@@ -122,6 +140,7 @@ type ProjectView struct {
 	GID          string    `json:"gid"`
 	Name         string    `json:"name"`
 	Color        *string   `json:"color"`
+	Icon         *string   `json:"icon"`
 	Sections     []Ref     `json:"sections"`
 	Tasks        []TaskRow `json:"tasks"`
 	PermalinkURL string    `json:"permalink_url"`
@@ -160,10 +179,13 @@ type aProject struct {
 	GID          string  `json:"gid"`
 	Name         string  `json:"name"`
 	Color        *string `json:"color"`
+	Icon         *string `json:"icon"`
 	PermalinkURL string  `json:"permalink_url"`
 }
 
-func (p aProject) ref() ProjectRef { return ProjectRef{GID: p.GID, Name: p.Name, Color: p.Color} }
+func (p aProject) ref() ProjectRef {
+	return ProjectRef{GID: p.GID, Name: p.Name, Color: p.Color, Icon: p.Icon}
+}
 
 type aMembership struct {
 	Project *aProject `json:"project"`
@@ -207,6 +229,13 @@ type aTask struct {
 	Tags            []aRef         `json:"tags"`
 	CustomFields    []aCustomField `json:"custom_fields"`
 	Dependencies    []aRef         `json:"dependencies"`
+	CustomStatus    *struct {
+		Name  string `json:"name"`
+		Color string `json:"color"`
+	} `json:"custom_type_status_option"`
+	CustomType *struct {
+		Name string `json:"name"`
+	} `json:"custom_type"`
 }
 
 type aStory struct {
@@ -222,16 +251,20 @@ type aStory struct {
 }
 
 type aNotification struct {
-	GID                  string `json:"gid"`
-	CreatedAt            string `json:"created_at"`
-	IsRead               bool   `json:"is_read"`
-	CreatedBy            *aUser `json:"created_by"`
-	Story                *aRef  `json:"story"`
+	GID       string `json:"gid"`
+	CreatedAt string `json:"created_at"`
+	IsRead    bool   `json:"is_read"`
+	CreatedBy *aUser `json:"created_by"`
+	Story     *struct {
+		GID  string `json:"gid"`
+		Text string `json:"text"`
+	} `json:"story"`
 	StoryResourceSubtype string `json:"story_resource_subtype"`
 	WorkObjects          []struct {
-		GID          string `json:"gid"`
-		Name         string `json:"name"`
-		ResourceType string `json:"resource_type"`
+		GID          string     `json:"gid"`
+		Name         string     `json:"name"`
+		ResourceType string     `json:"resource_type"`
+		Projects     []aProject `json:"projects"`
 	} `json:"work_objects"`
 }
 
@@ -242,7 +275,18 @@ func toRow(a aTask, sectionGID *string) TaskRow {
 		GID: a.GID, Name: a.Name, Completed: a.Completed, CompletedAt: a.CompletedAt,
 		DueOn: a.DueOn, DueAt: a.DueAt, StartOn: a.StartOn, ResourceSubtype: a.ResourceSubtype,
 		Assignee: a.Assignee.ref(), SectionGID: sectionGID, Projects: []ProjectRef{},
-		NumSubtasks: a.NumSubtasks, NumLikes: a.NumLikes, Liked: a.Liked,
+		NumSubtasks: a.NumSubtasks, NumLikes: a.NumLikes, Liked: a.Liked, Followers: []UserRef{},
+	}
+	if a.CustomStatus != nil && a.CustomStatus.Name != "" {
+		r.CustomStatus = &CustomStatus{Name: a.CustomStatus.Name, Color: a.CustomStatus.Color}
+	}
+	for _, f := range a.Followers {
+		if len(r.Followers) >= maxRowFollowers {
+			break
+		}
+		if u := f.ref(); u != nil {
+			r.Followers = append(r.Followers, *u)
+		}
 	}
 	for _, p := range a.Projects {
 		r.Projects = append(r.Projects, p.ref())
@@ -294,6 +338,9 @@ func toDetail(a aTask, subs []aTask, stories []aStory) *TaskDetail {
 		Followers: []UserRef{}, Memberships: []Membership{}, Tags: []Ref{}, CustomFields: []CustomField{},
 		Dependencies: []Ref{}, Subtasks: []TaskRow{}, Stories: toStories(stories),
 	}
+	if a.CustomType != nil && a.CustomType.Name != "" {
+		d.CustomType = &CustomType{Name: a.CustomType.Name}
+	}
 	for _, f := range a.Followers {
 		if r := f.ref(); r != nil {
 			d.Followers = append(d.Followers, *r)
@@ -342,8 +389,15 @@ func toNotification(a aNotification) Notification {
 		g := a.Story.GID
 		n.StoryGID = &g
 	}
+	if a.Story != nil {
+		n.StoryText = a.Story.Text
+	}
 	for _, w := range a.WorkObjects {
 		n.WorkObjects = append(n.WorkObjects, WorkObject{GID: w.GID, Name: w.Name, ResourceType: w.ResourceType})
+		if n.Project == nil && w.ResourceType == "task" && len(w.Projects) > 0 {
+			p := w.Projects[0].ref()
+			n.Project = &p
+		}
 	}
 	return n
 }

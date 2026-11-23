@@ -10,17 +10,24 @@
 ```
 Ref        { gid, name }
 UserRef    { gid, name, photo: string|null }            // photo = image_60x60 URL
-ProjectRef { gid, name, color: string|null }            // Asana 색 이름 ("dark-red" 등) 그대로
+ProjectRef { gid, name, color: string|null,             // Asana 색 이름 ("dark-red" 등) 그대로
+             icon: string|null }                         // Asana icon 이름 ("list" | "rocket" | "board" | "timeline" | ...)
+CustomStatus { name, color: string }                     // custom_type_status_option; color 는 "none" 일 수 있음
 TaskRow    { gid, name, completed, completed_at|null, due_on|null, due_at|null, start_on|null,
              resource_subtype,                           // "default_task" | "milestone" | "approval" | "section"(구분선)
              assignee: UserRef|null, section_gid|null,   // my-tasks: assignee_section, 프로젝트: 해당 프로젝트 membership 의 section
-             projects: [ProjectRef], num_subtasks, num_likes, liked, parent: Ref|null }
+             projects: [ProjectRef], num_subtasks, num_likes, liked, parent: Ref|null,
+             custom_status: CustomStatus|null,
+             followers: [UserRef] }                      // 목록용: 최대 8명 (TaskDetail.followers 는 전체)
 Story      { gid, type, resource_subtype, text, html_text, created_at, created_by: UserRef|null, num_likes, liked }
 TaskDetail = TaskRow + { notes, html_notes, created_at, modified_at, created_by: UserRef|null,
-             followers: [UserRef], permalink_url, memberships: [{project: ProjectRef, section: Ref|null}],
+             followers: [UserRef],                       // TaskRow.followers 를 덮어씀(상한 없음)
+             custom_type: {name}|null, permalink_url, memberships: [{project: ProjectRef, section: Ref|null}],
              tags: [Ref], custom_fields: [{gid, name, type, display_value|null, enum_color|null}],
              dependencies: [Ref], subtasks: [TaskRow], stories: [Story] }
 Notification { gid, created_at, is_read, created_by: UserRef|null, story_resource_subtype, story_gid|null,
+               story_text: string,                       // story.text, 없으면 ""
+               project: ProjectRef|null,                 // 첫 task work object 의 첫 프로젝트 (work_objects.projects 로 추가 요청 없이)
                work_objects: [{gid, name, resource_type}] }
 ```
 
@@ -29,10 +36,10 @@ Notification { gid, created_at, is_read, created_by: UserRef|null, story_resourc
 | 메서드 경로 | 응답 |
 |---|---|
 | GET /health | `{ok, authenticated}` |
-| GET /v1/me | `{gid, name, email, photo, workspaces:[Ref], workspace: Ref}` (workspace = 기본, 설정에서 고른 것 또는 첫 번째) |
+| GET /v1/me | `{gid, name, email, photo, workspaces:[Ref], workspace: Ref}` (Ref.name 포함; workspace = 기본, 설정에서 고른 것 또는 첫 번째) |
 | GET /v1/sidebar?workspace= | `{favorites:[ProjectRef], projects:[ProjectRef], teams:[Ref]}` (projects = 내가 속한 팀들의 비보관 프로젝트, 최대 50) |
 | GET /v1/my-tasks?workspace= | `{list_gid, sections:[Ref], tasks:[TaskRow]}` (미완료 + 최근 완료) |
-| GET /v1/projects/{gid} | `{gid, name, color, sections:[Ref], tasks:[TaskRow], permalink_url}` |
+| GET /v1/projects/{gid} | `{gid, name, color, icon, sections:[Ref], tasks:[TaskRow], permalink_url}` |
 | GET /v1/tasks/{gid} | TaskDetail |
 | PATCH /v1/tasks/{gid} | body `{completed?, name?, notes?, due_on?}` (due_on "" = 지움) → TaskDetail |
 | POST /v1/tasks | body `{workspace, name, section_gid?, project_gid?, assignee_me: bool}` → TaskRow |

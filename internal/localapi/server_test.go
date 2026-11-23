@@ -59,13 +59,15 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 		if r.URL.Query().Get("completed_since") == "" {
 			t.Error("completed_since missing")
 		}
-		data(w, `[{"gid":"t1","name":"A","completed":false,"assignee_section":{"gid":"s2"},"projects":[{"gid":"p1","name":"P","color":"dark-red"}],"assignee":{"gid":"u1","name":"Me","photo":null}},
+		data(w, `[{"gid":"t1","name":"A","completed":false,"assignee_section":{"gid":"s2"},"projects":[{"gid":"p1","name":"P","color":"dark-red","icon":"rocket"}],"assignee":{"gid":"u1","name":"Me","photo":null},
+		"custom_type_status_option":{"name":"On track","color":"green"},
+		"followers":[{"gid":"f1","name":"F1","photo":{"image_60x60":"https://x/f1.png"}},{"gid":"f2","name":"F2"},{"gid":"f3","name":"F3"},{"gid":"f4","name":"F4"},{"gid":"f5","name":"F5"},{"gid":"f6","name":"F6"},{"gid":"f7","name":"F7"},{"gid":"f8","name":"F8"},{"gid":"f9","name":"F9"}]},
 		{"gid":"t2","name":"B","completed":true,"completed_at":"2026-01-01T00:00:00Z","assignee_section":null,"parent":{"gid":"t1","name":"A"}}]`)
 	})
 	mux.HandleFunc("GET /tasks/t1", func(w http.ResponseWriter, r *http.Request) {
 		data(w, `{"gid":"t1","name":"A","notes":"n","html_notes":"<body>n</body>","created_at":"c","modified_at":"m",
 		"created_by":{"gid":"u2","name":"Boss","photo":{"image_60x60":"https://x.asana.com/a.png"}},
-		"followers":[{"gid":"u1","name":"Me"}],"permalink_url":"https://app.asana.com/0/1/t1",
+		"followers":[{"gid":"u1","name":"Me"}],"num_subtasks":1,"custom_type":{"name":"Bug"},"custom_type_status_option":{"name":"At risk","color":"none"},"permalink_url":"https://app.asana.com/0/1/t1",
 		"memberships":[{"project":{"gid":"p1","name":"P","color":null},"section":{"gid":"s9","name":"Doing"}}],
 		"custom_fields":[{"gid":"c1","name":"Pri","type":"enum","display_value":"High","enum_value":{"color":"red"}}]}`)
 	})
@@ -90,7 +92,8 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 		data(w, `[{"gid":"t1","name":"A","memberships":[{"project":{"gid":"other"},"section":{"gid":"x"}},{"project":{"gid":"p1"},"section":{"gid":"s9"}}]}]`)
 	})
 	mux.HandleFunc("GET /users/me/notifications", func(w http.ResponseWriter, r *http.Request) {
-		data(w, `[{"gid":"n1","created_at":"c","is_read":false,"story":{"gid":"sg"},"story_resource_subtype":"comment_added","work_objects":[{"gid":"t1","name":"A","resource_type":"task"}]}]`)
+		data(w, `[{"gid":"n1","created_at":"c","is_read":false,"story":{"gid":"sg","text":"hello"},"story_resource_subtype":"comment_added","work_objects":[{"gid":"t1","name":"A","resource_type":"task","projects":[{"gid":"p1","name":"P","color":"dark-red","icon":"list"}]}]},
+		{"gid":"n2","created_at":"c","is_read":true,"story_resource_subtype":"assigned","work_objects":[{"gid":"t2","name":"B","resource_type":"task"}]}]`)
 	})
 	mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&f.events, 1)
@@ -157,6 +160,19 @@ func TestMeAndMyTasksMapping(t *testing.T) {
 	if mt.Tasks[0].Projects[0].Color == nil || *mt.Tasks[0].Projects[0].Color != "dark-red" || mt.Tasks[1].Parent == nil || mt.Tasks[1].Parent.GID != "t1" {
 		t.Fatalf("%+v", mt.Tasks)
 	}
+	if me.Workspace.Name != "WS1" {
+		t.Fatalf("workspace name: %+v", me.Workspace)
+	}
+	t0, t1 := mt.Tasks[0], mt.Tasks[1]
+	if t0.CustomStatus == nil || t0.CustomStatus.Name != "On track" || t0.CustomStatus.Color != "green" || t1.CustomStatus != nil {
+		t.Fatalf("custom_status: %+v %+v", t0.CustomStatus, t1.CustomStatus)
+	}
+	if t0.Projects[0].Icon == nil || *t0.Projects[0].Icon != "rocket" {
+		t.Fatalf("icon: %+v", t0.Projects)
+	}
+	if len(t0.Followers) != 8 || t0.Followers[0].Photo == nil || t0.Followers[1].Photo != nil || t1.Followers == nil || len(t1.Followers) != 0 {
+		t.Fatalf("followers cap/shape: %d %+v", len(t0.Followers), t1.Followers)
+	}
 	// null/[] conventions in raw JSON
 	resp, _ := http.Get(api.URL + "/v1/my-tasks")
 	raw, _ := io.ReadAll(resp.Body)
@@ -177,6 +193,10 @@ func TestTaskDetailMappingAndPatchInvalidation(t *testing.T) {
 		len(d.Subtasks) != 1 || d.Subtasks[0].Parent == nil || d.CustomFields[0].EnumColor == nil || *d.CustomFields[0].EnumColor != "red" ||
 		d.Tags == nil || d.Dependencies == nil {
 		t.Fatalf("%+v", d)
+	}
+	if d.CustomType == nil || d.CustomType.Name != "Bug" || d.CustomStatus == nil || d.CustomStatus.Name != "At risk" ||
+		d.CustomStatus.Color != "none" || d.NumSubtasks != 1 || d.Subtasks[0].CustomStatus != nil || d.Subtasks[0].Followers == nil {
+		t.Fatalf("detail custom/num_subtasks: %+v", d)
 	}
 	if len(d.Stories) != 2 || d.Stories[0].GID != "st1" || d.Stories[1].GID != "st2" {
 		t.Fatalf("stories newest-last: %+v", d.Stories)
@@ -234,8 +254,13 @@ func TestInboxAndRead501(t *testing.T) {
 	var in struct {
 		Notifications []Notification `json:"notifications"`
 	}
-	if getJSON(t, api.URL+"/v1/inbox", &in) != 200 || len(in.Notifications) != 1 || in.Notifications[0].StoryGID == nil || in.Notifications[0].WorkObjects[0].ResourceType != "task" {
+	if getJSON(t, api.URL+"/v1/inbox", &in) != 200 || len(in.Notifications) != 2 || in.Notifications[0].StoryGID == nil || in.Notifications[0].WorkObjects[0].ResourceType != "task" {
 		t.Fatalf("%+v", in)
+	}
+	n0, n1 := in.Notifications[0], in.Notifications[1]
+	if n0.StoryText != "hello" || n0.Project == nil || n0.Project.GID != "p1" || n0.Project.Icon == nil || *n0.Project.Icon != "list" ||
+		n1.StoryText != "" || n1.Project != nil {
+		t.Fatalf("story_text/project: %+v %+v", n0, n1)
 	}
 	resp, _ := http.Post(api.URL+"/v1/inbox/read", "application/json", strings.NewReader(`{"gids":["n1"]}`))
 	resp.Body.Close()
