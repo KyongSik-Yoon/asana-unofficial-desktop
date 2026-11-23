@@ -1,0 +1,120 @@
+//! 댓글 서식: 도구 줄이 넣은 표시(**굵게**, *기울임*, __밑줄__, ~~취소선~~, `코드`, [글](URL), "- " 목록, "1. " 번호)를
+//! Asana html_text(<body>…</body>)로 바꾼다. 서식이 하나도 없으면 None(평문 text 로 보낸다).
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn wrap(s: &str, marker: &str, tag: &str, out_changed: &mut bool) -> String {
+    let mut result = String::new();
+    let mut rest = s;
+    while let Some(a) = rest.find(marker) {
+        let after = &rest[a + marker.len()..];
+        let Some(b) = after.find(marker) else { break };
+        if b == 0 {
+            break;
+        }
+        result.push_str(&rest[..a]);
+        result.push_str(&format!("<{tag}>{}</{tag}>", &after[..b]));
+        rest = &after[b + marker.len()..];
+        *out_changed = true;
+    }
+    result.push_str(rest);
+    result
+}
+
+fn inline(line: &str, changed: &mut bool) -> String {
+    // 코드 구간은 다른 표시를 해석하지 않는다
+    let mut out = String::new();
+    for (i, part) in line.split('`').enumerate() {
+        if i % 2 == 1 && line.matches('`').count() >= 2 {
+            out.push_str(&format!("<code>{}</code>", esc(part)));
+            *changed = true;
+            continue;
+        }
+        let mut p = esc(part);
+        // [글](URL)
+        while let Some(a) = p.find('[') {
+            let Some(b) = p[a..].find("](").map(|x| x + a) else { break };
+            let Some(c) = p[b..].find(')').map(|x| x + b) else { break };
+            let (label, url) = (p[a + 1..b].to_string(), p[b + 2..c].to_string());
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                break;
+            }
+            p = format!("{}<a href=\"{}\">{}</a>{}", &p[..a], url.replace('"', "&quot;"), label, &p[c + 1..]);
+            *changed = true;
+        }
+        p = wrap(&p, "**", "strong", changed);
+        p = wrap(&p, "__", "u", changed);
+        p = wrap(&p, "~~", "s", changed);
+        p = wrap(&p, "*", "em", changed);
+        out.push_str(&p);
+    }
+    out
+}
+
+pub fn to_html(text: &str) -> Option<String> {
+    let mut changed = false;
+    let mut out = String::from("<body>");
+    let mut list: Option<&str> = None;
+    let lines: Vec<&str> = text.trim_end().lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let bullet = line.strip_prefix("- ").or_else(|| line.strip_prefix("• "));
+        let numbered = line.split_once(". ").filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).map(|(_, r)| r);
+        let (kind, content) = match (bullet, numbered) {
+            (Some(c), _) => (Some("ul"), c),
+            (None, Some(c)) => (Some("ol"), c),
+            _ => (None, *line),
+        };
+        if list != kind {
+            if let Some(l) = list {
+                out.push_str(&format!("</{l}>"));
+            }
+            if let Some(k) = kind {
+                out.push_str(&format!("<{k}>"));
+                changed = true;
+            }
+            list = kind;
+        }
+        let html = inline(content, &mut changed);
+        if kind.is_some() {
+            out.push_str(&format!("<li>{html}</li>"));
+        } else {
+            out.push_str(&html);
+            if i + 1 < lines.len() {
+                out.push('\n');
+            }
+        }
+    }
+    if let Some(l) = list {
+        out.push_str(&format!("</{l}>"));
+    }
+    out.push_str("</body>");
+    changed.then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::to_html;
+
+    #[test]
+    fn plain_stays_plain() {
+        assert_eq!(to_html("그냥 <글> & 끝"), None);
+    }
+
+    #[test]
+    fn inline_marks() {
+        assert_eq!(to_html("**굵게** *기울임* __밑줄__ ~~취소~~ `a<b`").unwrap(), "<body><strong>굵게</strong> <em>기울임</em> <u>밑줄</u> <s>취소</s> <code>a&lt;b</code></body>");
+    }
+
+    #[test]
+    fn links_and_lists() {
+        let h = to_html("보기 [문서](https://ex.com/a)\n- 하나\n- 둘\n1. 첫\n2. 둘째\n끝").unwrap();
+        assert_eq!(h, "<body>보기 <a href=\"https://ex.com/a\">문서</a>\n<ul><li>하나</li><li>둘</li></ul><ol><li>첫</li><li>둘째</li></ol>끝</body>");
+    }
+
+    #[test]
+    fn code_is_not_parsed() {
+        assert_eq!(to_html("`**x**`").unwrap(), "<body><code>**x**</code></body>");
+    }
+}

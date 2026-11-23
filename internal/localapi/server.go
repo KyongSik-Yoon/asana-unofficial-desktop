@@ -849,14 +849,24 @@ func (s *Server) handleDuplicateTask(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleComment(w http.ResponseWriter, r *http.Request) {
 	gid := r.PathValue("gid")
 	var body struct {
-		Text string `json:"text"`
+		Text     string `json:"text"`
+		HTMLText string `json:"html_text"`
 	}
-	if err := decodeBody(r, &body); err != nil || strings.TrimSpace(body.Text) == "" {
-		badRequest(w, "text is required")
+	if err := decodeBody(r, &body); err != nil || (strings.TrimSpace(body.Text) == "" && strings.TrimSpace(body.HTMLText) == "") {
+		badRequest(w, "text or html_text is required")
 		return
 	}
+	// 서식 있는 댓글은 html_text(<body>…</body>)로 보낸다
+	payload := map[string]string{"text": body.Text}
+	if h := strings.TrimSpace(body.HTMLText); h != "" {
+		if !strings.HasPrefix(h, "<body>") || !strings.HasSuffix(h, "</body>") {
+			badRequest(w, "html_text must be wrapped in <body>")
+			return
+		}
+		payload = map[string]string{"html_text": h}
+	}
 	var st aStory
-	err := s.ac.Post(r.Context(), "/tasks/"+url.PathEscape(gid)+"/stories", url.Values{"opt_fields": {storyFields}}, map[string]string{"text": body.Text}, &st)
+	err := s.ac.Post(r.Context(), "/tasks/"+url.PathEscape(gid)+"/stories", url.Values{"opt_fields": {storyFields}}, payload, &st)
 	s.invalidateMutation(gid)
 	if err != nil {
 		writeErr(w, err)

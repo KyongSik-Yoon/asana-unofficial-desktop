@@ -597,11 +597,44 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
     .spacing(16)
     .align_y(Alignment::Center)
     .padding(Padding { left: 16.0, right: 12.0, bottom: 10.0, top: 4.0 });
-    let boxed = container(column![input, space().height(16), tools])
+    // 웹: 입력 중이면 위에 서식 도구 줄이 펼쳐진다
+    let active = draft.is_some_and(|d| !d.comment.text().trim().is_empty());
+    let fmt_btn = |label: &'static str, font: iced::Font, f: crate::Fmt| -> Element<'a, Message> {
+        button(container(t(label, ty::BODY, pal.icon, font)).center(Length::Fill))
+            .on_press(Message::CommentFormat(f))
+            .width(Length::Fixed(28.0))
+            .height(Length::Fixed(28.0))
+            .padding(0)
+            .style(widgets::ghost_style(pal, 4.0, pal.icon))
+            .into()
+    };
+    let toolbar: Element<Message> = if active {
+        row![
+            row![Icon::List.view(14.0, pal.icon), t(if ko { "일반 텍스트" } else { "Normal text" }, ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronDown.view(12.0, pal.icon)].spacing(4).align_y(Alignment::Center),
+            space().width(8),
+            widgets::vline(pal.border_strong, 16.0),
+            space().width(4),
+            fmt_btn("B", theme::bold_font(), crate::Fmt::Bold),
+            fmt_btn("I", iced::Font { style: iced::font::Style::Italic, ..theme::regular() }, crate::Fmt::Italic),
+            fmt_btn("S", theme::regular(), crate::Fmt::Strike),
+            fmt_btn("U", theme::regular(), crate::Fmt::Underline),
+            widgets::icon_button(pal, Icon::Link, 14.0, 28.0, Message::CommentFormat(crate::Fmt::Link)),
+            fmt_btn("<>", iced::Font::MONOSPACE, crate::Fmt::Code),
+            fmt_btn("1.", theme::regular(), crate::Fmt::Numbered),
+            widgets::icon_button(pal, Icon::List, 14.0, 28.0, Message::CommentFormat(crate::Fmt::Bullet)),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center)
+        .padding(Padding { left: 16.0, right: 12.0, top: 8.0, bottom: 0.0 })
+        .into()
+    } else {
+        space().height(0).into()
+    };
+    let boxed = container(column![toolbar, input, space().height(16), tools])
         .width(Length::Fill)
         .style(move |_| container::Style {
             background: Some(Background::Color(pal.bg)),
-            border: Border { radius: 6.0.into(), width: 1.0, color: pal.border_strong },
+            border: Border { radius: 6.0.into(), width: if active { 2.0 } else { 1.0 }, color: if active { pal.primary_bg } else { pal.border_strong } },
             ..Default::default()
         });
     container(boxed).padding(Padding { top: 12.0, bottom: 16.0, left: 24.0, right: 24.0 }).width(Length::Fill).into()

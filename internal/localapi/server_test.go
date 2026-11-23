@@ -31,6 +31,7 @@ type fake struct {
 	ta       []url.Values // GET /workspaces/*/typeahead queries (raw-decoded), in arrival order
 	taRaw    []string
 	dupBody  string // last POST /tasks/t1/duplicate body
+	cmtBody  string // last POST /tasks/t1/stories body
 	dupPend  int32  // GET /jobs/j1 answers in_progress this many times before succeeded (-1 = forever, -2 = failed)
 	jobPolls int32
 }
@@ -92,6 +93,13 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 	})
 	mux.HandleFunc("GET /tasks/t1/subtasks", func(w http.ResponseWriter, r *http.Request) {
 		data(w, `[{"gid":"t3","name":"sub","parent":{"gid":"t1","name":"A"}}]`)
+	})
+	mux.HandleFunc("POST /tasks/t1/stories", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.cmtBody = string(b)
+		f.mu.Unlock()
+		w.Write([]byte(`{"data":{"gid":"st9","type":"comment","resource_subtype":"comment_added","text":"x","created_at":"2026-11-24T00:00:00Z"}}`))
 	})
 	mux.HandleFunc("GET /tasks/t1/stories", func(w http.ResponseWriter, r *http.Request) {
 		data(w, `[{"gid":"st2","type":"comment","text":"later","created_at":"2026-02-02T00:00:00Z"},{"gid":"st1","type":"system","text":"first","created_at":"2026-01-01T00:00:00Z"}]`)
@@ -903,5 +911,38 @@ func TestDuplicateTaskTimeoutAndFailure(t *testing.T) {
 	code, b = doReq(t, "POST", api.URL+"/v1/tasks/t1/duplicate", `{"name":"Copy"}`)
 	if json.Unmarshal([]byte(b), &eb) != nil || code != 502 || eb.Status != 502 {
 		t.Fatalf("failed: %d %s", code, b)
+	}
+}
+
+func lastCommentData(t *testing.T, f *fake) map[string]string {
+	t.Helper()
+	f.mu.Lock()
+	raw := f.cmtBody
+	f.mu.Unlock()
+	var env struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(raw), &env); err != nil {
+		t.Fatalf("decode %q: %v", raw, err)
+	}
+	return env.Data
+}
+
+func TestCommentHTMLText(t *testing.T) {
+	f, _, api := newTestServer(t)
+	if code, b := doReq(t, "POST", api.URL+"/v1/tasks/t1/comments", `{"text":"plain"}`); code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+	if d := lastCommentData(t, f); d["text"] != "plain" || len(d) != 1 {
+		t.Fatalf("plain %v", d)
+	}
+	if code, b := doReq(t, "POST", api.URL+"/v1/tasks/t1/comments", `{"html_text":"<body><strong>b</strong></body>"}`); code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+	if d := lastCommentData(t, f); d["html_text"] != "<body><strong>b</strong></body>" || len(d) != 1 {
+		t.Fatalf("html %v", d)
+	}
+	if code, _ := doReq(t, "POST", api.URL+"/v1/tasks/t1/comments", `{"html_text":"<strong>b</strong>"}`); code != 400 {
+		t.Fatalf("unwrapped html should be 400: %d", code)
 	}
 }

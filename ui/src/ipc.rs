@@ -577,8 +577,12 @@ pub async fn delete_task(gid: String) -> Result<(), String> {
     request("DELETE", &format!("/v1/tasks/{}", enc(&gid)), None).await.map(|_| ())
 }
 
-pub async fn add_comment(gid: String, text: String) -> Result<Story, String> {
-    let body = serde_json::to_vec(&serde_json::json!({ "text": text })).map_err(|e| e.to_string())?;
+pub async fn add_comment(gid: String, text: String, html_text: Option<String>) -> Result<Story, String> {
+    let body = match html_text {
+        Some(h) => serde_json::to_vec(&serde_json::json!({ "html_text": h })),
+        None => serde_json::to_vec(&serde_json::json!({ "text": text })),
+    }
+    .map_err(|e| e.to_string())?;
     json("POST", &format!("/v1/tasks/{}/comments", enc(&gid)), Some(&body)).await
 }
 

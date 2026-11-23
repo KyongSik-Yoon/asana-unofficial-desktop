@@ -2,6 +2,7 @@
 //! 데이터는 asanad(Go 데몬)가 Asana REST API 로 가져오고, 이 프로세스는 그리기만 한다.
 
 mod dates;
+mod fmt;
 mod html;
 mod i18n;
 mod icons;
@@ -124,6 +125,19 @@ pub struct Draft {
     pub comment: text_editor::Content,
 }
 
+/// 댓글 도구 줄 서식(웹: B, I, S, U, 링크, 코드, 번호·글머리표 목록)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fmt {
+    Bold,
+    Italic,
+    Strike,
+    Underline,
+    Code,
+    Link,
+    Bullet,
+    Numbered,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct AssigneePicker {
     pub gid: String,
@@ -220,6 +234,7 @@ pub enum Message {
     NotesAction(text_editor::Action),
     FlushDraft,
     CommentAction(text_editor::Action),
+    CommentFormat(Fmt),
     CommentSubmit,
     CommentAdded(String, Result<ipc::Story, String>),
     StartAdd(String),
@@ -854,6 +869,30 @@ impl App {
                 Task::none()
             }
             Message::FlushDraft => self.flush_draft(),
+            Message::CommentFormat(f) => {
+                use iced::widget::text_editor::{Action, Edit, Motion};
+                let Some(d) = self.draft.as_mut() else { return Task::none() };
+                let sel = d.comment.selection().unwrap_or_default();
+                let paste = |c: &mut text_editor::Content, s: String| c.perform(Action::Edit(Edit::Paste(std::sync::Arc::new(s))));
+                match f {
+                    Fmt::Bullet | Fmt::Numbered => {
+                        d.comment.perform(Action::Move(Motion::Home));
+                        paste(&mut d.comment, if f == Fmt::Bullet { "- ".into() } else { "1. ".into() });
+                    }
+                    Fmt::Link => paste(&mut d.comment, format!("[{}](https://)", if sel.is_empty() { "링크" } else { &sel })),
+                    _ => {
+                        let m = match f {
+                            Fmt::Bold => "**",
+                            Fmt::Italic => "*",
+                            Fmt::Strike => "~~",
+                            Fmt::Underline => "__",
+                            _ => "`",
+                        };
+                        paste(&mut d.comment, format!("{m}{sel}{m}"));
+                    }
+                }
+                iced::widget::operation::focus(pane::COMMENT_ID)
+            }
             Message::CommentAction(a) => {
                 if let Some(d) = self.draft.as_mut() {
                     d.comment.perform(a);
@@ -868,7 +907,8 @@ impl App {
                 }
                 d.comment = text_editor::Content::new();
                 let g = d.gid.clone();
-                Task::perform(ipc::add_comment(g.clone(), text), move |r| Message::CommentAdded(g.clone(), r))
+                let html = fmt::to_html(&text);
+                Task::perform(ipc::add_comment(g.clone(), text, html), move |r| Message::CommentAdded(g.clone(), r))
             }
             Message::CommentAdded(gid, r) => match r {
                 Ok(story) => {
