@@ -12,7 +12,10 @@ Ref        { gid, name }
 UserRef    { gid, name, photo: string|null }            // photo = image_60x60 URL
 ProjectRef { gid, name, color: string|null,             // Asana 색 이름 ("dark-red" 등) 그대로
              icon: string|null }                         // Asana icon 이름 ("list" | "rocket" | "board" | "timeline" | ...)
-CustomStatus { name, color: string }                     // custom_type_status_option; color 는 "none" 일 수 있음
+CustomStatus { name, color, abbr: string }               // custom_type_status_option; color 는 "none" 일 수 있음.
+                                                         // abbr = 체크박스 대신 웹 UI 가 보이는 1글자 배지: 같은 custom type 의 다른 옵션 이름에
+                                                         // 나오지 않는 첫 단어의 첫 글자(rune), 없으면 이름의 첫 글자. 옵션 목록은 GET /custom_types/{gid}
+                                                         // (1시간 캐시); 조회 실패 시 이름의 첫 글자로 대체
 TaskRow    { gid, name, completed, completed_at|null, due_on|null, due_at|null, start_on|null,
              resource_subtype,                           // "default_task" | "milestone" | "approval" | "section"(구분선)
              assignee: UserRef|null, section_gid|null,   // my-tasks: assignee_section, 프로젝트: 해당 프로젝트 membership 의 section

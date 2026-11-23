@@ -24,7 +24,7 @@ const (
 		"assignee.gid,assignee.name,assignee.photo.image_60x60,assignee_section.gid," +
 		"projects.gid,projects.name,projects.color,projects.icon,num_subtasks,num_likes,liked,parent.gid,parent.name," +
 		"memberships.project.gid,memberships.section.gid," +
-		"custom_type_status_option.name,custom_type_status_option.color,followers.gid,followers.name,followers.photo.image_60x60"
+		"custom_type.gid,custom_type_status_option.name,custom_type_status_option.color,followers.gid,followers.name,followers.photo.image_60x60"
 	taskDetailFields = taskRowFields + ",notes,html_notes,created_at,modified_at," +
 		"created_by.gid,created_by.name,created_by.photo.image_60x60," +
 		"permalink_url,custom_type.name," +
@@ -52,6 +52,7 @@ type Server struct {
 	task        *ttlMap[*TaskDetail]
 	inbox       *ttlMap[[]Notification]
 	listGIDs    *ttlMap[string]
+	customTypes *ttlMap[[]string]
 	images      *imageCache
 	imgSF       singleflightGroup[cachedImage]
 	imgClient   *http.Client
@@ -79,6 +80,7 @@ func New(ac *asana.Client, workspaceGID string) *Server {
 		task:        newTTLMap[*TaskDetail](15 * time.Second),
 		inbox:       newTTLMap[[]Notification](30 * time.Second),
 		listGIDs:    newTTLMap[string](10 * time.Minute),
+		customTypes: newTTLMap[[]string](customTypeTTL),
 		images:      newImageCache(32 << 20),
 		quit:        make(chan struct{}),
 		eventsEvery: 15 * time.Second,
@@ -349,9 +351,10 @@ func (s *Server) getMyTasks(ctx context.Context, ws string) (*MyTasks, error) {
 		if err != nil {
 			return nil, err
 		}
+		ab := s.customTypeOptions(ctx, tasks)
 		out := &MyTasks{ListGID: list, Sections: refs(secs), Tasks: make([]TaskRow, 0, len(tasks))}
 		for _, t := range tasks {
-			out.Tasks = append(out.Tasks, toRow(t, myTaskSection(t)))
+			out.Tasks = append(out.Tasks, toRow(t, myTaskSection(t), ab))
 		}
 		return out, nil
 	})
@@ -379,10 +382,11 @@ func (s *Server) getProject(ctx context.Context, gid string) (*ProjectView, erro
 		if err != nil {
 			return nil, err
 		}
+		ab := s.customTypeOptions(ctx, tasks)
 		out := &ProjectView{GID: p.GID, Name: p.Name, Color: p.Color, Icon: p.Icon, PermalinkURL: p.PermalinkURL,
 			Sections: refs(secs), Tasks: make([]TaskRow, 0, len(tasks))}
 		for _, t := range tasks {
-			out.Tasks = append(out.Tasks, toRow(t, sectionIn(t, gid)))
+			out.Tasks = append(out.Tasks, toRow(t, sectionIn(t, gid), ab))
 		}
 		return out, nil
 	})
@@ -408,7 +412,7 @@ func (s *Server) getTask(ctx context.Context, gid string) (*TaskDetail, error) {
 		if err != nil {
 			return nil, err
 		}
-		return toDetail(t, subs, stories), nil
+		return toDetail(t, subs, stories, s.customTypeOptions(ctx, []aTask{t}, subs)), nil
 	})
 }
 
@@ -636,7 +640,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	} else {
 		sec = myTaskSection(t)
 	}
-	writeJSON(w, 200, toRow(t, sec))
+	writeJSON(w, 200, toRow(t, sec, s.customTypeOptions(ctx, []aTask{t})))
 }
 
 func (s *Server) handleComment(w http.ResponseWriter, r *http.Request) {

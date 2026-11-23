@@ -25,6 +25,7 @@ type ProjectRef struct {
 type CustomStatus struct {
 	Name  string `json:"name"`
 	Color string `json:"color"`
+	Abbr  string `json:"abbr"` // 1-char badge Asana shows instead of the checkbox; see statusAbbr
 }
 
 type CustomType struct {
@@ -234,6 +235,7 @@ type aTask struct {
 		Color string `json:"color"`
 	} `json:"custom_type_status_option"`
 	CustomType *struct {
+		GID  string `json:"gid"`
 		Name string `json:"name"`
 	} `json:"custom_type"`
 }
@@ -270,7 +272,7 @@ type aNotification struct {
 
 // ---- mapping ----
 
-func toRow(a aTask, sectionGID *string) TaskRow {
+func toRow(a aTask, sectionGID *string, ab typeOptions) TaskRow {
 	r := TaskRow{
 		GID: a.GID, Name: a.Name, Completed: a.Completed, CompletedAt: a.CompletedAt,
 		DueOn: a.DueOn, DueAt: a.DueAt, StartOn: a.StartOn, ResourceSubtype: a.ResourceSubtype,
@@ -278,7 +280,7 @@ func toRow(a aTask, sectionGID *string) TaskRow {
 		NumSubtasks: a.NumSubtasks, NumLikes: a.NumLikes, Liked: a.Liked, Followers: []UserRef{},
 	}
 	if a.CustomStatus != nil && a.CustomStatus.Name != "" {
-		r.CustomStatus = &CustomStatus{Name: a.CustomStatus.Name, Color: a.CustomStatus.Color}
+		r.CustomStatus = &CustomStatus{Name: a.CustomStatus.Name, Color: a.CustomStatus.Color, Abbr: ab.abbr(a)}
 	}
 	for _, f := range a.Followers {
 		if len(r.Followers) >= maxRowFollowers {
@@ -331,9 +333,9 @@ func toStories(in []aStory) []Story {
 	return out
 }
 
-func toDetail(a aTask, subs []aTask, stories []aStory) *TaskDetail {
+func toDetail(a aTask, subs []aTask, stories []aStory, ab typeOptions) *TaskDetail {
 	d := &TaskDetail{
-		TaskRow: toRow(a, nil), Notes: a.Notes, HTMLNotes: a.HTMLNotes, CreatedAt: a.CreatedAt,
+		TaskRow: toRow(a, nil, ab), Notes: a.Notes, HTMLNotes: a.HTMLNotes, CreatedAt: a.CreatedAt,
 		ModifiedAt: a.ModifiedAt, CreatedBy: a.CreatedBy.ref(), PermalinkURL: a.PermalinkURL,
 		Followers: []UserRef{}, Memberships: []Membership{}, Tags: []Ref{}, CustomFields: []CustomField{},
 		Dependencies: []Ref{}, Subtasks: []TaskRow{}, Stories: toStories(stories),
@@ -377,7 +379,7 @@ func toDetail(a aTask, subs []aTask, stories []aStory) *TaskDetail {
 		d.Dependencies = append(d.Dependencies, Ref{GID: t.GID, Name: t.Name})
 	}
 	for _, s := range subs {
-		d.Subtasks = append(d.Subtasks, toRow(s, nil))
+		d.Subtasks = append(d.Subtasks, toRow(s, nil, ab))
 	}
 	return d
 }

@@ -25,6 +25,7 @@ type fake struct {
 	puts     []string
 	modified string // my-tasks modified_at, mutable
 	events   int32  // GET /events call count
+	ctFail   int32  // GET /custom_types/{gid} answers 500 when set
 }
 
 func (f *fake) count(k string) int {
@@ -60,14 +61,25 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 			t.Error("completed_since missing")
 		}
 		data(w, `[{"gid":"t1","name":"A","completed":false,"assignee_section":{"gid":"s2"},"projects":[{"gid":"p1","name":"P","color":"dark-red","icon":"rocket"}],"assignee":{"gid":"u1","name":"Me","photo":null},
-		"custom_type_status_option":{"name":"On track","color":"green"},
+		"custom_type":{"gid":"ct1"},"custom_type_status_option":{"name":"On track","color":"green"},
 		"followers":[{"gid":"f1","name":"F1","photo":{"image_60x60":"https://x/f1.png"}},{"gid":"f2","name":"F2"},{"gid":"f3","name":"F3"},{"gid":"f4","name":"F4"},{"gid":"f5","name":"F5"},{"gid":"f6","name":"F6"},{"gid":"f7","name":"F7"},{"gid":"f8","name":"F8"},{"gid":"f9","name":"F9"}]},
 		{"gid":"t2","name":"B","completed":true,"completed_at":"2026-01-01T00:00:00Z","assignee_section":null,"parent":{"gid":"t1","name":"A"}}]`)
+	})
+	mux.HandleFunc("GET /custom_types/ct1", func(w http.ResponseWriter, r *http.Request) {
+		if atomic.LoadInt32(&f.ctFail) != 0 {
+			w.WriteHeader(500)
+			io.WriteString(w, `{"errors":[{"message":"boom"}]}`)
+			return
+		}
+		if r.URL.Query().Get("opt_fields") != "status_options.name" {
+			t.Errorf("custom_types opt_fields: %q", r.URL.RawQuery)
+		}
+		data(w, `{"gid":"ct1","status_options":[{"name":"On track"},{"name":"On hold"},{"name":"At risk"}]}`)
 	})
 	mux.HandleFunc("GET /tasks/t1", func(w http.ResponseWriter, r *http.Request) {
 		data(w, `{"gid":"t1","name":"A","notes":"n","html_notes":"<body>n</body>","created_at":"c","modified_at":"m",
 		"created_by":{"gid":"u2","name":"Boss","photo":{"image_60x60":"https://x.asana.com/a.png"}},
-		"followers":[{"gid":"u1","name":"Me"}],"num_subtasks":1,"custom_type":{"name":"Bug"},"custom_type_status_option":{"name":"At risk","color":"none"},"permalink_url":"https://app.asana.com/0/1/t1",
+		"followers":[{"gid":"u1","name":"Me"}],"num_subtasks":1,"custom_type":{"gid":"ct1","name":"Bug"},"custom_type_status_option":{"name":"At risk","color":"none"},"permalink_url":"https://app.asana.com/0/1/t1",
 		"memberships":[{"project":{"gid":"p1","name":"P","color":null},"section":{"gid":"s9","name":"Doing"}}],
 		"custom_fields":[{"gid":"c1","name":"Pri","type":"enum","display_value":"High","enum_value":{"color":"red"}}]}`)
 	})
@@ -167,6 +179,9 @@ func TestMeAndMyTasksMapping(t *testing.T) {
 	if t0.CustomStatus == nil || t0.CustomStatus.Name != "On track" || t0.CustomStatus.Color != "green" || t1.CustomStatus != nil {
 		t.Fatalf("custom_status: %+v %+v", t0.CustomStatus, t1.CustomStatus)
 	}
+	if t0.CustomStatus.Abbr != "t" {
+		t.Fatalf("abbr: %+v", t0.CustomStatus)
+	}
 	if t0.Projects[0].Icon == nil || *t0.Projects[0].Icon != "rocket" {
 		t.Fatalf("icon: %+v", t0.Projects)
 	}
@@ -195,7 +210,7 @@ func TestTaskDetailMappingAndPatchInvalidation(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 	if d.CustomType == nil || d.CustomType.Name != "Bug" || d.CustomStatus == nil || d.CustomStatus.Name != "At risk" ||
-		d.CustomStatus.Color != "none" || d.NumSubtasks != 1 || d.Subtasks[0].CustomStatus != nil || d.Subtasks[0].Followers == nil {
+		d.CustomStatus.Color != "none" || d.CustomStatus.Abbr != "A" || d.NumSubtasks != 1 || d.Subtasks[0].CustomStatus != nil || d.Subtasks[0].Followers == nil {
 		t.Fatalf("detail custom/num_subtasks: %+v", d)
 	}
 	if len(d.Stories) != 2 || d.Stories[0].GID != "st1" || d.Stories[1].GID != "st2" {
@@ -483,5 +498,43 @@ func TestSSEPollingOnlyWhileConnected(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if after := atomic.LoadInt32(&f.total); after != before {
 		t.Fatalf("polling continued after disconnect: %d -> %d", before, after)
+	}
+}
+
+func TestStatusAbbr(t *testing.T) {
+	opts := []string{"검토 중", "진행 예정", "진행 중", "배포 대기 중", "완료", "보류", "취소/미진행"}
+	for name, want := range map[string]string{"검토 중": "검", "진행 예정": "예", "진행 중": "진", "배포 대기 중": "배", "완료": "완", "보류": "보", "취소/미진행": "취"} {
+		if got := statusAbbr(name, opts); got != want {
+			t.Errorf("%q: got %q want %q", name, got, want)
+		}
+	}
+	if got := statusAbbr("a b", []string{"a b", "a", "b"}); got != "a" {
+		t.Errorf("all shared: got %q", got)
+	}
+	if got := statusAbbr("Done", nil); got != "D" {
+		t.Errorf("no options: got %q", got)
+	}
+	if got := statusAbbr("", nil); got != "" {
+		t.Errorf("empty: got %q", got)
+	}
+}
+
+func TestAbbrFallbackWhenCustomTypeFails(t *testing.T) {
+	f, _, api := newTestServer(t)
+	atomic.StoreInt32(&f.ctFail, 1)
+	var mt MyTasks
+	if getJSON(t, api.URL+"/v1/my-tasks", &mt) != 200 || mt.Tasks[0].CustomStatus == nil || mt.Tasks[0].CustomStatus.Abbr != "O" {
+		t.Fatalf("fallback: %+v", mt.Tasks[0].CustomStatus)
+	}
+}
+
+func TestCustomTypeCached(t *testing.T) {
+	f, _, api := newTestServer(t)
+	var mt MyTasks
+	getJSON(t, api.URL+"/v1/my-tasks", &mt)
+	var d TaskDetail
+	getJSON(t, api.URL+"/v1/tasks/t1", &d)
+	if n := f.count("GET /custom_types/ct1"); n != 1 {
+		t.Fatalf("custom_types fetched %d times", n)
 	}
 }
