@@ -328,6 +328,8 @@ pub struct App {
     pub pane_picker: Option<PanePicker>,
     pub mention: Option<Mention>,
     pub inbox_view: inbox::View,
+    /// 홈 My tasks 위젯 탭(0 Upcoming, 1 Overdue, 2 Completed)
+    pub home_tab: usize,
     /// 활동: All activity 탭, 오래된 순
     pub activity_all: bool,
     pub activity_oldest: bool,
@@ -476,6 +478,7 @@ pub enum Message {
     PaneMenu(bool),
     ActivityTab(bool),
     InboxMenu(Option<inbox::Menu>),
+    HomeTab(usize),
     InboxFilter(inbox::Filter),
     InboxClearFilters,
     InboxSort(bool),
@@ -604,6 +607,7 @@ impl App {
             pane_picker: None,
             mention: None,
             inbox_view: inbox::View::default(),
+            home_tab: 0,
             activity_all: false,
             activity_oldest: false,
             pane_section_menu: None,
@@ -1372,6 +1376,10 @@ impl App {
                     self.load_task(task)
                 }
             },
+            Message::HomeTab(i) => {
+                self.home_tab = i;
+                Task::none()
+            }
             Message::InboxMenu(m) => {
                 self.inbox_view.menu = m;
                 Task::none()

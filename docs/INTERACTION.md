@@ -66,3 +66,10 @@
 | 탭 | Activity · Bookmarks · Archive · @Mentioned | Activity·@Mentioned 는 앱, Bookmarks·Archive 는 브라우저(API 없음) |
 | 읽음 처리 | 열면 읽음 | 아직 없음 — MCP 에는 있으나 REST 경로 미확인(실제 알림 상태를 바꿔 봐야 확인 가능) |
 
+## 홈
+| 동작 | 웹 결과 | asana-ui |
+|---|---|---|
+| My tasks 위젯 탭 | Upcoming · Overdue · Completed | 같음(받아 둔 내 작업에서 거름, 완료는 최근 7일치) |
+| Create task / Browse projects / Add widgets | 위젯 안 새 작업 줄 / 프로젝트 둘러보기 / 위젯 추가 | 내 작업 새 작업 줄 / 브라우저 / 브라우저 |
+| Tasks I've assigned | 내가 배정한 작업 | 비어 있음(검색 API 가 유료 전용) |
+

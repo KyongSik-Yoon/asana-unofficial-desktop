@@ -356,6 +356,26 @@ fn widget<'a>(app: &'a App, header: Element<'a, Message>, body: Element<'a, Mess
         .into()
 }
 
+/// 홈 My tasks 위젯 탭(누르면 바뀜)
+fn home_tabs<'a>(app: &'a App, labels: Vec<String>) -> Element<'a, Message> {
+    let pal = app.pal;
+    let mut r = row![].spacing(4).align_y(Alignment::Center);
+    for (i, label) in labels.into_iter().enumerate() {
+        let on = i == app.home_tab;
+        r = r.push(
+            button(t(label, (14.0, 20.0), if on { pal.selected_text } else { pal.text_weak }, theme::regular()))
+                .on_press(Message::HomeTab(i))
+                .padding([4, 8])
+                .style(move |_, st| button::Style {
+                    background: if on { Some(Background::Color(pal.selected_bg)) } else if matches!(st, button::Status::Hovered) { Some(Background::Color(pal.bg_hover)) } else { None },
+                    border: Border { radius: 6.0.into(), ..Border::default() },
+                    ..Default::default()
+                }),
+        );
+    }
+    r.into()
+}
+
 fn pill_tabs<'a>(app: &'a App, labels: Vec<String>, active: usize) -> Element<'a, Message> {
     let pal = app.pal;
     let mut r = row![].spacing(4).align_y(Alignment::Center);
@@ -420,7 +440,7 @@ pub fn home(app: &App) -> Element<'_, Message> {
             stat(Icon::Check, if ko { format!("완료한 작업 {completed_week}개") } else { format!("{completed_week} tasks completed") }),
             stat(Icon::Users, if ko { "협업자 1명".into() } else { "1 collaborator".into() }),
             button(row![Icon::Plus.view(12.0, pal.text), t(if ko { "위젯 추가" } else { "Add widgets" }, ty::SMALL, pal.text, theme::medium())].spacing(4).align_y(Alignment::Center).height(Length::Fill))
-                .on_press(Message::Noop)
+                .on_press(Message::OpenUrl("https://app.asana.com/0/home".into()))
                 .height(Length::Fixed(28.0))
                 .padding([0, 8])
                 .style(widgets::secondary_style(pal)),
@@ -444,23 +464,30 @@ pub fn home(app: &App) -> Element<'_, Message> {
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-        pill_tabs(app, vec![s.upcoming.into(), s.overdue.into(), s.completed_tab.into()], 0),
+        home_tabs(app, vec![s.upcoming.into(), s.overdue.into(), s.completed_tab.into()]),
         widgets::divider(pal.border),
-        container(row![Icon::Plus.view(12.0, pal.text_weak), t(if ko { "작업 생성" } else { "Create task" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(6).align_y(Alignment::Center))
-            .padding([10, 8]),
+        button(row![Icon::Plus.view(12.0, pal.text_weak), t(if ko { "작업 생성" } else { "Create task" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(6).align_y(Alignment::Center))
+            .on_press(Message::Create)
+            .padding([10, 8])
+            .style(widgets::ghost_style(pal, 6.0, pal.text_weak)),
     ]
     .spacing(8);
     let tasks_body: Element<Message> = match &app.my_tasks {
         None => loading(app),
         Some(l) => {
-            let upcoming: Vec<&TaskRow> = l
+            // 탭: Upcoming(미완료, 마감 없음·오늘 이후) / Overdue(미완료, 마감 지남) / Completed(받아 둔 최근 완료)
+            let due = |t: &TaskRow| t.due_on.as_deref().and_then(dates::parse);
+            let shown: Vec<&TaskRow> = l
                 .tasks
                 .iter()
-                .filter(|t| !t.completed)
-                .filter(|t| t.due_on.as_deref().and_then(dates::parse).is_none_or(|d| d >= today))
+                .filter(|t| match app.home_tab {
+                    1 => !t.completed && due(t).is_some_and(|d| d < today),
+                    2 => t.completed,
+                    _ => !t.completed && due(t).is_none_or(|d| d >= today),
+                })
                 .collect();
             let mut col = column![widgets::divider(pal.border)];
-            for task in upcoming.into_iter().take(6) {
+            for task in shown.into_iter().take(6) {
                 col = col.push(mini_task(app, task));
             }
             col = col.push(
@@ -479,7 +506,10 @@ pub fn home(app: &App) -> Element<'_, Message> {
         space().width(16),
         row![t(s.recents, ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronDown.view(12.0, pal.text_weak)].spacing(4).align_y(Alignment::Center),
         space().width(24),
-        row![Icon::List.view(12.0, pal.text_weak), t(if ko { "프로젝트 둘러보기" } else { "Browse projects" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center),
+        button(row![Icon::List.view(12.0, pal.text_weak), t(if ko { "프로젝트 둘러보기" } else { "Browse projects" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center))
+            .on_press(Message::OpenUrl("https://app.asana.com/0/projects".into()))
+            .padding([2, 4])
+            .style(widgets::ghost_style(pal, 4.0, pal.text_weak)),
         space::horizontal(),
         Icon::More.view(16.0, pal.icon),
     ]

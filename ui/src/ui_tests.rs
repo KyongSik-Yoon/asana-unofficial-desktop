@@ -899,3 +899,25 @@ fn inbox_toolbar_filter_sort_density_and_mentioned_tab() {
     click(&mut app, "Compact");
     assert!(app.inbox_view.compact);
 }
+
+#[test]
+fn home_my_tasks_widget_tabs() {
+    let mut app = fixture();
+    if let Some(l) = app.my_tasks.as_mut() {
+        l.tasks[0].due_on = Some("2020-01-01".into());
+        l.tasks[2].completed = true;
+    }
+    let _ = app.update(Message::Navigate(Page::Home));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Review PR").is_ok() && ui.find("Write spec").is_err(), "Upcoming hides overdue");
+    }
+    click(&mut app, "Overdue");
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Write spec").is_ok() && ui.find("Review PR").is_err());
+    }
+    click(&mut app, "Completed");
+    let mut ui = sim(&app);
+    assert!(ui.find("Ship it").is_ok());
+}
