@@ -2,6 +2,7 @@
 //! 데이터는 asanad(Go 데몬)가 Asana REST API 로 가져오고, 이 프로세스는 그리기만 한다.
 
 mod dates;
+mod html;
 mod i18n;
 mod icons;
 mod ipc;
@@ -146,6 +147,8 @@ pub struct App {
     pub projects: HashMap<String, ipc::TaskList>,
     pub inbox: Option<Vec<ipc::Notification>>,
     pub details: HashMap<String, ipc::TaskDetail>,
+    /// 서식 있는 설명·댓글의 파싱 결과("notes:<gid>", "story:<gid>") — view 에서 매번 파싱하지 않도록
+    pub rich: HashMap<String, Vec<html::Block>>,
     pub collapsed: HashSet<String>,
     /// 목록에서 하위 작업을 펼친 작업
     pub expanded: HashSet<String>,
@@ -245,6 +248,7 @@ pub enum Message {
     MoveSelected { dir: i32, across: bool },
     /// 목록 행 클릭(Ctrl: 선택 토글, Shift: 범위 선택, 그 외: 패널 열기)
     RowClick(String),
+    HtmlLink(html::Link),
     DragStart(String),
     DragOverSection(String),
     DragEnd,
@@ -333,6 +337,7 @@ impl App {
             projects: HashMap::new(),
             inbox: None,
             details: HashMap::new(),
+            rich: HashMap::new(),
             collapsed: HashSet::new(),
             expanded: HashSet::new(),
             session_completed: HashSet::new(),
@@ -500,6 +505,18 @@ impl App {
         for l in lists {
             for t in l.tasks.iter_mut().filter(|t| t.gid == gid) {
                 t.name = name.to_string();
+            }
+        }
+    }
+
+    fn cache_rich(&mut self, d: &ipc::TaskDetail) {
+        if d.has_rich_notes() {
+            self.rich.insert(format!("notes:{}", d.row.gid), html::parse(&d.html_notes));
+        }
+        for s in &d.stories {
+            let inner = s.html_text.trim().trim_start_matches("<body>").trim_end_matches("</body>");
+            if s.kind == "comment" && inner.contains('<') {
+                self.rich.entry(format!("story:{}", s.gid)).or_insert_with(|| html::parse(&s.html_text));
             }
         }
     }
@@ -731,6 +748,7 @@ impl App {
                     if self.tab().pane.as_deref() == Some(gid.as_str()) && !editing {
                         self.set_draft_from(&d);
                     }
+                    self.cache_rich(&d);
                     self.details.insert(gid, d);
                     self.want_images(photos.iter().map(|p| p.as_deref()))
                 }
@@ -854,6 +872,9 @@ impl App {
             }
             Message::CommentAdded(gid, r) => match r {
                 Ok(story) => {
+                    if story.html_text.contains('<') {
+                        self.rich.insert(format!("story:{}", story.gid), html::parse(&story.html_text));
+                    }
                     if let Some(d) = self.details.get_mut(&gid) {
                         d.stories.push(story);
                     }
@@ -901,6 +922,11 @@ impl App {
                 self.hovered = g;
                 Task::none()
             }
+            Message::HtmlLink(l) => match l {
+                html::Link::Task(g) => self.update(Message::OpenTask(g)),
+                html::Link::User(g) => self.update(Message::OpenUrl(format!("https://app.asana.com/0/profile/{g}"))),
+                html::Link::Url(u) => self.update(Message::OpenUrl(u)),
+            },
             Message::DragStart(gid) => {
                 self.dragging = Some(gid);
                 self.drag_over = None;
@@ -1618,6 +1644,10 @@ impl App {
                         self.update(Message::OpenSearch)
                     }
                     "search-typed" => self.update(Message::SearchEdited("design".into())),
+                    "rich-pane" => match self.my_tasks.as_ref().and_then(|l| l.tasks.iter().find(|t| t.name.contains("통합 시험")).or(l.tasks.get(3))).map(|t| t.gid.clone()) {
+                        Some(g) => self.update(Message::OpenTask(g)),
+                        None => Task::none(),
+                    },
                     "assignee-picker" => match self.tab().pane.clone() {
                         Some(g) => self.update(Message::OpenAssigneePicker(g)),
                         None => Task::none(),

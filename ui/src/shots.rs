@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-pub const VIEW_STEPS: &[&str] = &["my-tasks", "expand-subtasks", "due-picker", "search-empty", "search-typed", "task-pane", "assignee-picker", "multi-select", "dup-dialog", "board", "home", "inbox", "project", "dark-my-tasks"];
+pub const VIEW_STEPS: &[&str] = &["my-tasks", "expand-subtasks", "due-picker", "search-empty", "search-typed", "task-pane", "rich-pane", "assignee-picker", "multi-select", "dup-dialog", "board", "home", "inbox", "project", "dark-my-tasks"];
 pub const WATCH_STEPS: &[&str] = &["v0-open", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12-end"];
 pub const WRITE_STEPS: &[&str] = &["w0-my-tasks", "w1-create", "w2-open", "w3-title", "w4-notes", "w5-comment", "w6-complete", "w7-reload"];
 

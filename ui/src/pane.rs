@@ -389,7 +389,10 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
 
     let notes: Element<Message> = match draft {
         Some(dr) if dr.notes_locked => column![
-            t(d.notes.as_str(), ty::BODY_LOOSE, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
+            match app.rich.get(&format!("notes:{}", d.row.gid)) {
+                Some(blocks) => crate::html::view(app, blocks),
+                None => t(d.notes.as_str(), ty::BODY_LOOSE, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word).into(),
+            },
             button(row![Icon::Open.view(12.0, pal.primary_text), t(s.rich_notes_hint, ty::SMALL, pal.primary_text, theme::regular())].spacing(4).align_y(Alignment::Center))
                 .on_press(Message::OpenUrl(d.permalink_url.clone()))
                 .padding(0)
@@ -481,7 +484,10 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
                         row![t(name, ty::BODY, pal.text, theme::semibold()), t(dates::relative_time(&st.created_at, app.lang), ty::SMALL, pal.text_weak, theme::regular())]
                             .spacing(8)
                             .align_y(Alignment::Center),
-                        t(st.text.as_str(), ty::BODY_LOOSE, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
+                        match app.rich.get(&format!("story:{}", st.gid)) {
+                            Some(blocks) => crate::html::view(app, blocks),
+                            None => t(st.text.as_str(), ty::BODY_LOOSE, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word).into(),
+                        },
                     ]
                     .spacing(4),
                 ]

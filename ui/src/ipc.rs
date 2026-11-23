@@ -102,6 +102,8 @@ pub struct Story {
     #[serde(default)]
     pub text: String,
     #[serde(default)]
+    pub html_text: String,
+    #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub created_by: Option<UserRef>,
