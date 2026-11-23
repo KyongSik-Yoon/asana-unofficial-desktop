@@ -121,6 +121,14 @@ pub struct Draft {
     pub comment: text_editor::Content,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct AssigneePicker {
+    pub gid: String,
+    pub query: String,
+    pub results: Option<Vec<ipc::TypeaheadUser>>,
+    seq: u64,
+}
+
 pub struct App {
     pub pal: theme::Palette,
     pub system_dark: bool,
@@ -156,6 +164,8 @@ pub struct App {
     pub search_kind: search::Kind,
     pub search_results: Option<ipc::Typeahead>,
     search_seq: u64,
+    /// 열린 담당자 선택 (작업 gid, 검색어, 결과, 요청 순번)
+    pub assignee_picker: Option<AssigneePicker>,
     /// 열린 마감일 선택 팝오버
     pub due_picker: Option<picker::DuePicker>,
     /// Tab 을 누르고 있는 동안(Tab 조합 단축키)
@@ -216,6 +226,11 @@ pub enum Message {
     SearchResults(u64, Result<ipc::Typeahead, String>),
     SearchPickTask(String),
     SearchPickProject(String, String),
+    OpenAssigneePicker(String),
+    AssigneeQuery(String),
+    AssigneeResults(u64, Result<ipc::Typeahead, String>),
+    PickAssignee(String, Option<ipc::UserRef>),
+    CloseAssigneePicker,
     OpenDuePicker(String, picker::Anchor),
     DuePickerMonth(i32),
     CloseDuePicker,
@@ -290,6 +305,7 @@ impl App {
             hovered: None,
             tab_down: false,
             due_picker: None,
+            assignee_picker: None,
             search_open: false,
             search_kind: search::Kind::All,
             search_results: None,
@@ -462,6 +478,27 @@ impl App {
     /// 단축키 대상: 열린 패널의 작업, 없으면 선택된 행
     fn target_task(&self) -> Option<String> {
         self.tab().pane.clone().or_else(|| self.tab().selected.clone())
+    }
+
+    fn fetch_assignees(&mut self) -> Task<Message> {
+        let ws = self.workspace();
+        let Some(p) = self.assignee_picker.as_mut() else { return Task::none() };
+        p.seq += 1;
+        let (seq, q) = (p.seq, p.query.clone());
+        Task::perform(ipc::typeahead(ws, "user", q), move |r| Message::AssigneeResults(seq, r))
+    }
+
+    fn set_assignee_everywhere(&mut self, gid: &str, user: Option<ipc::UserRef>) {
+        for l in self.my_tasks.iter_mut().chain(self.projects.values_mut()) {
+            for t in l.tasks.iter_mut().filter(|t| t.gid == gid) {
+                t.assignee = user.clone();
+            }
+        }
+        for d in self.details.values_mut() {
+            if d.row.gid == gid {
+                d.row.assignee = user.clone();
+            }
+        }
     }
 
     fn fetch_search(&mut self) -> Task<Message> {
@@ -868,6 +905,51 @@ impl App {
                 Task::none()
             }
             Message::Minimize => window::latest().and_then(|id| window::minimize(id, true)),
+            Message::OpenAssigneePicker(gid) => {
+                if self.tab().pane.as_deref() != Some(gid.as_str()) {
+                    let open = self.update(Message::OpenTask(gid.clone()));
+                    self.assignee_picker = Some(AssigneePicker { gid, ..Default::default() });
+                    return Task::batch([open, self.fetch_assignees(), iced::widget::operation::focus(pane::ASSIGNEE_ID)]);
+                }
+                self.assignee_picker = Some(AssigneePicker { gid, ..Default::default() });
+                Task::batch([self.fetch_assignees(), iced::widget::operation::focus(pane::ASSIGNEE_ID)])
+            }
+            Message::AssigneeQuery(q) => {
+                if let Some(p) = self.assignee_picker.as_mut() {
+                    p.query = q;
+                }
+                self.fetch_assignees()
+            }
+            Message::AssigneeResults(seq, r) => {
+                if let Some(p) = self.assignee_picker.as_mut()
+                    && p.seq == seq
+                    && let Ok(t) = r
+                {
+                    let mut users = t.users;
+                    // 웹: 검색어가 비면 나를 맨 앞에
+                    if p.query.trim().is_empty()
+                        && let Some(me) = self.me.as_ref()
+                        && !users.iter().any(|u| u.gid == me.gid)
+                    {
+                        users.insert(0, ipc::TypeaheadUser { gid: me.gid.clone(), name: me.name.clone(), photo: me.photo.clone(), email: Some(me.email.clone()).filter(|e| !e.is_empty()) });
+                    }
+                    let photos: Vec<Option<String>> = users.iter().map(|u| u.photo.clone()).collect();
+                    p.results = Some(users);
+                    return self.want_images(photos.iter().map(|x| x.as_deref()));
+                }
+                Task::none()
+            }
+            Message::CloseAssigneePicker => {
+                self.assignee_picker = None;
+                Task::none()
+            }
+            Message::PickAssignee(gid, user) => {
+                self.assignee_picker = None;
+                self.set_assignee_everywhere(&gid, user.clone());
+                let value = user.map(|u| u.gid).unwrap_or_default();
+                let g = gid.clone();
+                Task::perform(ipc::patch_task(gid, ipc::TaskPatch { assignee: Some(value), ..Default::default() }), move |r| Message::Patched(g.clone(), r))
+            }
             Message::OpenDuePicker(gid, anchor) => {
                 let current = self.details.get(&gid).and_then(|d| d.row.due_on.clone()).or_else(|| self.find_row(&gid).and_then(|t| t.due_on.clone()));
                 let base = current.as_deref().and_then(dates::parse).unwrap_or_else(dates::today);
@@ -1188,6 +1270,16 @@ impl App {
                         self.update(Message::OpenSearch)
                     }
                     "search-typed" => self.update(Message::SearchEdited("design".into())),
+                    "assignee-picker" => match self.tab().pane.clone() {
+                        Some(g) => self.update(Message::OpenAssigneePicker(g)),
+                        None => Task::none(),
+                    },
+                    "board" if self.assignee_picker.is_some() => {
+                        self.assignee_picker = None;
+                        let close = self.update(Message::ClosePane);
+                        self.tab_mut().mode = ListMode::Board;
+                        close
+                    }
                     "task-pane" if self.due_picker.is_some() || self.search_open => {
                         self.due_picker = None;
                         self.search_open = false;
@@ -1303,6 +1395,7 @@ impl App {
             let chord = match key.as_ref() {
                 keyboard::Key::Character(c) => match c.to_ascii_lowercase().as_str() {
                     "q" => Some(Message::Create),
+                    "a" => self.target_task().map(Message::OpenAssigneePicker),
                     "d" => self.target_task().map(|g| Message::OpenDuePicker(g, if self.tab().pane.is_some() { picker::Anchor::Pane } else { picker::Anchor::Row })),
                     "m" => Some(Message::AssignMe),
                     "k" => Some(Message::ToggleLike),
@@ -1358,6 +1451,9 @@ impl App {
             keyboard::Key::Named(Named::Escape) => {
                 if self.search_open {
                     self.search_open = false;
+                    Task::none()
+                } else if self.assignee_picker.is_some() {
+                    self.assignee_picker = None;
                     Task::none()
                 } else if self.due_picker.is_some() {
                     self.due_picker = None;

@@ -269,3 +269,47 @@ fn search_escape_closes() {
     key(&mut app, Key::Named(Named::Escape), keyboard::Modifiers::empty());
     assert!(!app.search_open);
 }
+
+fn open_with_assignee(app: &mut App) {
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let mut detail = TaskDetail { row: row("t1", "Write spec"), ..Default::default() };
+    detail.row.assignee = Some(crate::ipc::UserRef { gid: "me".into(), name: "Sam".into(), photo: None });
+    let _ = app.update(Message::TaskLoaded("t1".into(), Ok(detail)));
+}
+
+#[test]
+fn assignee_click_opens_picker_and_pick_assigns() {
+    let mut app = fixture();
+    open_with_assignee(&mut app);
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click("Sam").expect("assignee name");
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenAssigneePicker(g) if g == "t1")), "{msgs:?}");
+    apply(&mut app, msgs);
+    app.assignee_picker.as_mut().unwrap().results = Some(vec![crate::ipc::TypeaheadUser { gid: "u2".into(), name: "david".into(), email: Some("david@example.com".into()), photo: None }]);
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        assert!(ui.find("Suggested people").is_ok());
+        ui.click("david").expect("user row");
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::PickAssignee(g, Some(u)) if g == "t1" && u.gid == "u2")), "{msgs:?}");
+    apply(&mut app, msgs);
+    assert!(app.assignee_picker.is_none());
+    assert_eq!(app.details["t1"].row.assignee.as_ref().map(|u| u.name.as_str()), Some("david"));
+}
+
+#[test]
+fn tab_a_opens_assignee_picker() {
+    let mut app = fixture();
+    open_with_assignee(&mut app);
+    let _ = app.update(Message::TabKey(true));
+    key(&mut app, Key::Character("a".into()), keyboard::Modifiers::empty());
+    let _ = app.update(Message::TabKey(false));
+    assert_eq!(app.assignee_picker.as_ref().map(|p| p.gid.as_str()), Some("t1"));
+    key(&mut app, Key::Named(Named::Escape), keyboard::Modifiers::empty());
+    assert!(app.assignee_picker.is_none());
+    assert!(app.tab().pane.is_some(), "first Esc closes only the picker");
+}

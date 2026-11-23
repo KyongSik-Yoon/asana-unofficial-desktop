@@ -7,11 +7,131 @@ use crate::list;
 use crate::theme::{self, ty};
 use crate::widgets::{self, ellipsize, icon_button, row_style, t};
 use crate::{App, Message};
-use iced::widget::{button, column, container, row, scrollable, space, text_editor};
+use iced::widget::{button, column, container, row, scrollable, space, text_editor, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow};
 
 pub const COMMENT_ID: &str = "comment-editor";
 pub const NOTES_ID: &str = "notes-editor";
+pub const ASSIGNEE_ID: &str = "assignee-input";
+
+/// 담당자 칸(웹: 누르면 250×36 입력 + 450 폭 "Suggested people" 목록, × 는 해제)
+fn assignee_field<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
+    let pal = app.pal;
+    let s = app.s;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let gid = d.row.gid.clone();
+    let current = d.row.assignee.as_ref();
+    let section = d.row.section_gid.as_ref().and_then(|g| app.my_tasks.as_ref()?.sections.iter().find(|x| &x.gid == g));
+    let avatar: Element<Message> = match current {
+        Some(a) => app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0),
+        None => app.empty_avatar(24.0),
+    };
+    let picker = app.assignee_picker.as_ref().filter(|p| p.gid == gid);
+    let main: Element<Message> = match picker {
+        Some(p) => {
+            let input = container(
+                row![
+                    avatar,
+                    text_input(current.map(|a| a.name.as_str()).unwrap_or(if ko { "이름 또는 이메일" } else { "Name or email" }), &p.query)
+                        .id(ASSIGNEE_ID)
+                        .on_input(Message::AssigneeQuery)
+                        .size(14)
+                        .padding(0)
+                        .font(theme::regular())
+                        .style(move |_, _| iced::widget::text_input::Style {
+                            background: Background::Color(Color::TRANSPARENT),
+                            border: Border::default(),
+                            icon: pal.icon,
+                            placeholder: pal.text_weak,
+                            value: pal.text,
+                            selection: pal.selected_bg,
+                        }),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([0, 8])
+            .width(Length::Fixed(250.0))
+            .height(Length::Fixed(36.0))
+            .center_y(Length::Fixed(36.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(pal.bg)),
+                border: Border { radius: 6.0.into(), width: 2.0, color: pal.primary_bg },
+                ..Default::default()
+            });
+            let mut list = column![container(t(if ko { "추천 사용자" } else { "Suggested people" }, ty::SMALL, pal.text_weak, theme::regular())).padding([8, 12])];
+            match &p.results {
+                None => list = list.push(container(t(s.loading, ty::SMALL, pal.text_weak, theme::regular())).padding([6, 12])),
+                Some(users) => {
+                    for u in users.iter().take(8) {
+                        let pick = crate::ipc::UserRef { gid: u.gid.clone(), name: u.name.clone(), photo: u.photo.clone() };
+                        list = list.push(
+                            button(
+                                row![
+                                    app.avatar(&u.gid, &u.name, u.photo.as_deref(), 24.0),
+                                    t(u.name.as_str(), ty::BODY, pal.text, theme::regular()),
+                                    t(u.email.clone().unwrap_or_default(), ty::SMALL, pal.text_weak, theme::regular()),
+                                ]
+                                .spacing(10)
+                                .align_y(Alignment::Center),
+                            )
+                            .on_press(Message::PickAssignee(gid.clone(), Some(pick)))
+                            .width(Length::Fill)
+                            .padding([8, 12])
+                            .style(row_style(pal.bg_hover, None)),
+                        );
+                    }
+                }
+            }
+            list = list.push(widgets::divider(pal.border));
+            list = list.push(
+                button(row![Icon::Users.view(14.0, pal.primary_text), t(if ko { "여러 명에게 배정" } else { "Assign to multiple people" }, ty::BODY, pal.primary_text, theme::regular())].spacing(8).align_y(Alignment::Center))
+                    .on_press(Message::OpenUrl(d.permalink_url.clone()))
+                    .width(Length::Fill)
+                    .padding([10, 12])
+                    .style(row_style(pal.bg_hover, None)),
+            );
+            let dropdown = container(list).width(Length::Fixed(450.0)).style(move |_| container::Style {
+                background: Some(Background::Color(pal.bg)),
+                border: Border { radius: 4.0.into(), width: 1.0, color: pal.border },
+                shadow: Shadow { color: pal.shadow, offset: iced::Vector::new(0.0, 6.0), blur_radius: 12.0 },
+                ..Default::default()
+            });
+            crate::popover::popover(input, Some(dropdown.into()), Message::CloseAssigneePicker).into()
+        }
+        None => button(
+            row![
+                avatar,
+                match current {
+                    Some(a) => t(a.name.as_str(), ty::BODY, pal.text, theme::regular()),
+                    None => t(s.no_assignee, ty::BODY, pal.text_weak, theme::regular()),
+                },
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::OpenAssigneePicker(gid.clone()))
+        .padding([4, 6])
+        .style(widgets::ghost_style(pal, 8.0, pal.text))
+        .into(),
+    };
+    let mut r = row![main].spacing(8).align_y(Alignment::Center);
+    if current.is_some() {
+        r = r.push(
+            button(container(Icon::Close.view(14.0, pal.text_weak)).center(Length::Fill))
+                .on_press(Message::PickAssignee(gid.clone(), None))
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(24.0))
+                .padding(0)
+                .style(widgets::ghost_style(pal, 4.0, pal.text_weak)),
+        );
+    }
+    if let Some(sec) = section {
+        r = r.push(space().width(24));
+        r = r.push(row![t(sec.name.as_str(), ty::SMALL, pal.text_weak, theme::medium()), Icon::ChevronDown.view(12.0, pal.text_weak)].spacing(4).align_y(Alignment::Center));
+    }
+    r.into()
+}
 
 pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
     let pal = app.pal;
@@ -167,20 +287,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
             .into()
     });
 
-    let assignee: Element<Message> = match &d.row.assignee {
-        Some(a) => {
-            let mut r = row![app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0), t(a.name.as_str(), ty::BODY, pal.text, theme::regular()), Icon::Close.view(12.0, pal.icon)]
-                .spacing(8)
-                .align_y(Alignment::Center);
-            // 내 작업 섹션(assignee_section) 표시
-            if let Some(sec) = d.row.section_gid.as_ref().and_then(|g| app.my_tasks.as_ref()?.sections.iter().find(|s| &s.gid == g)) {
-                r = r.push(space().width(40));
-                r = r.push(row![t(sec.name.as_str(), ty::SMALL, pal.text_weak, theme::medium()), Icon::ChevronDown.view(12.0, pal.text_weak)].spacing(4).align_y(Alignment::Center));
-            }
-            r.into()
-        }
-        None => row![app.empty_avatar(24.0), weak(app, s.no_assignee)].spacing(8).align_y(Alignment::Center).into(),
-    };
+    let assignee = assignee_field(app, d);
 
     // 웹: Due date 를 누르면 날짜 선택 팝오버
     let circle = container(Icon::Calendar.view(14.0, pal.icon)).center(Length::Fixed(24.0)).style(move |_| container::Style {
