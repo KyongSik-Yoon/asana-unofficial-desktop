@@ -488,7 +488,7 @@ impl App {
             },
             Message::TaskLoaded(gid, r) => match r {
                 Ok(d) => {
-                    let mut photos: Vec<Option<String>> = d.followers.iter().map(|u| u.photo.clone()).collect();
+                    let mut photos: Vec<Option<String>> = d.row.followers.iter().map(|u| u.photo.clone()).collect();
                     photos.extend(d.stories.iter().map(|s| s.created_by.as_ref().and_then(|u| u.photo.clone())));
                     photos.push(d.row.assignee.as_ref().and_then(|a| a.photo.clone()));
                     let editing = self.draft.as_ref().is_some_and(|x| x.gid == gid && (x.title_dirty || x.notes_dirty));

@@ -375,7 +375,7 @@ fn composer<'a>(app: &'a App, detail: Option<&'a TaskDetail>) -> Element<'a, Mes
 
     let mut followers = row![t(s.collaborators, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center);
     if let Some(d) = detail {
-        for f in d.followers.iter().take(8) {
+        for f in d.row.followers.iter().take(8) {
             followers = followers.push(app.avatar(&f.gid, &f.name, f.photo.as_deref(), 24.0));
         }
     }

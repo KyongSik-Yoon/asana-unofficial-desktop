@@ -17,6 +17,7 @@ const MAX_BODY: usize = 32 << 20;
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct Ref {
+    #[serde(default)]
     pub gid: String,
     #[serde(default)]
     pub name: String,
@@ -38,6 +39,20 @@ pub struct ProjectRef {
     pub name: String,
     #[serde(default)]
     pub color: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+/// 커스텀 작업 유형의 상태(웹 목록에서 체크 원 대신 첫 글자 배지로 보인다)
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct CustomStatus {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub color: String,
+    /// 웹 배지 글자(데몬이 같은 유형의 다른 상태와 겹치지 않는 단어로 고른다)
+    #[serde(default)]
+    pub abbr: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -71,6 +86,10 @@ pub struct TaskRow {
     pub liked: bool,
     #[serde(default)]
     pub parent: Option<Ref>,
+    #[serde(default)]
+    pub custom_status: Option<CustomStatus>,
+    #[serde(default)]
+    pub followers: Vec<UserRef>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -123,7 +142,7 @@ pub struct TaskDetail {
     #[serde(default)]
     pub created_by: Option<UserRef>,
     #[serde(default)]
-    pub followers: Vec<UserRef>,
+    pub custom_type: Option<Ref>,
     #[serde(default)]
     pub permalink_url: String,
     #[serde(default)]
@@ -184,6 +203,8 @@ pub struct TaskList {
     #[serde(default)]
     pub color: Option<String>,
     #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
     pub permalink_url: String,
     #[serde(default)]
     pub sections: Vec<Ref>,
@@ -211,6 +232,10 @@ pub struct Notification {
     pub created_by: Option<UserRef>,
     #[serde(default)]
     pub story_resource_subtype: String,
+    #[serde(default)]
+    pub story_text: String,
+    #[serde(default)]
+    pub project: Option<ProjectRef>,
     #[serde(default)]
     pub work_objects: Vec<WorkObject>,
 }

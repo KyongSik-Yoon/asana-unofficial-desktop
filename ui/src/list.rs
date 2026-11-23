@@ -11,11 +11,11 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shado
 
 pub const ADD_INPUT_ID: &str = "add-task-input";
 pub const NO_SECTION: &str = "__none__";
-const ROW_H: f32 = 37.0;
-const COL_DUE: f32 = 120.0;
-const COL_COLLAB: f32 = 120.0;
-const COL_PROJECTS: f32 = 160.0;
-const COL_VIS: f32 = 160.0;
+const ROW_H: f32 = 36.0;
+const COL_DUE: f32 = 119.0;
+const COL_COLLAB: f32 = 129.0;
+const COL_PROJECTS: f32 = 199.0;
+const COL_VIS: f32 = 170.0;
 const COL_ASSIGNEE: f32 = 160.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,19 +67,24 @@ pub fn view<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Mes
     }
 }
 
-fn header_cell<'a>(app: &'a App, label: &'a str, width: Length) -> Element<'a, Message> {
+fn header_cell<'a>(app: &'a App, label: &'a str, width: Length, pad: f32) -> Element<'a, Message> {
     container(t(label, ty::SMALL, app.pal.text_weak, theme::regular()))
         .width(width)
         .height(Length::Fill)
-        .padding([0, 8])
+        .padding(Padding { left: pad, right: 8.0, ..Padding::ZERO })
         .center_y(Length::Fill)
         .into()
 }
 
+/// 웹 실측(그리드 왼쪽 기준): 머리글 36, 행 36, 이름 셀 = 펼침 +34 · 배지 +48 · 이름 +72.
+const PLUS_COL: f32 = 42.0;
+const TRAIL_COL: f32 = 127.0;
+
 fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message> {
     let pal = app.pal;
     let s = app.s;
-    let mut head = row![header_cell(app, s.col_name, Length::Fill)];
+    let narrow = app.tab().pane.is_some();
+    let mut head = row![header_cell(app, s.col_name, Length::Fill, 4.0)];
     for (c, w) in columns(kind) {
         let label = match c {
             Col::Due => s.col_due,
@@ -89,11 +94,16 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
             Col::Assignee => s.col_assignee,
         };
         head = head.push(widgets::vline(pal.border, ROW_H));
-        head = head.push(header_cell(app, label, Length::Fixed(*w)));
+        head = head.push(header_cell(app, label, Length::Fixed(*w), 8.0));
+    }
+    head = head.push(widgets::vline(pal.border, ROW_H));
+    head = head.push(container(Icon::Plus.view(14.0, pal.icon)).center(Length::Fixed(PLUS_COL)).height(Length::Fixed(ROW_H)));
+    if !narrow {
+        head = head.push(space().width(TRAIL_COL));
     }
     let head = column![
         widgets::divider(pal.border),
-        container(head.height(Length::Fixed(ROW_H)).align_y(Alignment::Center)).padding(Padding { left: 24.0, ..Padding::ZERO }),
+        head.height(Length::Fixed(ROW_H - 1.0)).align_y(Alignment::Center),
         widgets::divider(pal.border),
     ];
 
@@ -111,18 +121,22 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
             body = body.push(add_row(app, &section.gid));
         }
         for task in rows {
-            body = body.push(task_row(app, task, kind));
+            body = body.push(task_row(app, task, kind, narrow));
         }
         if !top_input {
             body = body.push(add_row(app, &section.gid));
         }
     }
-    column![
-        head,
-        scrollable(body.padding(Padding { bottom: 120.0, ..Padding::ZERO }))
-            .height(Length::Fill)
-            .direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)),
-    ]
+    container(
+        column![
+            head,
+            scrollable(body.padding(Padding { bottom: 120.0, ..Padding::ZERO }))
+                .height(Length::Fill)
+                .direction(crate::shell::thin_scrollbar())
+                .style(crate::shell::scroll_style(app.pal)),
+        ],
+    )
+    .padding(Padding { left: 24.0, right: 24.0, ..Padding::ZERO })
     .into()
 }
 
@@ -130,16 +144,37 @@ fn section_header<'a>(app: &'a App, gid: String, name: String, collapsed: bool) 
     let pal = app.pal;
     button(
         row![
-            (if collapsed { Icon::ChevronRight } else { Icon::ChevronDown }).view(16.0, pal.icon),
-            t(name, ty::LARGE, pal.text, theme::semibold()),
+            container((if collapsed { Icon::TriangleRight } else { Icon::Triangle }).view(16.0, pal.text_weak)).width(Length::Fixed(18.0)),
+            t(name, (16.0, 24.0), pal.text, theme::medium()),
         ]
-        .spacing(8)
-        .align_y(Alignment::Center),
+        .align_y(Alignment::Center)
+        .height(Length::Fill),
     )
     .on_press(Message::ToggleSection(gid))
-    .padding(Padding { top: 20.0, bottom: 8.0, left: 4.0, right: 8.0 })
+    .height(Length::Fixed(ROW_H + 17.0))
+    .padding(Padding { left: 14.0, top: 9.0, bottom: 8.0, ..Padding::ZERO })
     .style(row_style(Color::TRANSPARENT, None))
     .into()
+}
+
+/// 커스텀 작업 유형 상태 배지(웹: 16×16, 상태 이름 첫 글자, 상태 색 배경). 상태가 없으면 체크 원.
+pub fn status_mark<'a>(app: &'a App, task: &'a TaskRow, size: f32) -> Element<'a, Message> {
+    let pal = app.pal;
+    if let Some(st) = task.custom_status.as_ref().filter(|s| !s.name.is_empty())
+        && !task.completed
+    {
+        let bg = if st.color.is_empty() || st.color == "none" { pal.bg_strong } else { theme::project_swatch(Some(st.color.as_str())) };
+        let ch: String = if st.abbr.is_empty() { st.name.chars().take(1).collect() } else { st.abbr.clone() };
+        return container(t(ch, (size * 0.75, size), Color::from_rgb8(0x05, 0x05, 0x05), theme::medium()))
+            .center(Length::Fixed(size))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(bg)),
+                border: Border { radius: 3.0.into(), ..Border::default() },
+                ..Default::default()
+            })
+            .into();
+    }
+    check(app, task, size)
 }
 
 fn check<'a>(app: &'a App, task: &'a TaskRow, size: f32) -> Element<'a, Message> {
@@ -170,7 +205,7 @@ pub fn due_text<'a>(app: &'a App, due: Option<&str>) -> Element<'a, Message> {
             };
             t(label, ty::BODY, color, theme::regular()).into()
         }
-        None => space().into(),
+        None => Icon::DueEmpty.view(24.0, pal.icon).into(),
     }
 }
 
@@ -184,41 +219,89 @@ fn cell<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
         .into()
 }
 
-fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind) -> Element<'a, Message> {
+fn count<'a>(app: &'a App, n: u32, icon: Icon) -> Element<'a, Message> {
+    let pal = app.pal;
+    row![t(n.to_string(), ty::SMALL, pal.text_weak, theme::regular()), icon.view(12.0, pal.text_weak)]
+        .spacing(2)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// 웹 칩: 회색 바탕 r4, 색 사각형 12 r3 + 이름 14px.
+pub fn project_chip<'a>(app: &'a App, name: &str, color: Option<&str>) -> Element<'a, Message> {
+    let pal = app.pal;
+    container(
+        row![widgets::swatch(color, 12.0, 3.0), t(ellipsize(name, 16), (14.0, 20.0), pal.nav_text, theme::regular())]
+            .spacing(6)
+            .align_y(Alignment::Center),
+    )
+    .padding([1, 6])
+    .style(move |_| container::Style {
+        background: Some(Background::Color(pal.bg_medium)),
+        border: Border { radius: 4.0.into(), ..Border::default() },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> Element<'a, Message> {
     let pal = app.pal;
     let selected = app.tab().pane.as_deref() == Some(task.gid.as_str());
     let name_color = if task.completed { pal.text_weak } else { pal.text };
+    let expander: Element<Message> = if task.num_subtasks > 0 {
+        Icon::TriangleRight.view(14.0, pal.text_weak).into()
+    } else {
+        space().width(14).into()
+    };
     let mut name = row![
-        check(app, task, 16.0),
-        t(ellipsize(&task.name, 90), ty::BODY, name_color, theme::regular()),
+        space().width(34),
+        expander,
+        status_mark(app, task, 16.0),
+        space().width(8),
+        t(ellipsize(&task.name, if narrow { 40 } else { 90 }), (14.0, 20.0), name_color, theme::regular()),
     ]
-    .spacing(8)
     .align_y(Alignment::Center);
-    if task.num_subtasks > 0 {
-        name = name.push(
-            row![t(task.num_subtasks.to_string(), ty::SMALL, pal.text_weak, theme::regular()), Icon::Subtask.view(12.0, pal.icon)]
-                .spacing(2)
-                .align_y(Alignment::Center),
-        );
+    if let Some(p) = &task.parent {
+        name = name.push(space().width(8));
+        name = name.push(t(format!("‹ {}", ellipsize(&p.name, 24)), (14.0, 20.0), pal.text_weak, theme::regular()));
     }
-    let mut r = row![container(name).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).padding([0, 8]).clip(true)];
+    let mut counts = row![].spacing(8).align_y(Alignment::Center);
+    if task.num_likes > 0 {
+        counts = counts.push(count(app, task.num_likes, Icon::Like));
+    }
+    if task.num_subtasks > 0 {
+        counts = counts.push(count(app, task.num_subtasks, Icon::Subtask));
+    }
+    name = name.push(space().width(8)).push(counts);
+    let mut r = row![container(name).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).clip(true)];
+    let ws_name = app.me.as_ref().map(|m| m.workspace.name.as_str()).unwrap_or("");
     for (c, w) in columns(kind) {
         let content: Element<Message> = match c {
             Col::Due => due_text(app, task.due_on.as_deref().or(task.due_at.as_deref())),
-            Col::Collab => space().into(),
-            Col::Projects => match task.projects.first() {
-                Some(p) => {
-                    let mut chips = row![widgets::project_chip(pal, &p.name, p.color.as_deref())].spacing(4).align_y(Alignment::Center);
-                    if task.projects.len() > 1 {
-                        chips = chips.push(t(format!("+{}", task.projects.len() - 1), ty::SMALL, pal.text_weak, theme::regular()));
-                    }
-                    chips.into()
+            Col::Collab => {
+                let mut av = row![].spacing(-3.0);
+                // 웹: 담당자(보통 나)를 뺀 협업자만
+                let skip = task.assignee.as_ref().map(|a| a.gid.as_str()).unwrap_or("");
+                for f in task.followers.iter().filter(|f| f.gid != skip).take(4) {
+                    av = av.push(app.avatar(&f.gid, &f.name, f.photo.as_deref(), 24.0));
                 }
+                av.into()
+            }
+            Col::Projects => match task.projects.first() {
+                Some(p) => project_chip(app, &p.name, p.color.as_deref()),
                 None => space().into(),
             },
             Col::Visibility => {
-                let label = if task.projects.is_empty() { app.s.only_me } else { app.s.in_project };
-                row![Icon::Lock.view(12.0, pal.icon), t(label, ty::SMALL, pal.text_weak, theme::regular())]
+                let (icon, label) = if task.parent.is_some() {
+                    (Icon::Subtask, app.s.see_parent.to_string())
+                } else if !task.projects.is_empty() {
+                    (Icon::Building, ws_name.to_string())
+                } else if task.followers.len() > 1 {
+                    (Icon::Users, app.s.collaborators.to_string())
+                } else {
+                    (Icon::Lock, app.s.only_me.to_string())
+                };
+                row![icon.view(14.0, pal.text_weak), t(label, ty::SMALL, pal.text_weak, theme::regular())]
                     .spacing(4)
                     .align_y(Alignment::Center)
                     .into()
@@ -234,10 +317,15 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind) -> Element<'a, Mess
         r = r.push(widgets::vline(pal.border, ROW_H));
         r = r.push(cell(content, *w));
     }
+    r = r.push(widgets::vline(pal.border, ROW_H));
+    r = r.push(space().width(PLUS_COL));
+    if !narrow {
+        r = r.push(space().width(TRAIL_COL));
+    }
     column![
-        button(r.height(Length::Fixed(ROW_H)).align_y(Alignment::Center))
+        button(r.height(Length::Fixed(ROW_H - 1.0)).align_y(Alignment::Center))
             .on_press(Message::OpenTask(task.gid.clone()))
-            .padding(Padding { left: 24.0, ..Padding::ZERO })
+            .padding(0)
             .width(Length::Fill)
             .style(row_style(pal.bg_hover, selected.then_some(pal.selected_bg))),
         widgets::divider(pal.border),
@@ -253,7 +341,7 @@ fn add_row<'a>(app: &'a App, section: &str) -> Element<'a, Message> {
         None => t(app.s.add_task_row, ty::BODY, pal.text_disabled, theme::regular()).into(),
     };
     let btn = button(container(inner).height(Length::Fixed(ROW_H)).center_y(Length::Fixed(ROW_H)))
-        .padding(Padding { left: 56.0, right: 8.0, ..Padding::ZERO })
+        .padding(Padding { left: 48.0, right: 8.0, ..Padding::ZERO })
         .width(Length::Fill)
         .style(row_style(pal.bg_hover, None));
     let btn = if editing.is_some() { btn } else { btn.on_press(Message::StartAdd(section.to_string())) };

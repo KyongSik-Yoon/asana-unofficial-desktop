@@ -43,10 +43,50 @@ pub enum Icon {
     Open,
     Square,
     Refresh,
+    ModeWork,
+    ModeAgents,
+    ModeStrategy,
+    ModeKnowledge,
+    ModePeople,
+    Folder,
+    Clipboard,
+    Triangle,
+    TriangleRight,
+    UserPlus,
+    Question,
+    PRocket,
+    PList,
+    PMountain,
+    PBoard,
+    PTimeline,
+    PCalendar,
+    PPeople,
+    PMegaphone,
+    PStar,
+    DueEmpty,
+    Building,
+    Share,
+    Customize,
+    Comment2,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 36] = [Icon::Menu, Icon::Plus, Icon::Search, Icon::Help, Icon::Home, Icon::CheckCircle, Icon::CheckCircleFilled, Icon::Bell, Icon::Chart, Icon::Portfolio, Icon::Goal, Icon::ChevronDown, Icon::ChevronRight, Icon::Close, Icon::More, Icon::Like, Icon::Attach, Icon::Subtask, Icon::Link, Icon::Expand, Icon::ClosePane, Icon::Calendar, Icon::Person, Icon::Filter, Icon::Sort, Icon::Group, Icon::Options, Icon::Lock, Icon::List, Icon::Board, Icon::Users, Icon::Milestone, Icon::Comment, Icon::Open, Icon::Square, Icon::Refresh];
+    /// API 의 project.icon 값을 글리프로.
+    pub fn project(name: Option<&str>) -> Icon {
+        match name.unwrap_or("list") {
+            "rocket" => Icon::PRocket,
+            "mountain_flag" | "mountain" => Icon::PMountain,
+            "board" => Icon::PBoard,
+            "timeline" => Icon::PTimeline,
+            "calendar" => Icon::PCalendar,
+            "people" | "team" => Icon::PPeople,
+            "megaphone" | "annoucement" | "announcement" => Icon::PMegaphone,
+            "star" => Icon::PStar,
+            _ => Icon::PList,
+        }
+    }
+
+    pub const ALL: [Icon; 61] = [Icon::Menu, Icon::Plus, Icon::Search, Icon::Help, Icon::Home, Icon::CheckCircle, Icon::CheckCircleFilled, Icon::Bell, Icon::Chart, Icon::Portfolio, Icon::Goal, Icon::ChevronDown, Icon::ChevronRight, Icon::Close, Icon::More, Icon::Like, Icon::Attach, Icon::Subtask, Icon::Link, Icon::Expand, Icon::ClosePane, Icon::Calendar, Icon::Person, Icon::Filter, Icon::Sort, Icon::Group, Icon::Options, Icon::Lock, Icon::List, Icon::Board, Icon::Users, Icon::Milestone, Icon::Comment, Icon::Open, Icon::Square, Icon::Refresh, Icon::ModeWork, Icon::ModeAgents, Icon::ModeStrategy, Icon::ModeKnowledge, Icon::ModePeople, Icon::Folder, Icon::Clipboard, Icon::Triangle, Icon::TriangleRight, Icon::UserPlus, Icon::Question, Icon::PRocket, Icon::PList, Icon::PMountain, Icon::PBoard, Icon::PTimeline, Icon::PCalendar, Icon::PPeople, Icon::PMegaphone, Icon::PStar, Icon::DueEmpty, Icon::Building, Icon::Share, Icon::Customize, Icon::Comment2];
 
     fn body(self) -> &'static str {
         match self {
@@ -86,6 +126,31 @@ impl Icon {
             Icon::Open => r##"<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" stroke-width="1.8"/>"##,
             Icon::Square => r##"<rect x="5" y="5" width="14" height="14" rx="3.5" fill="currentColor" stroke="none"/>"##,
             Icon::Refresh => r##"<path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5" stroke-width="1.8"/>"##,
+            Icon::ModeWork => r##"<circle cx="8" cy="8" r="3.6" fill="currentColor" stroke="none"/><circle cx="16" cy="8" r="3.6" fill="currentColor" stroke="none"/><circle cx="8" cy="16" r="3.6" fill="currentColor" stroke="none"/><circle cx="16" cy="16" r="3.6" fill="currentColor" stroke="none"/>"##,
+            Icon::ModeAgents => r##"<path d="M4 12h9M10 7l5 5-5 5" stroke-width="2.4"/><path d="M18 5.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" fill="currentColor" stroke="none"/>"##,
+            Icon::ModeStrategy => r##"<path d="M12 4l9 15H3z" fill="currentColor" stroke="none"/>"##,
+            Icon::ModeKnowledge => r##"<path d="M4 5.5c2.8-.8 5.4-.6 8 1v13c-2.6-1.6-5.2-1.8-8-1z" fill="currentColor" stroke="none"/><path d="M12 6.5c2.6-1.6 5.2-1.8 8-1v13c-2.8-.8-5.4-.6-8 1z" fill="currentColor" stroke="none" opacity=".75"/>"##,
+            Icon::ModePeople => r##"<circle cx="12" cy="8" r="4" fill="currentColor" stroke="none"/><path d="M4 20.5a8 8 0 0 1 16 0z" fill="currentColor" stroke="none"/>"##,
+            Icon::Folder => r##"<path d="M3.5 6.5a1 1 0 0 1 1-1h5l2 2h8a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z" stroke-width="1.7"/>"##,
+            Icon::Clipboard => r##"<rect x="5" y="4.5" width="14" height="16" rx="2" stroke-width="1.7"/><path d="M9 4.5V3.5h6v1M8.5 10h7M8.5 14h7" stroke-width="1.7"/>"##,
+            Icon::Triangle => r##"<path d="M6.5 9.5h11L12 15.5z" fill="currentColor" stroke="none"/>"##,
+            Icon::TriangleRight => r##"<path d="M9.5 6.5v11l6-5.5z" fill="currentColor" stroke="none"/>"##,
+            Icon::UserPlus => r##"<circle cx="10" cy="8.5" r="3.5" stroke-width="2"/><path d="M3.5 20a6.5 6.5 0 0 1 13 0M19 8v6M16 11h6" stroke-width="2"/>"##,
+            Icon::Question => r##"<path d="M9 9a3 3 0 1 1 4.2 2.8c-.8.4-1.2 1-1.2 1.8v.6" stroke-width="2.4"/><circle cx="12" cy="18" r="1.4" fill="currentColor" stroke="none"/>"##,
+            Icon::PRocket => r##"<path d="M12 3c3 2.2 4.5 5.4 4.5 9.2V16h-9v-3.8C7.5 8.4 9 5.2 12 3z" fill="currentColor" stroke="none"/><path d="M7.5 13.5L5 17.5h3M16.5 13.5l2.5 4h-3" fill="currentColor" stroke="none"/><path d="M10.5 18h3l-1.5 3z" fill="currentColor" stroke="none"/>"##,
+            Icon::PList => r##"<path d="M9 7h11M9 12h11M9 17h11" stroke-width="2.6"/><circle cx="4.8" cy="7" r="1.6" fill="currentColor" stroke="none"/><circle cx="4.8" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="4.8" cy="17" r="1.6" fill="currentColor" stroke="none"/>"##,
+            Icon::PMountain => r##"<path d="M2.5 20l7-11 3.5 5 2.5-3.5 6 9.5z" fill="currentColor" stroke="none"/><path d="M13 3v6M13 3.5h5l-1.2 1.5 1.2 1.5h-5" fill="currentColor" stroke="currentColor" stroke-width="1.4"/>"##,
+            Icon::PBoard => r##"<rect x="3" y="4" width="5" height="16" rx="1.2" fill="currentColor" stroke="none"/><rect x="9.5" y="4" width="5" height="11" rx="1.2" fill="currentColor" stroke="none"/><rect x="16" y="4" width="5" height="7" rx="1.2" fill="currentColor" stroke="none"/>"##,
+            Icon::PTimeline => r##"<rect x="3" y="5" width="10" height="3.5" rx="1.2" fill="currentColor" stroke="none"/><rect x="8" y="10.25" width="12" height="3.5" rx="1.2" fill="currentColor" stroke="none"/><rect x="5" y="15.5" width="9" height="3.5" rx="1.2" fill="currentColor" stroke="none"/>"##,
+            Icon::PCalendar => r##"<rect x="3.5" y="5" width="17" height="15.5" rx="2" fill="currentColor" stroke="none"/><path d="M8 3v4M16 3v4" stroke-width="2"/><path d="M3.5 10h17" stroke="#fff" stroke-width="1.6"/>"##,
+            Icon::PPeople => r##"<circle cx="9" cy="8.5" r="3.5" fill="currentColor" stroke="none"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0z" fill="currentColor" stroke="none"/><circle cx="17" cy="9" r="2.8" fill="currentColor" stroke="none"/><path d="M15.5 14a5.5 5.5 0 0 1 6 6h-4.5" fill="currentColor" stroke="none"/>"##,
+            Icon::PMegaphone => r##"<path d="M3.5 10v4h3l8 4.5v-13l-8 4.5z" fill="currentColor" stroke="none"/><path d="M17.5 9.5a3.5 3.5 0 0 1 0 5" stroke-width="2"/><path d="M6.5 14.5l1.5 5h2.5l-1-5" fill="currentColor" stroke="none"/>"##,
+            Icon::PStar => r##"<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z" fill="currentColor" stroke="none"/>"##,
+            Icon::DueEmpty => r##"<circle cx="12" cy="12" r="10" stroke-width="1.3" stroke-dasharray="2.2 2.2"/><rect x="7.5" y="8" width="9" height="8.5" rx="1.3" stroke-width="1.4"/><path d="M7.5 11h9M10 6.8v2.4M14 6.8v2.4" stroke-width="1.4"/>"##,
+            Icon::Building => r##"<rect x="4" y="3.5" width="10" height="17" rx="1" stroke-width="1.6"/><path d="M14 9.5h5.5a.5.5 0 0 1 .5.5v10.5H14M7 7.5h4M7 11h4M7 14.5h4M10 20.5v-3" stroke-width="1.6"/>"##,
+            Icon::Share => r##"<rect x="5" y="10.5" width="14" height="10" rx="2" fill="currentColor" stroke="none"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" stroke-width="2"/>"##,
+            Icon::Customize => r##"<rect x="3.5" y="3.5" width="7" height="7" rx="1.5" stroke-width="1.7"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5" stroke-width="1.7"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5" stroke-width="1.7"/><path d="M17 13.5v7M13.5 17h7" stroke-width="1.7"/>"##,
+            Icon::Comment2 => r##"<path d="M12 4.5c4.6 0 8 2.9 8 6.6s-3.4 6.6-8 6.6c-.9 0-1.7-.1-2.5-.3L5.5 19.5l.9-3.6C4.9 14.7 4 13 4 11.1 4 7.4 7.4 4.5 12 4.5z" stroke-width="1.7"/>"##,
         }
     }
 

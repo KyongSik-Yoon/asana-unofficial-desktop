@@ -7,15 +7,13 @@ pub enum Lang {
     En,
 }
 
+/// Asana 화면 언어는 계정 설정을 따르는데 공개 API 로는 알 수 없다. 그래서 시스템 로캘이 아니라
+/// ASANA_UI_LANG(ko|en)만 보고, 없으면 영어(웹 기본값)로 둔다.
 pub fn detect() -> Lang {
-    for k in ["ASANA_UI_LANG", "LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(v) = std::env::var(k)
-            && !v.is_empty()
-        {
-            return if v.to_ascii_lowercase().starts_with("ko") { Lang::Ko } else { Lang::En };
-        }
+    match std::env::var("ASANA_UI_LANG") {
+        Ok(v) if v.to_ascii_lowercase().starts_with("ko") => Lang::Ko,
+        _ => Lang::En,
     }
-    Lang::En
 }
 
 pub struct S {
@@ -92,6 +90,18 @@ pub struct S {
     pub loading: &'static str,
     pub retry: &'static str,
     pub rich_notes_hint: &'static str,
+    pub work: &'static str,
+    pub starred: &'static str,
+    pub modes: [&'static str; 6],
+    pub knowledge: &'static str,
+    pub share: &'static str,
+    pub customize: &'static str,
+    pub add_section: &'static str,
+    pub bookmarks: &'static str,
+    pub mentioned: &'static str,
+    pub manage_notifications: &'static str,
+    pub search_in: &'static str,
+    pub see_parent: &'static str,
 }
 
 pub static KO: S = S {
@@ -168,6 +178,18 @@ pub static KO: S = S {
     loading: "불러오는 중...",
     retry: "다시 시도",
     rich_notes_hint: "서식이 있는 설명은 브라우저에서 편집합니다",
+    work: "업무",
+    starred: "즐겨찾기",
+    modes: ["업무", "에이전트", "전략", "지식", "사람", "더보기"],
+    knowledge: "지식",
+    share: "공유",
+    customize: "사용자 지정",
+    add_section: "섹션 추가",
+    bookmarks: "북마크",
+    mentioned: "@멘션",
+    manage_notifications: "알림 관리",
+    search_in: "{} 검색",
+    see_parent: "상위 작업 참조",
 };
 
 pub static EN: S = S {
@@ -204,7 +226,7 @@ pub static EN: S = S {
     col_visibility: "Task visibility",
     col_assignee: "Assignee",
     only_me: "Only me",
-    in_project: "My workspace",
+    in_project: "Workspace",
     mark_complete: "Mark complete",
     completed: "Completed",
     assignee: "Assignee",
@@ -244,6 +266,18 @@ pub static EN: S = S {
     loading: "Loading...",
     retry: "Retry",
     rich_notes_hint: "Formatted descriptions are edited in the browser",
+    work: "Work",
+    starred: "Starred",
+    modes: ["Work", "Agents", "Strategy", "Knowledge", "People", "More"],
+    knowledge: "Knowledge",
+    share: "Share",
+    customize: "Customize",
+    add_section: "Add section",
+    bookmarks: "Bookmarks",
+    mentioned: "@Mentioned",
+    manage_notifications: "Manage notifications",
+    search_in: "Search {}",
+    see_parent: "See parent",
 };
 
 pub fn strings(lang: Lang) -> &'static S {

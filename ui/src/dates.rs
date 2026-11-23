@@ -69,10 +69,30 @@ pub fn relative_time(ts: &str, lang: Lang) -> String {
     if t.date_naive() == now.date_naive() {
         return if ko { format!("{hours}시간 전") } else { format!("{hours} hours ago") };
     }
+    let clock = if ko {
+        t.format("%p %-I:%M").to_string().replace("AM", "오전").replace("PM", "오후")
+    } else {
+        t.format("%-I:%M%P").to_string()
+    };
     if (now.date_naive() - t.date_naive()).num_days() == 1 {
-        return if ko { "어제".into() } else { "Yesterday".into() };
+        return if ko { format!("어제 {clock}") } else { format!("Yesterday at {clock}") };
     }
-    absolute(t.date_naive(), lang, now.date_naive())
+    let day = absolute(t.date_naive(), lang, now.date_naive());
+    if ko { format!("{day} {clock}") } else { format!("{day} at {clock}") }
+}
+
+/// 수신함 날짜 묶음 머리글
+pub fn day_group(ts: &str, lang: Lang) -> String {
+    let Ok(t) = chrono::DateTime::parse_from_rfc3339(ts) else { return String::new() };
+    let d = t.with_timezone(&Local).date_naive();
+    let today = today();
+    let ko = lang == Lang::Ko;
+    match (today - d).num_days() {
+        0 => (if ko { "오늘" } else { "Today" }).into(),
+        1 => (if ko { "어제" } else { "Yesterday" }).into(),
+        2..=6 => (if ko { "이번 주" } else { "Earlier this week" }).into(),
+        _ => (if ko { "이전" } else { "Earlier" }).into(),
+    }
 }
 
 /// 홈 화면 상단 날짜("11월 23일 일요일").
