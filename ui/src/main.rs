@@ -149,7 +149,9 @@ impl Mention {
 pub fn mention_query(content: &text_editor::Content) -> Option<String> {
     let pos = content.cursor().position;
     let text = content.text();
-    let line: String = text.split('\n').nth(pos.line)?.chars().take(pos.column).collect();
+    // iced 커서 column 은 바이트 위치다(한글은 3바이트)
+    let full = text.split('\n').nth(pos.line)?;
+    let line = full.get(..pos.column.min(full.len()))?;
     let at = line.rfind('@')?;
     let before_ok = line[..at].chars().last().is_none_or(char::is_whitespace);
     let q = &line[at + 1..];
@@ -521,6 +523,8 @@ pub enum Message {
     /// 패치 후 목록도 다시 읽는다(종류가 바뀌는 변경)
     PatchedReload(String, Result<ipc::TaskDetail, String>),
     SectionHover(Option<String>),
+    /// 마우스가 그 섹션 머리글을 떠남(다른 머리글에 먼저 들어갔으면 무시)
+    SectionUnhover(String),
     SectionMenu(Option<String>),
     StartRenameSection(String),
     SectionRenameEdited(String),
@@ -530,6 +534,7 @@ pub enum Message {
     /// 섹션 ⋯ "Expand / Collapse all groups"
     CollapseAll(bool),
     HeaderHover(Option<Option<viewopts::ColId>>),
+    HeaderUnhover(Option<viewopts::ColId>),
     SectionEdited(String),
     SectionSubmit,
     SectionCancel,
@@ -2132,6 +2137,18 @@ impl App {
                 self.header_hover = h;
                 Task::none()
             }
+            Message::HeaderUnhover(k) => {
+                if self.header_hover == Some(k) {
+                    self.header_hover = None;
+                }
+                Task::none()
+            }
+            Message::SectionUnhover(g) => {
+                if self.section_hover.as_deref() == Some(g.as_str()) {
+                    self.section_hover = None;
+                }
+                Task::none()
+            }
             Message::AddCancel => {
                 self.add_subtype = None;
                 self.adding = None;
@@ -2453,6 +2470,11 @@ impl App {
                         self.update(Message::OpenPanePicker(PickKind::Followers))
                     }
                     "p4-projects" => self.update(Message::OpenPanePicker(PickKind::Projects)),
+                    // 포털 파일 선택기가 뜨는지(밖에서 hyprctl clients 로 확인 후 닫는다, 고르지 않으면 아무것도 올리지 않음)
+                    "p5-file-picker" => {
+                        self.pane_picker = None;
+                        self.update(Message::AttachFiles)
+                    }
                     "v0-open" | "p0-open" => match std::env::var("ASANA_UI_WATCH_TASK") {
                         Ok(g) => self.update(Message::OpenTask(g)),
                         Err(_) => Task::none(),
@@ -2869,7 +2891,9 @@ impl App {
                 "w" => self.update(Message::CloseTab(self.active)),
                 "n" => self.update(Message::NewWindow),
                 "r" => self.update(Message::Refresh),
-                "f" | "k" => self.update(Message::Find),
+                "f" => self.update(Message::Find),
+                // 입력 칸이 Ctrl+K 를 쓰면(댓글 링크) 검색을 열지 않는다
+                "k" if !captured => self.update(Message::Find),
                 "m" | "h" => self.update(Message::Minimize),
                 "q" => iced::exit(),
                 "l" if m.shift() => self.update(Message::CopyLink),

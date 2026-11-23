@@ -546,6 +546,21 @@ mod tests {
     }
 
     #[test]
+    fn views_json_round_trip_and_old_files() {
+        let mut all = HashMap::new();
+        let mut o = ViewOpts { sort: Some(SortKey::Likes), sort_asc: false, group: GroupKey::DueDate, hide_empty: true, ..Default::default() };
+        o.apply(Change::ToggleCol(ColId::CreatedBy, true));
+        all.insert("my".to_string(), o.clone());
+        let raw = serde_json::to_vec(&all).unwrap();
+        let back: HashMap<String, ViewOpts> = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(back["my"], o);
+        // 필드가 적은 옛 파일도 읽힌다(빠진 값은 기본)
+        let old: HashMap<String, ViewOpts> = serde_json::from_str(r#"{"p1":{"completion":"All"}}"#).unwrap();
+        assert_eq!(old["p1"].completion, Completion::All);
+        assert!(old["p1"].sort_asc && old["p1"].cols.is_none());
+    }
+
+    #[test]
     fn toggle_columns_keeps_menu_order() {
         let mut o = ViewOpts::default();
         o.apply(Change::ToggleCol(ColId::Collab, true));

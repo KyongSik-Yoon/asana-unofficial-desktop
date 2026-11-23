@@ -110,7 +110,7 @@ fn header_cell<'a>(app: &'a App, label: &'a str, width: Length, pad: f32, key: O
             .center_y(Length::Fill),
     )
     .on_enter(Message::HeaderHover(Some(key)))
-    .on_exit(Message::HeaderHover(None))
+    .on_exit(Message::HeaderUnhover(key))
     .into()
 }
 
@@ -286,7 +286,7 @@ fn section_header<'a>(app: &'a App, gid: String, name: String, collapsed: bool, 
     }
     mouse_area(container(r).height(Length::Fixed(ROW_H + 17.0)).padding(Padding { left: 4.0 + GUTTER, top: 4.0, ..Padding::ZERO }).center_y(Length::Fixed(ROW_H + 17.0)))
         .on_enter(Message::SectionHover(Some(gid.clone())))
-        .on_exit(Message::SectionHover(None))
+        .on_exit(Message::SectionUnhover(gid.clone()))
         .into()
 }
 

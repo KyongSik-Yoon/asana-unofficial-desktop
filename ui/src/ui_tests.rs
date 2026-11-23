@@ -921,3 +921,35 @@ fn home_my_tasks_widget_tabs() {
     let mut ui = sim(&app);
     assert!(ui.find("Ship it").is_ok());
 }
+
+#[test]
+fn hover_exit_does_not_clear_newer_enter() {
+    let mut app = fixture();
+    // 빠르게 옆 머리글로: 새 머리글 들어가기가 옛 머리글 나가기보다 먼저 와도 hover 가 남는다
+    let _ = app.update(Message::HeaderHover(Some(Some(crate::viewopts::ColId::Due))));
+    let _ = app.update(Message::HeaderHover(Some(None)));
+    let _ = app.update(Message::HeaderUnhover(Some(crate::viewopts::ColId::Due)));
+    assert_eq!(app.header_hover, Some(None));
+    let _ = app.update(Message::SectionHover(Some("s2".into())));
+    let _ = app.update(Message::SectionUnhover("s1".into()));
+    assert_eq!(app.section_hover.as_deref(), Some("s2"));
+}
+
+#[test]
+fn mention_query_korean_name_with_text_after_cursor() {
+    use iced::widget::text_editor::{Action, Content, Motion};
+    let mut c = Content::with_text("안녕 @민수 다음 글");
+    c.perform(Action::Move(Motion::DocumentStart));
+    for _ in 0.."안녕 @민수".chars().count() {
+        c.perform(Action::Move(Motion::Right));
+    }
+    assert_eq!(crate::mention_query(&c).as_deref(), Some("민수"));
+    // 공백 뒤로 가면 멘션이 아니다
+    c.perform(Action::Move(Motion::Right));
+    assert_eq!(crate::mention_query(&c), None);
+    // 이메일 같은 "a@b" 는 멘션이 아니다
+    let mut e = Content::with_text("mail a@b");
+    e.perform(Action::Move(Motion::DocumentEnd));
+    assert_eq!(crate::mention_query(&e), None);
+}
+

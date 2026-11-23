@@ -1148,7 +1148,7 @@ fn active_early(app: &App) -> bool {
     app.draft.as_ref().is_some_and(|d| !d.comment.text().trim().is_empty())
 }
 
-/// 웹 서식 단축키: Ctrl+B/I/U, Ctrl+Alt+0~3(글 스타일), Ctrl+Shift+8/7/C(글머리표·번호·코드 블록)
+/// 웹 서식 단축키: Ctrl+B/I/U/K, Ctrl+Alt+0~3(글 스타일), Ctrl+Shift+8/7/C(글머리표·번호·코드 블록)
 pub fn fmt_shortcut(kp: &text_editor::KeyPress) -> Option<crate::Fmt> {
     use crate::Fmt;
     let m = kp.modifiers;
@@ -1161,6 +1161,8 @@ pub fn fmt_shortcut(kp: &text_editor::KeyPress) -> Option<crate::Fmt> {
         (false, false, Some('b')) => Some(Fmt::Bold),
         (false, false, Some('i')) => Some(Fmt::Italic),
         (false, false, Some('u')) => Some(Fmt::Underline),
+        // 웹: 댓글 칸의 Ctrl+K 는 링크 넣기(전역 Ctrl+K 검색보다 먼저)
+        (false, false, Some('k')) => Some(Fmt::Link),
         (false, true, Some('0')) => Some(Fmt::Normal),
         (false, true, Some('1')) => Some(Fmt::H1),
         (false, true, Some('2')) => Some(Fmt::H2),

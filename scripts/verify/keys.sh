@@ -14,3 +14,4 @@ wait_shot k2-ctrl-alt-1;   send "CTRL SHIFT" 8
 wait_shot k3-ctrl-shift-8; send "CTRL" b
 wait_shot k4-ctrl-b;       send "CTRL ALT" 0
 wait_shot k5-ctrl-alt-0;   send "CTRL SHIFT" c
+wait_shot k6-ctrl-shift-c; send "CTRL" k
