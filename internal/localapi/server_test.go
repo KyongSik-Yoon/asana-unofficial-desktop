@@ -258,8 +258,8 @@ func TestNoTokenIs401(t *testing.T) {
 }
 
 func TestImageAllowlist(t *testing.T) {
-	ok := []string{"https://s3.amazonaws.com/a/b.png", "https://bucket.s3.amazonaws.com/x", "https://d1.cloudfront.net/x", "https://app.asana.com/x", "https://asana.com/x"}
-	bad := []string{"http://app.asana.com/x", "https://evilasana.com/x", "https://asana.com.evil.com/x", "https://evil.com/s3.amazonaws.com",
+	ok := []string{"https://s3.amazonaws.com/a/b.png", "https://bucket.s3.amazonaws.com/x", "https://d1.cloudfront.net/x", "https://app.asana.com/x", "https://asana.com/x", "https://asanausercontent.com/p.png", "https://s3.asanausercontent.com/p.png"}
+	bad := []string{"http://app.asana.com/x", "https://evilasana.com/x", "https://asana.com.evil.com/x", "https://evilasanausercontent.com/x", "https://evil.com/s3.amazonaws.com",
 		"https://u:p@app.asana.com/x", "https://app.asana.com:8443/x", "https://amazonaws.com/x", "https://cloudfront.net/x", "file:///etc/passwd", "", "%%"}
 	for _, u := range ok {
 		if _, a := imageURLAllowed(u); !a {
@@ -284,8 +284,14 @@ func TestImageFetchAndCache(t *testing.T) {
 		if r.Header.Get("Authorization") != "" {
 			t.Error("token leaked to image host")
 		}
-		w.Header().Set("Content-Type", "image/png")
-		w.Write([]byte("PNGDATA"))
+		if r.URL.Path == "/fake.png" { // 헤더만 image/png 인 HTML → 거부
+			w.Header().Set("Content-Type", "image/png")
+			w.Write([]byte("<html>nope</html>"))
+			return
+		}
+		// 실제 프로필 사진 버킷처럼 binary/octet-stream 으로 PNG 를 준다
+		w.Header().Set("Content-Type", "binary/octet-stream")
+		w.Write(pngBytes)
 	}))
 	defer img.Close()
 	s := New(asana.NewWithBase("tok", "http://unused"), "")
@@ -304,14 +310,24 @@ func TestImageFetchAndCache(t *testing.T) {
 		}
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode != 200 || string(b) != "PNGDATA" || resp.Header.Get("Content-Type") != "image/png" {
+		if resp.StatusCode != 200 || string(b) != string(pngBytes) || resp.Header.Get("Content-Type") != "image/png" {
 			t.Fatalf("%d %q %v", resp.StatusCode, b, resp.Header)
 		}
 	}
 	if n != 1 {
 		t.Fatalf("upstream hit %d times, want 1 (LRU cache)", n)
 	}
+	resp, err := http.Get(api.URL + "/v1/image?url=https://x.asana.com/fake.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("non-image body accepted: %d", resp.StatusCode)
+	}
 }
+
+var pngBytes = append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 16)...)
 
 func TestImageCacheLRUEviction(t *testing.T) {
 	c := newImageCache(100)

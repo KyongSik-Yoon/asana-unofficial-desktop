@@ -688,7 +688,9 @@ func imageURLAllowed(raw string) (*url.URL, bool) {
 		return nil, false
 	}
 	h := strings.ToLower(u.Hostname())
+	// 프로필 사진은 asanausercontent.com 에서 내려온다(실측).
 	ok := h == "asana.com" || strings.HasSuffix(h, ".asana.com") ||
+		h == "asanausercontent.com" || strings.HasSuffix(h, ".asanausercontent.com") ||
 		h == "s3.amazonaws.com" || strings.HasSuffix(h, ".s3.amazonaws.com") ||
 		strings.HasSuffix(h, ".cloudfront.net")
 	return u, ok
@@ -723,7 +725,8 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 			if err != nil || len(data) > maxImageBytes {
 				return cachedImage{}, errors.New("image too large or unreadable")
 			}
-			ct := resp.Header.Get("Content-Type")
+			// 프로필 사진 버킷은 Content-Type 을 binary/octet-stream 으로 주므로 헤더 대신 바이트로 판정한다.
+			ct := http.DetectContentType(data)
 			if !strings.HasPrefix(ct, "image/") {
 				return cachedImage{}, errors.New("upstream is not an image")
 			}
