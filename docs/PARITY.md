@@ -31,11 +31,10 @@ DOM 실측(getBoundingClientRect·getComputedStyle)과 스크린샷을 asana-ui 
 | 프로젝트·내 작업 파일 | attachments(parent=project) |
 | 팀 페이지 | teams, team projects |
 | 검색 타이프어헤드 | /workspaces/{gid}/typeahead (태스크 전체 검색은 유료 플랜 전용) |
-| 알림 읽음 처리 | "Mark notifications as read" — 경로 미확인, 데몬은 501 |
 
 ### 공개 API 없음 (브라우저로 연다)
 보고·대시보드(universal reporting), 프로젝트 메시지, 수신함 보관함·북마크, AI 기능, 팀원 초대, 공개 전환(Make public),
-후속 작업·중복 병합, 섹션 복제·자동화. 수신함 읽음 처리는 API 가 있으나(MCP update_notifications) REST 경로 미확인.
+후속 작업·중복 병합, 섹션 복제·자동화.
 
 ## 2. 셸
 

@@ -320,7 +320,7 @@ fn inbox_item<'a>(app: &'a App, n: &'a crate::ipc::Notification) -> Element<'a, 
         column![head, row![avatar, activity].spacing(12).align_y(Alignment::Start)].spacing(16).width(Length::Fixed(800.0)).into()
     };
     let pad = if app.inbox_view.compact { 10 } else { 20 };
-    let target = obj.filter(|o| o.resource_type == "task").map(|o| Message::OpenTask(o.gid.clone()));
+    let target = obj.filter(|o| o.resource_type == "task").map(|o| Message::OpenNotification(o.gid.clone()));
     let mut b = button(container(content).center_x(Length::Fill).padding([pad, 0]))
         .width(Length::Fill)
         .padding(0)

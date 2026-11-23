@@ -176,6 +176,15 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 		data(w, `{"gid":"a2","name":"`+h.Filename+`","host":"asana"}`)
 	})
 	mux.HandleFunc("DELETE /attachments/a1", func(w http.ResponseWriter, r *http.Request) { data(w, `{}`) })
+	for _, op := range []string{"markRead", "markUnread"} {
+		mux.HandleFunc("POST /users/me/notifications/"+op, func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			f.mu.Lock()
+			f.posts = append(f.posts, r.URL.Path+" "+string(b))
+			f.mu.Unlock()
+			data(w, `{"failed_gids":[]}`)
+		})
+	}
 	mux.HandleFunc("POST /sections/s2/addTask", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -399,8 +408,8 @@ func TestProjectSectionMapping(t *testing.T) {
 	}
 }
 
-func TestInboxAndRead501(t *testing.T) {
-	_, _, api := newTestServer(t)
+func TestInboxAndRead(t *testing.T) {
+	f, _, api := newTestServer(t)
 	var in struct {
 		Notifications []Notification `json:"notifications"`
 	}
@@ -412,10 +421,25 @@ func TestInboxAndRead501(t *testing.T) {
 		n1.StoryText != "" || n1.Project != nil {
 		t.Fatalf("story_text/project: %+v %+v", n0, n1)
 	}
-	resp, _ := http.Post(api.URL+"/v1/inbox/read", "application/json", strings.NewReader(`{"gids":["n1"]}`))
-	resp.Body.Close()
-	if resp.StatusCode != 501 {
-		t.Fatal(resp.StatusCode)
+	code, b := doReq(t, "POST", api.URL+"/v1/inbox/read", `{"workspace":"w1","gids":["n1"]}`)
+	if code != 200 || strings.TrimSpace(b) != `{"failed_gids":[],"ok":true}` {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, _ := doReq(t, "POST", api.URL+"/v1/inbox/read", `{"workspace":"w1","gids":["n2"],"unread":true}`); code != 200 {
+		t.Fatalf("unread %d", code)
+	}
+	if code, _ := doReq(t, "POST", api.URL+"/v1/inbox/read", `{"gids":[]}`); code != 400 {
+		t.Fatalf("empty gids must be 400")
+	}
+	f.mu.Lock()
+	got := append([]string(nil), f.posts...)
+	f.mu.Unlock()
+	want := []string{
+		`/users/me/notifications/markRead {"data":{"notification_gids":["n1"],"workspace":"w1"}}`,
+		`/users/me/notifications/markUnread {"data":{"notification_gids":["n2"],"workspace":"w1"}}`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got %q", got)
 	}
 }
 

@@ -62,6 +62,6 @@ Notification { gid, created_at, is_read, created_by: UserRef|null, story_resourc
 | POST /v1/tasks/{gid}/comments | body `{text}` 또는 `{html_text}`(`<body>…</body>` 로 감싼 Asana HTML, 아니면 400) → Story |
 | GET /v1/typeahead?workspace=&type=&query=&count= | type = `user`\|`task`\|`project`\|`tag`\|`all`(기본 all, 그 외 400; tag 는 all 에 들지 않음); query 비어 있어도 됨(관련도/최근 순); count 기본 10, 1..20 으로 clamp(정수 아님 → 400). → `{users:[UserRef + email?], projects:[ProjectRef], tasks:[{gid,name,completed,projects:[ProjectRef],assignee:UserRef\|null}], tags:[Ref]}` — 네 키 항상 존재, 요청하지 않은 type 은 `[]`. email 은 Asana 가 주지 않으면 생략. 업스트림 `GET /workspaces/{ws}/typeahead?resource_type=` (all 은 3개 병렬). 20초 캐시 + singleflight, 백그라운드 작업 없음 |
 | GET /v1/inbox?workspace= | `{notifications:[Notification]}` (최대 50) |
-| POST /v1/inbox/read | body `{gids:[...]}` → `{ok}` |
+| POST /v1/inbox/read | body `{gids:[...], unread?: bool, workspace?}`(1..50개, 아니면 400) → `{ok, failed_gids:[...]}`. 업스트림 `POST /users/me/notifications/markRead`(unread 면 `markUnread`, 보관된 알림은 수신함 맨 위로 돌아옴) `{"data":{workspace, notification_gids}}`. 수신함 캐시 무효화 |
 | GET /v1/image?url= | 원격 이미지 바이트 프록시(LRU 캐시). 허용 호스트: *.asana.com, s3.amazonaws.com 계열 |
 | GET /v1/events | SSE. `event: changed` `data: {"resource":"task"|"project"|"my-tasks"|"inbox","gid":"..."}` — 데몬이 Asana Events API/폴링으로 감지한 변경 |

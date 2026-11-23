@@ -64,7 +64,7 @@
 | Sort / Density | Newest·Oldest / Detailed·Compact | 같음 |
 | ⋯ | Inbox AI summary · Expand notifications · Archive all | 펼치기는 앱에서, AI·모두 보관은 브라우저(보관 API 없음) |
 | 탭 | Activity · Bookmarks · Archive · @Mentioned | Activity·@Mentioned 는 앱, Bookmarks·Archive 는 브라우저(API 없음) |
-| 읽음 처리 | 열면 읽음 | 아직 없음 — MCP 에는 있으나 REST 경로 미확인(실제 알림 상태를 바꿔 봐야 확인 가능) |
+| 읽음 처리 | 카드를 열면 그 작업의 알림이 읽음 | 같음(`POST /users/me/notifications/markRead`, 실제 알림 하나로 읽음↔안 읽음 확인 후 원상태) |
 
 ## 홈
 | 동작 | 웹 결과 | asana-ui |

@@ -625,6 +625,12 @@ pub async fn pick_files() -> Vec<String> {
     rfd::AsyncFileDialog::new().pick_files().await.unwrap_or_default().into_iter().map(|f| f.path().to_string_lossy().into_owned()).collect()
 }
 
+/// 알림 읽음(unread 면 안 읽음) 처리, 1..50개
+pub async fn inbox_read(workspace: String, gids: Vec<String>, unread: bool) -> Result<(), String> {
+    let bytes = serde_json::to_vec(&serde_json::json!({ "workspace": workspace, "gids": gids, "unread": unread })).map_err(|e| e.to_string())?;
+    request("POST", "/v1/inbox/read", Some(&bytes)).await.map(|_| ())
+}
+
 pub async fn create_subtask(parent: String, name: String) -> Result<TaskRow, String> {
     let bytes = serde_json::to_vec(&serde_json::json!({ "name": name })).map_err(|e| e.to_string())?;
     json("POST", &format!("/v1/tasks/{}/subtasks", enc(&parent)), Some(&bytes)).await

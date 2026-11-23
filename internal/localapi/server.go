@@ -1151,8 +1151,44 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 // handleInboxRead: TODO(asana): the public "Mark notifications as read" endpoint path could not be
 // confirmed from developers.asana.com (reference page marknotificationsasread exposes no path in its
 // static HTML and /users/me/notifications/mark_read is "No matching route"). Implement once confirmed.
+// handleInboxRead marks notifications read (or unread with "unread":true):
+// POST /users/me/notifications/markRead|markUnread {"data":{workspace, notification_gids}} (1..50 gids).
 func (s *Server) handleInboxRead(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusNotImplemented, errBody{"mark notifications as read is not implemented", http.StatusNotImplemented})
+	var body struct {
+		Workspace string   `json:"workspace"`
+		GIDs      []string `json:"gids"`
+		Unread    bool     `json:"unread"`
+	}
+	if err := decodeBody(r, &body); err != nil || len(body.GIDs) == 0 || len(body.GIDs) > 50 {
+		badRequest(w, "gids must have 1..50 notification gids")
+		return
+	}
+	ctx := r.Context()
+	if body.Workspace == "" {
+		ws, err := s.defaultWorkspace(ctx)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		body.Workspace = ws
+	}
+	op := "markRead"
+	if body.Unread {
+		op = "markUnread"
+	}
+	var out struct {
+		FailedGIDs []string `json:"failed_gids"`
+	}
+	err := s.ac.Post(ctx, "/users/me/notifications/"+op, nil, map[string]any{"workspace": body.Workspace, "notification_gids": body.GIDs}, &out)
+	s.inbox.InvalidateAll()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if out.FailedGIDs == nil {
+		out.FailedGIDs = []string{}
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "failed_gids": out.FailedGIDs})
 }
 
 // ---- image proxy ----

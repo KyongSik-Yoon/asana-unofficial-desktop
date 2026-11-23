@@ -953,3 +953,24 @@ fn mention_query_korean_name_with_text_after_cursor() {
     assert_eq!(crate::mention_query(&e), None);
 }
 
+
+#[test]
+fn opening_inbox_card_marks_its_notifications_read() {
+    use crate::ipc::{Notification, WorkObject};
+    let mut app = fixture();
+    let n = |gid: &str, read: bool| Notification {
+        gid: gid.into(),
+        created_at: "2026-11-24T01:00:00Z".into(),
+        story_text: "x".into(),
+        is_read: read,
+        work_objects: vec![WorkObject { gid: "t1".into(), name: "Write spec card".into(), resource_type: "task".into() }],
+        ..Default::default()
+    };
+    app.inbox = Some(vec![n("1", false), n("2", false)]);
+    let _ = app.update(Message::Navigate(Page::Inbox));
+    let msgs = press(&app, "Write spec card");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenNotification(t) if t == "t1")), "{msgs:?}");
+    apply(&mut app, msgs);
+    assert!(app.inbox.as_ref().unwrap().iter().all(|n| n.is_read), "both notifications of the task are read");
+    assert_eq!(app.tab().pane.as_deref(), Some("t1"));
+}

@@ -481,6 +481,9 @@ pub enum Message {
     ActivityTab(bool),
     InboxMenu(Option<inbox::Menu>),
     HomeTab(usize),
+    /// 수신함 카드 열기: 그 작업으로 가고, 그 작업의 알림을 읽음으로(웹과 같음)
+    OpenNotification(String),
+    InboxReadDone(Result<(), String>),
     InboxFilter(inbox::Filter),
     InboxClearFilters,
     InboxSort(bool),
@@ -1381,6 +1384,28 @@ impl App {
                     self.load_task(task)
                 }
             },
+            Message::OpenNotification(task) => {
+                let ws = self.workspace();
+                let mut gids: Vec<String> = Vec::new();
+                if let Some(items) = self.inbox.as_mut() {
+                    for n in items.iter_mut().filter(|n| !n.is_read && n.work_objects.first().is_some_and(|o| o.gid == task)) {
+                        n.is_read = true;
+                        gids.push(n.gid.clone());
+                    }
+                }
+                gids.truncate(50);
+                let open = self.update(Message::OpenTask(task));
+                if gids.is_empty() {
+                    return open;
+                }
+                Task::batch([open, Task::perform(ipc::inbox_read(ws, gids, false), Message::InboxReadDone)])
+            }
+            Message::InboxReadDone(r) => {
+                if let Err(e) = r {
+                    self.toast = Some(e);
+                }
+                Task::none()
+            }
             Message::HomeTab(i) => {
                 self.home_tab = i;
                 Task::none()
