@@ -102,6 +102,8 @@ pub struct S {
     pub manage_notifications: &'static str,
     pub search_in: &'static str,
     pub see_parent: &'static str,
+    pub task_deleted: &'static str,
+    pub write_task_name: &'static str,
 }
 
 pub static KO: S = S {
@@ -190,6 +192,8 @@ pub static KO: S = S {
     manage_notifications: "알림 관리",
     search_in: "{} 검색",
     see_parent: "상위 작업 참조",
+    task_deleted: "작업이 삭제되었습니다",
+    write_task_name: "작업 이름 입력",
 };
 
 pub static EN: S = S {
@@ -278,6 +282,8 @@ pub static EN: S = S {
     manage_notifications: "Manage notifications",
     search_in: "Search {}",
     see_parent: "See parent",
+    task_deleted: "Task deleted",
+    write_task_name: "Write a task name",
 };
 
 pub fn strings(lang: Lang) -> &'static S {

@@ -6,10 +6,11 @@ use crate::ipc::{Ref, TaskList, TaskRow};
 use crate::theme::{self, ty};
 use crate::widgets::{self, ellipsize, row_style, t};
 use crate::{App, ListMode, Message};
-use iced::widget::{button, column, container, row, scrollable, space, text_input};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, space, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow};
 
 pub const ADD_INPUT_ID: &str = "add-task-input";
+pub const RENAME_ID: &str = "rename-task-input";
 pub const NO_SECTION: &str = "__none__";
 const ROW_H: f32 = 36.0;
 const COL_DUE: f32 = 119.0;
@@ -116,16 +117,20 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
         if collapsed {
             continue;
         }
-        let top_input = app.adding_top && app.adding.as_ref().is_some_and(|(s, _)| *s == section.gid);
+        let here = app.adding.as_ref().is_some_and(|(s, _)| *s == section.gid);
+        let top_input = here && app.adding_top;
+        let after = if here { app.adding_after.clone() } else { None };
         if top_input {
-            body = body.push(add_row(app, &section.gid));
+            body = body.push(add_row(app, &section.gid, true, app.s.add_task_row));
         }
         for task in rows {
             body = body.push(task_row(app, task, kind, narrow));
+            if after.as_deref() == Some(task.gid.as_str()) {
+                body = body.push(add_row(app, &section.gid, true, app.s.write_task_name));
+            }
         }
-        if !top_input {
-            body = body.push(add_row(app, &section.gid));
-        }
+        let bottom_input = here && !top_input && after.is_none();
+        body = body.push(add_row(app, &section.gid, bottom_input, app.s.add_task_row));
     }
     container(
         column![
@@ -246,8 +251,10 @@ pub fn project_chip<'a>(app: &'a App, name: &str, color: Option<&str>) -> Elemen
 
 fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> Element<'a, Message> {
     let pal = app.pal;
-    let selected = app.tab().pane.as_deref() == Some(task.gid.as_str());
+    let selected = app.tab().pane.as_deref() == Some(task.gid.as_str()) || app.tab().selected.as_deref() == Some(task.gid.as_str());
     let name_color = if task.completed { pal.text_weak } else { pal.text };
+    let renaming = app.renaming.as_ref().filter(|(g, _)| *g == task.gid).map(|(_, v)| v.as_str());
+    let hovered = app.hovered.as_deref() == Some(task.gid.as_str());
     let expander: Element<Message> = if task.num_subtasks > 0 {
         Icon::TriangleRight.view(14.0, pal.text_weak).into()
     } else {
@@ -258,9 +265,34 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> El
         expander,
         status_mark(app, task, 16.0),
         space().width(8),
-        t(ellipsize(&task.name, if narrow { 40 } else { 90 }), (14.0, 20.0), name_color, theme::regular()),
     ]
     .align_y(Alignment::Center);
+    // 웹: 이름을 누르면 그 자리에서 편집, Enter 저장 + 아래 새 줄
+    let name_el: Element<Message> = match renaming {
+        Some(value) => text_input("", value)
+            .id(RENAME_ID)
+            .on_input(Message::RenameEdited)
+            .on_submit(Message::RenameSubmit)
+            .size(14)
+            .padding([1, 4])
+            .font(theme::regular())
+            .width(Length::Fixed(if narrow { 300.0 } else { 600.0 }))
+            .style(move |_, _| text_input::Style {
+                background: Background::Color(pal.bg),
+                border: Border { radius: 2.0.into(), width: 1.0, color: pal.border_hover },
+                icon: pal.icon,
+                placeholder: pal.text_disabled,
+                value: pal.text,
+                selection: pal.selected_bg,
+            })
+            .into(),
+        None => button(t(ellipsize(&task.name, if narrow { 40 } else { 90 }), (14.0, 20.0), name_color, theme::regular()))
+            .on_press(Message::StartRename(task.gid.clone()))
+            .padding(0)
+            .style(row_style(Color::TRANSPARENT, None))
+            .into(),
+    };
+    name = name.push(name_el);
     if let Some(p) = &task.parent {
         name = name.push(space().width(8));
         name = name.push(t(format!("‹ {}", ellipsize(&p.name, 24)), (14.0, 20.0), pal.text_weak, theme::regular()));
@@ -272,7 +304,18 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> El
     if task.num_subtasks > 0 {
         counts = counts.push(count(app, task.num_subtasks, Icon::Subtask));
     }
-    name = name.push(space().width(8)).push(counts);
+    name = name.push(space().width(8)).push(counts).push(space::horizontal());
+    if hovered || selected {
+        name = name.push(
+            button(container(Icon::ChevronRight.view(14.0, pal.icon)).center(Length::Fill))
+                .on_press(Message::OpenTask(task.gid.clone()))
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(24.0))
+                .padding(0)
+                .style(widgets::ghost_style(pal, 4.0, pal.icon)),
+        );
+        name = name.push(space().width(8));
+    }
     let mut r = row![container(name).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).clip(true)];
     let ws_name = app.me.as_ref().map(|m| m.workspace.name.as_str()).unwrap_or("");
     for (c, w) in columns(kind) {
@@ -322,22 +365,25 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> El
     if !narrow {
         r = r.push(space().width(TRAIL_COL));
     }
-    column![
+    let gid = task.gid.clone();
+    mouse_area(column![
         button(r.height(Length::Fixed(ROW_H - 1.0)).align_y(Alignment::Center))
             .on_press(Message::OpenTask(task.gid.clone()))
             .padding(0)
             .width(Length::Fill)
             .style(row_style(pal.bg_hover, selected.then_some(pal.selected_bg))),
         widgets::divider(pal.border),
-    ]
+    ])
+    .on_enter(Message::Hover(Some(gid)))
+    .on_exit(Message::Hover(None))
     .into()
 }
 
-fn add_row<'a>(app: &'a App, section: &str) -> Element<'a, Message> {
+fn add_row<'a>(app: &'a App, section: &str, as_input: bool, placeholder: &'a str) -> Element<'a, Message> {
     let pal = app.pal;
-    let editing = app.adding.as_ref().filter(|(s, _)| s == section);
+    let editing = app.adding.as_ref().filter(|(s, _)| as_input && s == section);
     let inner: Element<Message> = match editing {
-        Some((_, value)) => add_input(app, value),
+        Some((_, value)) => add_input_with(app, value, placeholder),
         None => t(app.s.add_task_row, ty::BODY, pal.text_disabled, theme::regular()).into(),
     };
     let btn = button(container(inner).height(Length::Fixed(ROW_H)).center_y(Length::Fixed(ROW_H)))
@@ -349,10 +395,14 @@ fn add_row<'a>(app: &'a App, section: &str) -> Element<'a, Message> {
 }
 
 fn add_input<'a>(app: &'a App, value: &'a str) -> Element<'a, Message> {
+    add_input_with(app, value, app.s.add_task_row)
+}
+
+fn add_input_with<'a>(app: &'a App, value: &'a str, placeholder: &'a str) -> Element<'a, Message> {
     let pal = app.pal;
     row![
             Icon::CheckCircle.view(16.0, pal.icon),
-            text_input(app.s.add_task_row, value)
+            text_input(placeholder, value)
                 .id(ADD_INPUT_ID)
                 .on_input(Message::AddEdited)
                 .on_submit(Message::AddSubmit)

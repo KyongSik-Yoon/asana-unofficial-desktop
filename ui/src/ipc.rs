@@ -256,6 +256,11 @@ pub struct TaskPatch {
     pub notes: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub due_on: Option<String>,
+    /// "me" | "" (해제) | 사용자 gid
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub liked: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -267,6 +272,8 @@ pub struct NewTask {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_gid: Option<String>,
     pub assignee_me: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub insert_after: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -511,6 +518,10 @@ pub async fn patch_task(gid: String, patch: TaskPatch) -> Result<TaskDetail, Str
 pub async fn create_task(new: NewTask) -> Result<TaskRow, String> {
     let body = serde_json::to_vec(&new).map_err(|e| e.to_string())?;
     json("POST", "/v1/tasks", Some(&body)).await
+}
+
+pub async fn delete_task(gid: String) -> Result<(), String> {
+    request("DELETE", &format!("/v1/tasks/{}", enc(&gid)), None).await.map(|_| ())
 }
 
 pub async fn add_comment(gid: String, text: String) -> Result<Story, String> {

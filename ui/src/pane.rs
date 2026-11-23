@@ -7,8 +7,11 @@ use crate::list;
 use crate::theme::{self, ty};
 use crate::widgets::{self, ellipsize, icon_button, row_style, t};
 use crate::{App, Message};
-use iced::widget::{button, column, container, row, scrollable, space, text_editor, text_input};
+use iced::widget::{button, column, container, row, scrollable, space, text_editor};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow};
+
+pub const COMMENT_ID: &str = "comment-editor";
+pub const NOTES_ID: &str = "notes-editor";
 
 pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
     let pal = app.pal;
@@ -281,6 +284,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         .spacing(8)
         .into(),
         Some(dr) => text_editor(&dr.notes)
+            .id(NOTES_ID)
             .placeholder(s.description_ph)
             .on_action(Message::NotesAction)
             .size(14)
@@ -416,25 +420,39 @@ fn system_line<'a>(app: &'a App, who: &str, what: &str, at: &str) -> Element<'a,
 fn composer<'a>(app: &'a App) -> Element<'a, Message> {
     let pal = app.pal;
     let s = app.s;
-    let comment = app.draft.as_ref().map(|d| d.comment.as_str()).unwrap_or("");
+    let draft = app.draft.as_ref();
+    let can_send = draft.is_some_and(|d| !d.comment.text().trim().is_empty());
     let ko = app.lang == crate::i18n::Lang::Ko;
     let placeholder = if ko { "댓글을 추가하거나 팀원을 @멘션하세요" } else { "Add a comment or @mention a teammate" };
     let _ = s;
-    let input = text_input(placeholder, comment)
-        .on_input(Message::CommentEdited)
-        .on_submit(Message::CommentSubmit)
-        .size(14)
-        .font(theme::regular())
-        .padding([8, 16])
-        .style(move |_, _| text_input::Style {
-            background: Background::Color(Color::TRANSPARENT),
-            border: Border::default(),
-            icon: pal.icon,
-            placeholder: pal.text_weak,
-            value: pal.text,
-            selection: pal.selected_bg,
-        });
-    let can_send = !comment.trim().is_empty();
+    // 웹: Enter 는 줄바꿈, Ctrl+Enter 가 전송
+    let input: Element<Message> = match draft {
+        Some(d) => text_editor(&d.comment)
+            .id(COMMENT_ID)
+            .placeholder(placeholder)
+            .on_action(Message::CommentAction)
+            .key_binding(|kp| {
+                if kp.modifiers.control() && matches!(kp.key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)) {
+                    Some(text_editor::Binding::Custom(Message::CommentSubmit))
+                } else {
+                    text_editor::Binding::from_key_press(kp)
+                }
+            })
+            .size(14)
+            .font(theme::regular())
+            .padding([8, 16])
+            .height(Length::Shrink)
+            .min_height(36)
+            .style(move |_, _| text_editor::Style {
+                background: Background::Color(Color::TRANSPARENT),
+                border: Border::default(),
+                placeholder: pal.text_weak,
+                value: pal.text,
+                selection: pal.selected_bg,
+            })
+            .into(),
+        None => container(t(placeholder, (14.0, 22.0), pal.text_weak, theme::regular())).padding([8, 16]).into(),
+    };
     let send = button(container(Icon::ArrowUp.view(14.0, if can_send { Color::WHITE } else { pal.icon })).center(Length::Fill))
         .on_press_maybe(can_send.then_some(Message::CommentSubmit))
         .width(Length::Fixed(28.0))

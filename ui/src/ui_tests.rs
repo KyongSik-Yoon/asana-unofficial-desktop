@@ -1,0 +1,162 @@
+//! 헤드리스 상호작용 테스트: 실제 위젯에 클릭·타이핑을 흘려 웹 Asana 와 같은 조작 결과인지 확인한다.
+//! 규칙 출처: docs/INTERACTION.md, docs/SHORTCUTS.md
+
+use crate::ipc::{Me, Ref, TaskDetail, TaskList, TaskRow};
+use crate::{App, Conn, Message, Page, list, pane, shell};
+use iced::keyboard::{self, Key, key::Named};
+use iced_test::simulator::Simulator;
+
+fn row(gid: &str, name: &str) -> TaskRow {
+    TaskRow { gid: gid.into(), name: name.into(), section_gid: Some("s1".into()), ..Default::default() }
+}
+
+fn fixture() -> App {
+    let (mut app, _) = App::new();
+    app.conn = Conn::Ready;
+    app.me = Some(Me { gid: "me".into(), name: "Sam".into(), workspace: Ref { gid: "ws".into(), name: "Acme".into() }, ..Default::default() });
+    app.my_tasks = Some(TaskList {
+        gid: "list".into(),
+        sections: vec![Ref { gid: "s1".into(), name: "Recently assigned".into() }],
+        tasks: vec![row("t1", "Write spec"), row("t2", "Review PR"), row("t3", "Ship it")],
+        ..Default::default()
+    });
+    app
+}
+
+fn sim(app: &App) -> Simulator<'_, Message> {
+    Simulator::with_size(iced::Settings::default(), (1600.0, 1000.0), shell::view(app))
+}
+
+fn apply(app: &mut App, msgs: Vec<Message>) {
+    for m in msgs {
+        let _ = app.update(m);
+    }
+}
+
+fn ctrl_enter() -> iced::Event {
+    iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key: Key::Named(Named::Enter),
+        modified_key: Key::Named(Named::Enter),
+        physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::CTRL,
+        text: None,
+        repeat: false,
+    })
+}
+
+#[test]
+fn name_click_starts_inline_rename_not_pane() {
+    let app = fixture();
+    let mut ui = sim(&app);
+    ui.click("Write spec").expect("task name visible");
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert!(msgs.iter().any(|m| matches!(m, Message::StartRename(g) if g == "t1")), "got {msgs:?}");
+    assert!(!msgs.iter().any(|m| matches!(m, Message::OpenTask(_))), "name click must not open the pane: {msgs:?}");
+}
+
+#[test]
+fn rename_enter_saves_and_opens_new_row_below() {
+    let mut app = fixture();
+    let _ = app.update(Message::StartRename("t1".into()));
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(iced::widget::Id::new(list::RENAME_ID)).expect("rename input");
+        ui.typewrite(" v2");
+        ui.tap_key(Key::Named(Named::Enter));
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::RenameSubmit)), "Enter must submit: {msgs:?}");
+    apply(&mut app, msgs);
+    assert_eq!(app.find_row("t1").unwrap().name, "Write spec v2");
+    assert_eq!(app.adding_after.as_deref(), Some("t1"), "web: new empty row right below");
+    let mut ui = sim(&app);
+    assert!(ui.find(app.s.write_task_name).is_ok(), "placeholder of the new row");
+}
+
+#[test]
+fn row_click_outside_name_opens_pane() {
+    let app = fixture();
+    let mut ui = sim(&app);
+    // 공개 범위 칸(행 버튼 안의 일반 텍스트)을 누른다
+    ui.click(app.s.only_me).expect("visibility cell");
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenTask(_))), "got {msgs:?}");
+}
+
+fn key(app: &mut App, k: Key, mods: keyboard::Modifiers) {
+    let _ = app.update(Message::Key(k, mods, false));
+}
+
+#[test]
+fn arrows_move_selection_and_ctrl_enter_completes() {
+    let mut app = fixture();
+    key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::empty());
+    assert_eq!(app.tab().selected.as_deref(), Some("t1"));
+    key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::empty());
+    assert_eq!(app.tab().selected.as_deref(), Some("t2"));
+    key(&mut app, Key::Named(Named::ArrowUp), keyboard::Modifiers::empty());
+    assert_eq!(app.tab().selected.as_deref(), Some("t1"));
+    key(&mut app, Key::Named(Named::Enter), keyboard::Modifiers::CTRL);
+    assert!(app.find_row("t1").unwrap().completed, "Ctrl+Enter completes the selected task");
+}
+
+#[test]
+fn enter_on_selected_row_opens_new_row_below() {
+    let mut app = fixture();
+    key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::empty());
+    key(&mut app, Key::Named(Named::Enter), keyboard::Modifiers::empty());
+    assert_eq!(app.adding_after.as_deref(), Some("t1"));
+}
+
+#[test]
+fn tab_chords_navigate() {
+    let mut app = fixture();
+    let _ = app.update(Message::Navigate(Page::Home));
+    let _ = app.update(Message::TabKey(true));
+    key(&mut app, Key::Character("z".into()), keyboard::Modifiers::empty());
+    assert_eq!(app.tab().page, Page::MyTasks, "Tab+Z jumps to My tasks");
+    key(&mut app, Key::Character("i".into()), keyboard::Modifiers::empty());
+    assert_eq!(app.tab().page, Page::Inbox, "Tab+I jumps to Inbox");
+    let _ = app.update(Message::TabKey(false));
+    key(&mut app, Key::Character("z".into()), keyboard::Modifiers::empty());
+    assert_eq!(app.tab().page, Page::Inbox, "plain Z without Tab does nothing");
+}
+
+#[test]
+fn escape_cancels_rename_then_closes_pane() {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t2".into()));
+    let _ = app.update(Message::StartRename("t1".into()));
+    key(&mut app, Key::Named(Named::Escape), keyboard::Modifiers::empty());
+    assert!(app.renaming.is_none());
+    assert!(app.tab().pane.is_some());
+    key(&mut app, Key::Named(Named::Escape), keyboard::Modifiers::empty());
+    assert!(app.tab().pane.is_none());
+}
+
+#[test]
+fn comment_enter_is_newline_ctrl_enter_sends() {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let detail = TaskDetail { row: row("t1", "Write spec"), ..Default::default() };
+    let _ = app.update(Message::TaskLoaded("t1".into(), Ok(detail)));
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(iced::widget::Id::new(pane::COMMENT_ID)).expect("comment editor");
+        ui.typewrite("first");
+        ui.tap_key(Key::Named(Named::Enter));
+        ui.typewrite("second");
+        ui.into_messages().collect()
+    };
+    assert!(!msgs.iter().any(|m| matches!(m, Message::CommentSubmit)), "plain Enter must not send: {msgs:?}");
+    apply(&mut app, msgs);
+    assert_eq!(app.draft.as_ref().unwrap().comment.text().trim_end(), "first\nsecond");
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(iced::widget::Id::new(pane::COMMENT_ID)).expect("comment editor");
+        ui.simulate([ctrl_enter()]);
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::CommentSubmit)), "Ctrl+Enter sends: {msgs:?}");
+}

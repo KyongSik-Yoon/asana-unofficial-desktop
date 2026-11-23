@@ -13,6 +13,8 @@ mod session;
 mod shots;
 mod theme;
 mod widgets;
+#[cfg(test)]
+mod ui_tests;
 
 use iced::widget::{image, text_editor};
 use serde::{Deserialize, Serialize};
@@ -80,11 +82,13 @@ pub struct Tab {
     /// 뒤로/앞으로(맥 앱 CmdOrCtrl+[ / ])
     pub back: Vec<Page>,
     pub fwd: Vec<Page>,
+    /// 목록에서 선택된 행(↑/↓·Ctrl+Enter·Tab 단축키의 대상)
+    pub selected: Option<String>,
 }
 
 impl Tab {
     pub fn new(page: Page) -> Self {
-        Self { page, pane: None, mode: ListMode::List, back: Vec::new(), fwd: Vec::new() }
+        Self { page, pane: None, mode: ListMode::List, back: Vec::new(), fwd: Vec::new(), selected: None }
     }
 }
 
@@ -111,7 +115,7 @@ pub struct Draft {
     pub title_dirty: bool,
     pub notes: text_editor::Content,
     pub notes_dirty: bool,
-    pub comment: String,
+    pub comment: text_editor::Content,
 }
 
 pub struct App {
@@ -139,6 +143,14 @@ pub struct App {
     pending_create: bool,
     /// 입력 칸을 섹션 맨 위에 연다(툴바·탑바의 작업 추가). false 면 섹션 맨 아래 "작업 추가..." 행.
     pub adding_top: bool,
+    /// 이 작업 바로 아래에 새 작업 입력 줄(웹: 이름 편집 중 Enter)
+    pub adding_after: Option<String>,
+    /// 목록에서 이름을 바로 편집 중인 작업 (gid, 값)
+    pub renaming: Option<(String, String)>,
+    /// 마우스가 올라간 행(상세 열기 버튼 표시)
+    pub hovered: Option<String>,
+    /// Tab 을 누르고 있는 동안(Tab 조합 단축키)
+    tab_down: bool,
     pub search: String,
     pub toast: Option<String>,
     pub error: Option<String>,
@@ -170,10 +182,24 @@ pub enum Message {
     TitleAction(text_editor::Action),
     NotesAction(text_editor::Action),
     FlushDraft,
-    CommentEdited(String),
+    CommentAction(text_editor::Action),
     CommentSubmit,
     CommentAdded(String, Result<ipc::Story, String>),
     StartAdd(String),
+    Select(String),
+    Hover(Option<String>),
+    StartRename(String),
+    RenameEdited(String),
+    RenameSubmit,
+    MoveSelection(i32),
+    AssignMe,
+    ToggleLike,
+    DeleteSelected,
+    Deleted(String, Result<(), String>),
+    FocusComment,
+    FocusDescription,
+    TabKey(bool),
+    Minimize,
     /// 탑바 "생성": 현재 목록의 첫 섹션에 입력 칸을 연다(목록이 아니면 내 작업으로 이동 후)
     Create,
     AddEdited(String),
@@ -211,7 +237,7 @@ pub enum Message {
 impl App {
     fn new() -> (Self, Task<Message>) {
         let lang = i18n::detect();
-        let (tabs, active) = if shots::dir().is_some() {
+        let (tabs, active) = if cfg!(test) || shots::dir().is_some() {
             (vec![Tab::new(Page::MyTasks)], 0)
         } else {
             session::load().unwrap_or_else(|| (vec![Tab::new(Page::MyTasks)], 0))
@@ -239,6 +265,10 @@ impl App {
             adding: None,
             pending_create: false,
             adding_top: false,
+            adding_after: None,
+            renaming: None,
+            hovered: None,
+            tab_down: false,
             search: String::new(),
             toast: None,
             error: None,
@@ -326,7 +356,7 @@ impl App {
             .draft
             .as_ref()
             .filter(|x| x.gid == d.row.gid)
-            .map(|x| x.comment.clone())
+            .map(|x| x.comment.text())
             .unwrap_or_default();
         self.draft = Some(Draft {
             gid: d.row.gid.clone(),
@@ -338,7 +368,7 @@ impl App {
             title_dirty: false,
             notes: text_editor::Content::with_text(&d.notes),
             notes_dirty: false,
-            comment: keep_comment,
+            comment: text_editor::Content::with_text(keep_comment.trim_end_matches('\n')),
         });
     }
 
@@ -383,6 +413,30 @@ impl App {
                 t.name = name.to_string();
             }
         }
+    }
+
+    pub fn find_row(&self, gid: &str) -> Option<&ipc::TaskRow> {
+        self.my_tasks.iter().chain(self.projects.values()).flat_map(|l| l.tasks.iter()).find(|t| t.gid == gid)
+    }
+
+    /// 현재 목록에서 화면에 보이는 순서(접힌 섹션 제외)
+    fn visible_order(&self) -> Vec<String> {
+        let list = match &self.tab().page {
+            Page::MyTasks | Page::Home => self.my_tasks.as_ref(),
+            Page::Project { gid, .. } => self.projects.get(gid),
+            Page::Inbox => None,
+        };
+        let Some(list) = list else { return Vec::new() };
+        list::grouped(self, list)
+            .into_iter()
+            .filter(|(s, _)| !self.collapsed.contains(&s.gid))
+            .flat_map(|(_, rows)| rows.into_iter().map(|t| t.gid.clone()))
+            .collect()
+    }
+
+    /// 단축키 대상: 열린 패널의 작업, 없으면 선택된 행
+    fn target_task(&self) -> Option<String> {
+        self.tab().pane.clone().or_else(|| self.tab().selected.clone())
     }
 
     fn set_completed_everywhere(&mut self, gid: &str, done: bool) {
@@ -526,6 +580,7 @@ impl App {
                 }
                 let flush = self.flush_draft();
                 self.tab_mut().pane = Some(gid.clone());
+                self.tab_mut().selected = Some(gid.clone());
                 if let Some(d) = self.details.get(&gid).cloned() {
                     self.set_draft_from(&d);
                 } else {
@@ -604,19 +659,19 @@ impl App {
                 Task::none()
             }
             Message::FlushDraft => self.flush_draft(),
-            Message::CommentEdited(v) => {
+            Message::CommentAction(a) => {
                 if let Some(d) = self.draft.as_mut() {
-                    d.comment = v;
+                    d.comment.perform(a);
                 }
                 Task::none()
             }
             Message::CommentSubmit => {
                 let Some(d) = self.draft.as_mut() else { return Task::none() };
-                let text = d.comment.trim().to_string();
+                let text = d.comment.text().trim().to_string();
                 if text.is_empty() {
                     return Task::none();
                 }
-                d.comment.clear();
+                d.comment = text_editor::Content::new();
                 let g = d.gid.clone();
                 Task::perform(ipc::add_comment(g.clone(), text), move |r| Message::CommentAdded(g.clone(), r))
             }
@@ -634,6 +689,7 @@ impl App {
             },
             Message::StartAdd(section) => {
                 self.adding_top = false;
+                self.adding_after = None;
                 self.adding = Some((section, String::new()));
                 iced::widget::operation::focus(list::ADD_INPUT_ID)
             }
@@ -655,6 +711,110 @@ impl App {
                     }
                 }
             }
+            Message::Select(gid) => {
+                self.tab_mut().selected = Some(gid);
+                Task::none()
+            }
+            Message::Hover(g) => {
+                self.hovered = g;
+                Task::none()
+            }
+            Message::StartRename(gid) => {
+                let name = self.find_row(&gid).map(|t| t.name.clone()).unwrap_or_default();
+                self.tab_mut().selected = Some(gid.clone());
+                self.renaming = Some((gid, name));
+                iced::widget::operation::focus(list::RENAME_ID)
+            }
+            Message::RenameEdited(v) => {
+                if let Some(r) = self.renaming.as_mut() {
+                    r.1 = v;
+                }
+                Task::none()
+            }
+            Message::RenameSubmit => {
+                // 웹: 이름 저장 + 바로 아래에 새 작업 줄
+                let Some((gid, value)) = self.renaming.take() else { return Task::none() };
+                let section = self.find_row(&gid).and_then(|t| t.section_gid.clone()).unwrap_or_else(|| list::NO_SECTION.into());
+                let changed = self.find_row(&gid).is_some_and(|t| t.name != value) && !value.trim().is_empty();
+                self.adding = Some((section, String::new()));
+                self.adding_top = false;
+                self.adding_after = Some(gid.clone());
+                let focus = iced::widget::operation::focus(list::ADD_INPUT_ID);
+                if !changed {
+                    return focus;
+                }
+                self.rename_everywhere(&gid, &value);
+                let g = gid.clone();
+                Task::batch([
+                    focus,
+                    Task::perform(ipc::patch_task(gid, ipc::TaskPatch { name: Some(value), ..Default::default() }), move |r| Message::Patched(g.clone(), r)),
+                ])
+            }
+            Message::MoveSelection(dir) => {
+                let order = self.visible_order();
+                if order.is_empty() {
+                    return Task::none();
+                }
+                let cur = self.tab().selected.as_ref().and_then(|g| order.iter().position(|x| x == g));
+                let next = match cur {
+                    Some(i) => (i as i32 + dir).clamp(0, order.len() as i32 - 1) as usize,
+                    None => 0,
+                };
+                let gid = order[next].clone();
+                self.tab_mut().selected = Some(gid.clone());
+                if self.tab().pane.is_some() {
+                    self.update(Message::OpenTask(gid))
+                } else {
+                    Task::none()
+                }
+            }
+            Message::AssignMe => match self.target_task() {
+                Some(g) => {
+                    let gg = g.clone();
+                    Task::perform(ipc::patch_task(g, ipc::TaskPatch { assignee: Some("me".into()), ..Default::default() }), move |r| Message::Patched(gg.clone(), r))
+                }
+                None => Task::none(),
+            },
+            Message::ToggleLike => match self.target_task() {
+                Some(g) => {
+                    let liked = self.details.get(&g).map(|d| d.row.liked).or_else(|| self.find_row(&g).map(|t| t.liked)).unwrap_or(false);
+                    let gg = g.clone();
+                    Task::perform(ipc::patch_task(g, ipc::TaskPatch { liked: Some(!liked), ..Default::default() }), move |r| Message::Patched(gg.clone(), r))
+                }
+                None => Task::none(),
+            },
+            Message::DeleteSelected => match self.target_task() {
+                Some(g) => {
+                    let gg = g.clone();
+                    Task::perform(ipc::delete_task(g), move |r| Message::Deleted(gg.clone(), r))
+                }
+                None => Task::none(),
+            },
+            Message::Deleted(gid, r) => match r {
+                Ok(()) => {
+                    for l in self.my_tasks.iter_mut().chain(self.projects.values_mut()) {
+                        l.tasks.retain(|t| t.gid != gid);
+                    }
+                    if self.tab().pane.as_deref() == Some(gid.as_str()) {
+                        self.tab_mut().pane = None;
+                        self.draft = None;
+                    }
+                    self.tab_mut().selected = None;
+                    self.toast = Some(self.s.task_deleted.to_string());
+                    Task::perform(tokio::time::sleep(Duration::from_secs(4)), |_| Message::DismissToast)
+                }
+                Err(e) => {
+                    self.error = Some(e);
+                    Task::none()
+                }
+            },
+            Message::FocusComment => iced::widget::operation::focus(pane::COMMENT_ID),
+            Message::FocusDescription => iced::widget::operation::focus(pane::NOTES_ID),
+            Message::TabKey(down) => {
+                self.tab_down = down;
+                Task::none()
+            }
+            Message::Minimize => window::latest().and_then(|id| window::minimize(id, true)),
             Message::AddEdited(v) => {
                 if let Some(a) = self.adding.as_mut() {
                     a.1 = v;
@@ -664,6 +824,7 @@ impl App {
             Message::AddCancel => {
                 self.adding = None;
                 self.adding_top = false;
+                self.adding_after = None;
                 Task::none()
             }
             Message::AddSubmit => {
@@ -682,6 +843,7 @@ impl App {
                     section_gid: Some(section.clone()).filter(|s| !s.is_empty() && s != list::NO_SECTION),
                     assignee_me: project_gid.is_none(),
                     project_gid,
+                    insert_after: self.adding_after.clone(),
                 };
                 // 연속 입력: 같은 섹션에 입력 칸을 다시 연다(Asana 의 Enter 동작)
                 self.adding = Some((section, String::new()));
@@ -698,12 +860,18 @@ impl App {
                         Some(gid) => self.projects.get_mut(&gid),
                         _ => self.my_tasks.as_mut(),
                     };
+                    let after = self.adding_after.clone();
+                    let new_gid = row.gid.clone();
                     if let Some(l) = target {
-                        if self.adding_top {
-                            l.tasks.insert(0, row);
-                        } else {
-                            l.tasks.push(row);
+                        match after.as_ref().and_then(|a| l.tasks.iter().position(|t| &t.gid == a)) {
+                            Some(i) => l.tasks.insert(i + 1, row),
+                            None if self.adding_top => l.tasks.insert(0, row),
+                            None => l.tasks.push(row),
                         }
+                    }
+                    // 웹: 새 줄에서 Enter 를 치면 그 아래에 또 새 줄
+                    if after.is_some() {
+                        self.adding_after = Some(new_gid);
                     }
                     self.toast = Some(self.s.created_task.to_string());
                     Task::perform(tokio::time::sleep(Duration::from_secs(4)), |_| Message::DismissToast)
@@ -868,7 +1036,15 @@ impl App {
                         self.update(Message::FlushDraft)
                     }
                     "w5-comment" => {
-                        let _ = self.update(Message::CommentEdited("앱에서 단 댓글입니다 👍".into()));
+                        use iced::widget::text_editor::{Action, Edit};
+                        for ch in "앱에서 단 댓글입니다 👍".chars() {
+                            let _ = self.update(Message::CommentAction(Action::Edit(Edit::Insert(ch))));
+                        }
+                        // Enter 는 줄바꿈(웹과 같음), 전송은 Ctrl+Enter = CommentSubmit
+                        let _ = self.update(Message::CommentAction(Action::Edit(Edit::Enter)));
+                        for ch in "둘째 줄".chars() {
+                            let _ = self.update(Message::CommentAction(Action::Edit(Edit::Insert(ch))));
+                        }
                         self.update(Message::CommentSubmit)
                     }
                     "w6-complete" => match self.tab().pane.clone() {
@@ -982,6 +1158,53 @@ impl App {
     /// 맥 Asana.app 메뉴의 단축키(CmdOrCtrl → Ctrl). docs/PARITY.md 의 단축키 표 참조.
     fn on_key(&mut self, key: keyboard::Key, m: keyboard::Modifiers, captured: bool) -> Task<Message> {
         use keyboard::key::Named;
+        // 웹 Asana 의 Tab 조합 단축키(docs/SHORTCUTS.md). 입력 칸이 키를 소비했으면 건너뛴다.
+        if self.tab_down && !captured && !m.control() {
+            let chord = match key.as_ref() {
+                keyboard::Key::Character(c) => match c.to_ascii_lowercase().as_str() {
+                    "q" => Some(Message::Create),
+                    "m" => Some(Message::AssignMe),
+                    "k" => Some(Message::ToggleLike),
+                    "c" => Some(Message::FocusComment),
+                    "r" => Some(Message::FocusDescription),
+                    "i" => Some(Message::Navigate(Page::Inbox)),
+                    "z" => Some(Message::Navigate(Page::MyTasks)),
+                    "h" => Some(Message::Navigate(Page::Home)),
+                    "o" => Some(Message::ToggleSidebar),
+                    "x" => self.target_task().and_then(|g| self.details.get(&g)).map(|d| Message::OpenUrl(d.permalink_url.clone())),
+                    _ => None,
+                },
+                keyboard::Key::Named(Named::Enter) => self.tab().selected.clone().map(Message::OpenTask),
+                keyboard::Key::Named(Named::Backspace | Named::Delete) => Some(Message::DeleteSelected),
+                _ => None,
+            };
+            if let Some(msg) = chord {
+                return self.update(msg);
+            }
+        }
+        if !captured && !m.control() && !m.alt() {
+            match key.as_ref() {
+                keyboard::Key::Named(Named::ArrowUp) => return self.update(Message::MoveSelection(-1)),
+                keyboard::Key::Named(Named::ArrowDown) => return self.update(Message::MoveSelection(1)),
+                // 웹: 선택된 작업에서 Enter → 바로 아래 새 작업
+                keyboard::Key::Named(Named::Enter) if !self.tab_down => {
+                    if let Some(g) = self.tab().selected.clone() {
+                        let section = self.find_row(&g).and_then(|t| t.section_gid.clone()).unwrap_or_else(|| list::NO_SECTION.into());
+                        self.adding = Some((section, String::new()));
+                        self.adding_top = false;
+                        self.adding_after = Some(g);
+                        return iced::widget::operation::focus(list::ADD_INPUT_ID);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if m.control() && !captured && matches!(key.as_ref(), keyboard::Key::Named(Named::Enter)) {
+            if let Some(g) = self.target_task() {
+                let done = self.details.get(&g).map(|d| d.row.completed).or_else(|| self.find_row(&g).map(|t| t.completed)).unwrap_or(false);
+                return self.update(Message::ToggleComplete(g, !done));
+            }
+        }
         match key.as_ref() {
             keyboard::Key::Named(Named::ArrowLeft) if m.control() && m.alt() => self.update(Message::CycleTab(-1)),
             keyboard::Key::Named(Named::ArrowRight) if m.control() && m.alt() => self.update(Message::CycleTab(1)),
@@ -990,9 +1213,11 @@ impl App {
             keyboard::Key::Named(Named::PageDown) if m.control() && m.shift() => self.update(Message::MoveTab(1)),
             keyboard::Key::Named(Named::PageUp) if m.control() && m.shift() => self.update(Message::MoveTab(-1)),
             keyboard::Key::Named(Named::Escape) => {
-                if self.adding.is_some() {
-                    self.adding = None;
+                if self.renaming.is_some() {
+                    self.renaming = None;
                     Task::none()
+                } else if self.adding.is_some() {
+                    self.update(Message::AddCancel)
                 } else if self.tab().pane.is_some() {
                     self.update(Message::ClosePane)
                 } else {
@@ -1009,8 +1234,9 @@ impl App {
                 "w" => self.update(Message::CloseTab(self.active)),
                 "n" => self.update(Message::NewWindow),
                 "r" => self.update(Message::Refresh),
-                "b" => self.update(Message::ToggleSidebar),
-                "f" => self.update(Message::Find),
+                "f" | "k" => self.update(Message::Find),
+                "m" | "h" => self.update(Message::Minimize),
+                "q" => iced::exit(),
                 "l" if m.shift() => self.update(Message::CopyLink),
                 "=" | "+" => self.update(Message::Zoom(1)),
                 "-" | "_" => self.update(Message::Zoom(-1)),
@@ -1046,16 +1272,21 @@ impl App {
             iced::system::theme_changes().map(Message::SystemTheme),
             event::listen_with(|ev, status, _| match ev {
                 Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
+                Event::Keyboard(keyboard::Event::KeyReleased { key: keyboard::Key::Named(keyboard::key::Named::Tab), .. }) => Some(Message::TabKey(false)),
                 Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                     use keyboard::key::Named;
+                    let captured = status == event::Status::Captured;
+                    if matches!(key.as_ref(), keyboard::Key::Named(Named::Tab)) && !modifiers.control() {
+                        return Some(Message::TabKey(true));
+                    }
+                    // 입력 칸 밖의 키(목록 이동·Tab 조합)와 Ctrl 조합·Esc 만 통과
                     let wanted = match key.as_ref() {
                         keyboard::Key::Named(Named::Escape) => true,
-                        keyboard::Key::Named(Named::Tab | Named::PageDown | Named::PageUp | Named::ArrowLeft | Named::ArrowRight) => modifiers.control(),
-                        keyboard::Key::Character(_) => modifiers.control(),
+                        _ if modifiers.control() => true,
+                        keyboard::Key::Named(Named::ArrowUp | Named::ArrowDown | Named::Enter | Named::Backspace | Named::Delete) => !captured,
+                        keyboard::Key::Character(_) => !captured,
                         _ => false,
                     };
-                    // Ctrl 조합과 Esc 만 통과. 입력 위젯이 소비했는지는 함께 넘겨 Ctrl+←/→·[ ] 충돌을 피한다.
-                    let captured = status == event::Status::Captured;
                     wanted.then_some(Message::Key(key, modifiers, captured))
                 }
                 _ => None,
