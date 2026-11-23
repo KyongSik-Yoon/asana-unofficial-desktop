@@ -1,0 +1,446 @@
+package localapi
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sam/asana-desktop-linux/internal/asana"
+)
+
+type fake struct {
+	mu       sync.Mutex
+	hits     map[string]int
+	total    int32
+	puts     []string
+	modified string // my-tasks modified_at, mutable
+	events   int32  // GET /events call count
+}
+
+func (f *fake) count(k string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.hits[k]
+}
+
+func newFake(t *testing.T) (*fake, *httptest.Server) {
+	f := &fake{hits: map[string]int{}, modified: "m1"}
+	mux := http.NewServeMux()
+	data := func(w http.ResponseWriter, s string) { io.WriteString(w, `{"data":`+s+`}`) }
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s %s", r.Method, r.URL)
+		w.WriteHeader(404)
+	})
+	mux.HandleFunc("GET /users/me", func(w http.ResponseWriter, r *http.Request) {
+		data(w, `{"gid":"u1","name":"Me","email":"me@x","photo":{"image_60x60":"https://s3.amazonaws.com/p.png"},"workspaces":[{"gid":"w1","name":"WS1"},{"gid":"w2","name":"WS2"}]}`)
+	})
+	mux.HandleFunc("GET /users/me/user_task_list", func(w http.ResponseWriter, r *http.Request) { data(w, `{"gid":"L1"}`) })
+	mux.HandleFunc("GET /projects/L1/sections", func(w http.ResponseWriter, r *http.Request) {
+		data(w, `[{"gid":"s1","name":"Recently assigned"},{"gid":"s2","name":"Today"}]`)
+	})
+	mux.HandleFunc("GET /user_task_lists/L1/tasks", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		mod := f.modified
+		f.mu.Unlock()
+		if r.URL.Query().Get("opt_fields") == "gid,modified_at" {
+			data(w, `[{"gid":"t1","modified_at":"`+mod+`"}]`)
+			return
+		}
+		if r.URL.Query().Get("completed_since") == "" {
+			t.Error("completed_since missing")
+		}
+		data(w, `[{"gid":"t1","name":"A","completed":false,"assignee_section":{"gid":"s2"},"projects":[{"gid":"p1","name":"P","color":"dark-red"}],"assignee":{"gid":"u1","name":"Me","photo":null}},
+		{"gid":"t2","name":"B","completed":true,"completed_at":"2026-01-01T00:00:00Z","assignee_section":null,"parent":{"gid":"t1","name":"A"}}]`)
+	})
+	mux.HandleFunc("GET /tasks/t1", func(w http.ResponseWriter, r *http.Request) {
+		data(w, `{"gid":"t1","name":"A","notes":"n","html_notes":"<body>n</body>","created_at":"c","modified_at":"m",
+		"created_by":{"gid":"u2","name":"Boss","photo":{"image_60x60":"https://x.asana.com/a.png"}},
+		"followers":[{"gid":"u1","name":"Me"}],"permalink_url":"https://app.asana.com/0/1/t1",
+		"memberships":[{"project":{"gid":"p1","name":"P","color":null},"section":{"gid":"s9","name":"Doing"}}],
+		"custom_fields":[{"gid":"c1","name":"Pri","type":"enum","display_value":"High","enum_value":{"color":"red"}}]}`)
+	})
+	mux.HandleFunc("GET /tasks/t1/subtasks", func(w http.ResponseWriter, r *http.Request) {
+		data(w, `[{"gid":"t3","name":"sub","parent":{"gid":"t1","name":"A"}}]`)
+	})
+	mux.HandleFunc("GET /tasks/t1/stories", func(w http.ResponseWriter, r *http.Request) {
+		data(w, `[{"gid":"st2","type":"comment","text":"later","created_at":"2026-02-02T00:00:00Z"},{"gid":"st1","type":"system","text":"first","created_at":"2026-01-01T00:00:00Z"}]`)
+	})
+	mux.HandleFunc("PUT /tasks/t1", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.puts = append(f.puts, string(b))
+		f.mu.Unlock()
+		data(w, `{"gid":"t1"}`)
+	})
+	mux.HandleFunc("GET /projects/p1", func(w http.ResponseWriter, r *http.Request) {
+		data(w, `{"gid":"p1","name":"P","color":"dark-red","permalink_url":"u"}`)
+	})
+	mux.HandleFunc("GET /projects/p1/sections", func(w http.ResponseWriter, r *http.Request) { data(w, `[{"gid":"s9","name":"Doing"}]`) })
+	mux.HandleFunc("GET /projects/p1/tasks", func(w http.ResponseWriter, r *http.Request) {
+		data(w, `[{"gid":"t1","name":"A","memberships":[{"project":{"gid":"other"},"section":{"gid":"x"}},{"project":{"gid":"p1"},"section":{"gid":"s9"}}]}]`)
+	})
+	mux.HandleFunc("GET /users/me/notifications", func(w http.ResponseWriter, r *http.Request) {
+		data(w, `[{"gid":"n1","created_at":"c","is_read":false,"story":{"gid":"sg"},"story_resource_subtype":"comment_added","work_objects":[{"gid":"t1","name":"A","resource_type":"task"}]}]`)
+	})
+	mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&f.events, 1)
+		if r.URL.Query().Get("sync") == "" {
+			w.WriteHeader(412)
+			io.WriteString(w, `{"errors":[{"message":"sync"}],"sync":"S0"}`)
+			return
+		}
+		data2 := `{"data":[{"resource":{"gid":"t1","resource_type":"task"}}],"sync":"S1","has_more":false}`
+		io.WriteString(w, data2)
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&f.total, 1)
+		f.mu.Lock()
+		f.hits[r.Method+" "+r.URL.Path]++
+		f.mu.Unlock()
+		mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return f, srv
+}
+
+func newTestServer(t *testing.T) (*fake, *Server, *httptest.Server) {
+	f, asrv := newFake(t)
+	s := New(asana.NewWithBase("tok", asrv.URL), "")
+	s.eventsEvery, s.sigEvery, s.heartbeat = 40*time.Millisecond, 40*time.Millisecond, 30*time.Millisecond
+	api := httptest.NewServer(s.Handler())
+	t.Cleanup(api.Close)
+	return f, s, api
+}
+
+func getJSON(t *testing.T, url string, v any) int {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if v != nil {
+		if err := json.Unmarshal(b, v); err != nil {
+			t.Fatalf("decode %s: %v", b, err)
+		}
+	}
+	return resp.StatusCode
+}
+
+func TestMeAndMyTasksMapping(t *testing.T) {
+	_, _, api := newTestServer(t)
+	var me Me
+	if getJSON(t, api.URL+"/v1/me", &me) != 200 || me.Name != "Me" || me.Workspace.GID != "w1" || len(me.Workspaces) != 2 || me.Photo == nil {
+		t.Fatalf("%+v", me)
+	}
+	var mt MyTasks
+	if getJSON(t, api.URL+"/v1/my-tasks", &mt) != 200 {
+		t.Fatal("status")
+	}
+	if mt.ListGID != "L1" || len(mt.Sections) != 2 || len(mt.Tasks) != 2 {
+		t.Fatalf("%+v", mt)
+	}
+	if mt.Tasks[0].SectionGID == nil || *mt.Tasks[0].SectionGID != "s2" || mt.Tasks[1].SectionGID != nil {
+		t.Fatalf("section mapping: %+v", mt.Tasks)
+	}
+	if mt.Tasks[0].Projects[0].Color == nil || *mt.Tasks[0].Projects[0].Color != "dark-red" || mt.Tasks[1].Parent == nil || mt.Tasks[1].Parent.GID != "t1" {
+		t.Fatalf("%+v", mt.Tasks)
+	}
+	// null/[] conventions in raw JSON
+	resp, _ := http.Get(api.URL + "/v1/my-tasks")
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(raw), `"projects":[]`) || !strings.Contains(string(raw), `"due_on":null`) || !strings.Contains(string(raw), `"section_gid":null`) {
+		t.Fatalf("conventions: %s", raw)
+	}
+}
+
+func TestTaskDetailMappingAndPatchInvalidation(t *testing.T) {
+	f, _, api := newTestServer(t)
+	var d TaskDetail
+	if getJSON(t, api.URL+"/v1/tasks/t1", &d) != 200 {
+		t.Fatal("status")
+	}
+	if d.Notes != "n" || d.CreatedBy == nil || d.CreatedBy.Name != "Boss" || *d.CreatedBy.Photo != "https://x.asana.com/a.png" ||
+		len(d.Followers) != 1 || len(d.Memberships) != 1 || d.Memberships[0].Section.GID != "s9" ||
+		len(d.Subtasks) != 1 || d.Subtasks[0].Parent == nil || d.CustomFields[0].EnumColor == nil || *d.CustomFields[0].EnumColor != "red" ||
+		d.Tags == nil || d.Dependencies == nil {
+		t.Fatalf("%+v", d)
+	}
+	if len(d.Stories) != 2 || d.Stories[0].GID != "st1" || d.Stories[1].GID != "st2" {
+		t.Fatalf("stories newest-last: %+v", d.Stories)
+	}
+	// cached: second GET does not hit upstream
+	getJSON(t, api.URL+"/v1/tasks/t1", nil)
+	getJSON(t, api.URL+"/v1/my-tasks", nil)
+	getJSON(t, api.URL+"/v1/projects/p1", nil)
+	if f.count("GET /tasks/t1") != 1 || f.count("GET /user_task_lists/L1/tasks") != 1 || f.count("GET /projects/p1") != 1 {
+		t.Fatalf("expected cache hits: %v", f.hits)
+	}
+	// PATCH invalidates task + my-tasks + project
+	req, _ := http.NewRequest("PATCH", api.URL+"/v1/tasks/t1", strings.NewReader(`{"completed":true,"due_on":""}`))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("patch %v %v", resp, err)
+	}
+	resp.Body.Close()
+	f.mu.Lock()
+	puts := append([]string(nil), f.puts...)
+	f.mu.Unlock()
+	if len(puts) != 1 || !strings.Contains(puts[0], `"completed":true`) || !strings.Contains(puts[0], `"due_on":null`) {
+		t.Fatalf("put body: %v", puts)
+	}
+	if f.count("GET /tasks/t1") != 2 {
+		t.Fatalf("task refetched after patch: %v", f.hits)
+	}
+	getJSON(t, api.URL+"/v1/my-tasks", nil)
+	getJSON(t, api.URL+"/v1/projects/p1", nil)
+	if f.count("GET /user_task_lists/L1/tasks") != 2 || f.count("GET /projects/p1") != 2 {
+		t.Fatalf("my-tasks/project not invalidated: %v", f.hits)
+	}
+	// empty patch is a 400 with the error envelope
+	req, _ = http.NewRequest("PATCH", api.URL+"/v1/tasks/t1", strings.NewReader(`{}`))
+	resp, _ = http.DefaultClient.Do(req)
+	var eb errBody
+	json.NewDecoder(resp.Body).Decode(&eb)
+	resp.Body.Close()
+	if resp.StatusCode != 400 || eb.Error == "" || eb.Status != 400 {
+		t.Fatalf("%d %+v", resp.StatusCode, eb)
+	}
+}
+
+func TestProjectSectionMapping(t *testing.T) {
+	_, _, api := newTestServer(t)
+	var p ProjectView
+	if getJSON(t, api.URL+"/v1/projects/p1", &p) != 200 || p.Name != "P" || len(p.Sections) != 1 ||
+		len(p.Tasks) != 1 || p.Tasks[0].SectionGID == nil || *p.Tasks[0].SectionGID != "s9" {
+		t.Fatalf("%+v", p)
+	}
+}
+
+func TestInboxAndRead501(t *testing.T) {
+	_, _, api := newTestServer(t)
+	var in struct {
+		Notifications []Notification `json:"notifications"`
+	}
+	if getJSON(t, api.URL+"/v1/inbox", &in) != 200 || len(in.Notifications) != 1 || in.Notifications[0].StoryGID == nil || in.Notifications[0].WorkObjects[0].ResourceType != "task" {
+		t.Fatalf("%+v", in)
+	}
+	resp, _ := http.Post(api.URL+"/v1/inbox/read", "application/json", strings.NewReader(`{"gids":["n1"]}`))
+	resp.Body.Close()
+	if resp.StatusCode != 501 {
+		t.Fatal(resp.StatusCode)
+	}
+}
+
+func TestNoTokenIs401(t *testing.T) {
+	s := New(nil, "")
+	api := httptest.NewServer(s.Handler())
+	defer api.Close()
+	var h map[string]bool
+	if getJSON(t, api.URL+"/health", &h) != 200 || !h["ok"] || h["authenticated"] {
+		t.Fatalf("%v", h)
+	}
+	if getJSON(t, api.URL+"/v1/me", nil) != 401 {
+		t.Fatal("want 401")
+	}
+}
+
+func TestImageAllowlist(t *testing.T) {
+	ok := []string{"https://s3.amazonaws.com/a/b.png", "https://bucket.s3.amazonaws.com/x", "https://d1.cloudfront.net/x", "https://app.asana.com/x", "https://asana.com/x"}
+	bad := []string{"http://app.asana.com/x", "https://evilasana.com/x", "https://asana.com.evil.com/x", "https://evil.com/s3.amazonaws.com",
+		"https://u:p@app.asana.com/x", "https://app.asana.com:8443/x", "https://amazonaws.com/x", "https://cloudfront.net/x", "file:///etc/passwd", "", "%%"}
+	for _, u := range ok {
+		if _, a := imageURLAllowed(u); !a {
+			t.Errorf("should allow %s", u)
+		}
+	}
+	for _, u := range bad {
+		if _, a := imageURLAllowed(u); a {
+			t.Errorf("should reject %s", u)
+		}
+	}
+	_, _, api := newTestServer(t)
+	if c := getJSON(t, api.URL+"/v1/image?url=https://evil.com/x.png", nil); c != 400 {
+		t.Fatalf("handler status %d", c)
+	}
+}
+
+func TestImageFetchAndCache(t *testing.T) {
+	var n int32
+	img := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&n, 1)
+		if r.Header.Get("Authorization") != "" {
+			t.Error("token leaked to image host")
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Write([]byte("PNGDATA"))
+	}))
+	defer img.Close()
+	s := New(asana.NewWithBase("tok", "http://unused"), "")
+	s.imgClient = &http.Client{Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", img.Listener.Addr().String())
+		},
+	}}
+	api := httptest.NewServer(s.Handler())
+	defer api.Close()
+	for i := 0; i < 2; i++ {
+		resp, err := http.Get(api.URL + "/v1/image?url=https://x.asana.com/a.png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || string(b) != "PNGDATA" || resp.Header.Get("Content-Type") != "image/png" {
+			t.Fatalf("%d %q %v", resp.StatusCode, b, resp.Header)
+		}
+	}
+	if n != 1 {
+		t.Fatalf("upstream hit %d times, want 1 (LRU cache)", n)
+	}
+}
+
+func TestImageCacheLRUEviction(t *testing.T) {
+	c := newImageCache(100)
+	c.Put("a", make([]byte, 40), "image/png")
+	c.Put("b", make([]byte, 40), "image/png")
+	c.Get("a")
+	c.Put("c", make([]byte, 40), "image/png") // evicts b
+	if _, _, ok := c.Get("b"); ok {
+		t.Fatal("b should be evicted")
+	}
+	if _, _, ok := c.Get("a"); !ok {
+		t.Fatal("a should remain")
+	}
+	c.Put("big", make([]byte, 60), "image/png") // > max/2: refused
+	if _, _, ok := c.Get("big"); ok {
+		t.Fatal("oversized entry cached")
+	}
+}
+
+func TestSingleflightCancelNotContagious(t *testing.T) {
+	c := newTTLMap[int](time.Minute)
+	var calls int32
+	release := make(chan struct{})
+	fn := func(ctx context.Context) (int, error) {
+		atomic.AddInt32(&calls, 1)
+		<-release
+		return 7, ctx.Err()
+	}
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	done1 := make(chan error, 1)
+	go func() { _, err := c.Get(ctx1, "k", fn); done1 <- err }()
+	time.Sleep(20 * time.Millisecond)
+	res2 := make(chan int, 1)
+	go func() { v, _ := c.Get(context.Background(), "k", fn); res2 <- v }()
+	time.Sleep(20 * time.Millisecond)
+	cancel1()
+	if err := <-done1; err == nil {
+		t.Fatal("caller 1 should see cancel")
+	}
+	close(release)
+	if v := <-res2; v != 7 || calls != 1 {
+		t.Fatalf("v=%d calls=%d", v, calls)
+	}
+}
+
+func readEvent(t *testing.T, br *bufio.Reader, want string) string {
+	t.Helper()
+	done := make(chan string, 1)
+	go func() {
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil {
+				done <- ""
+				return
+			}
+			if strings.HasPrefix(line, want) {
+				done <- strings.TrimSpace(line)
+				return
+			}
+		}
+	}()
+	select {
+	case l := <-done:
+		return l
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timeout waiting for %q", want)
+		return ""
+	}
+}
+
+func TestSSEPollingOnlyWhileConnected(t *testing.T) {
+	f, s, api := newTestServer(t)
+	// idle: nothing polls
+	time.Sleep(150 * time.Millisecond)
+	if n := atomic.LoadInt32(&f.total); n != 0 {
+		t.Fatalf("idle made %d upstream requests", n)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "GET", api.URL+"/v1/events?watch=task:t1,bogus,project:p1", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatal(ct)
+	}
+	br := bufio.NewReader(resp.Body)
+	readEvent(t, br, ": ") // connected or heartbeat comment
+	readEvent(t, br, ": ping")
+	// first /events call gets 412 -> token; second returns an event -> changed
+	got := readEvent(t, br, "data: ")
+	if !strings.Contains(got, `"resource"`) || !strings.Contains(got, `"gid"`) {
+		t.Fatalf("data: %s", got)
+	}
+	if atomic.LoadInt32(&f.events) < 2 {
+		t.Fatal("events API not polled")
+	}
+	// signature change -> my-tasks changed event
+	f.mu.Lock()
+	f.modified = "m2"
+	f.mu.Unlock()
+	for i := 0; i < 20; i++ {
+		if strings.Contains(readEvent(t, br, "data: "), `"my-tasks"`) {
+			break
+		}
+		if i == 19 {
+			t.Fatal("no my-tasks event")
+		}
+	}
+	cancel()
+	resp.Body.Close()
+	// poller stops after the last client leaves
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		s.hub.mu.Lock()
+		stopped := len(s.hub.clients) == 0 && s.hub.cancel == nil
+		s.hub.mu.Unlock()
+		if stopped {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("hub did not stop")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond) // let any in-flight request finish
+	before := atomic.LoadInt32(&f.total)
+	time.Sleep(200 * time.Millisecond)
+	if after := atomic.LoadInt32(&f.total); after != before {
+		t.Fatalf("polling continued after disconnect: %d -> %d", before, after)
+	}
+}

@@ -1,0 +1,743 @@
+// Package localapi serves docs/IPC.md over a Unix-domain socket.
+package localapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sam/asana-desktop-linux/internal/asana"
+)
+
+const (
+	taskRowFields = "gid,name,completed,completed_at,due_on,due_at,start_on,resource_subtype," +
+		"assignee.gid,assignee.name,assignee.photo.image_60x60,assignee_section.gid," +
+		"projects.gid,projects.name,projects.color,num_subtasks,num_likes,liked,parent.gid,parent.name," +
+		"memberships.project.gid,memberships.section.gid"
+	taskDetailFields = taskRowFields + ",notes,html_notes,created_at,modified_at," +
+		"created_by.gid,created_by.name,created_by.photo.image_60x60," +
+		"followers.gid,followers.name,followers.photo.image_60x60,permalink_url," +
+		"memberships.project.name,memberships.project.color,memberships.section.name," +
+		"tags.gid,tags.name,custom_fields.gid,custom_fields.name,custom_fields.type,custom_fields.display_value," +
+		"custom_fields.enum_value.color,dependencies.gid,dependencies.name"
+	storyFields = "gid,type,resource_subtype,text,html_text,created_at,created_by.gid,created_by.name," +
+		"created_by.photo.image_60x60,num_likes,liked"
+	notifFields = "created_at,is_read,created_by.gid,created_by.name,created_by.photo.image_60x60,story.gid," +
+		"story_resource_subtype,work_objects.gid,work_objects.name,work_objects.resource_type"
+
+	maxListItems    = 500
+	recentCompleted = 7 * 24 * time.Hour
+)
+
+// Server implements the IPC contract.
+type Server struct {
+	ac          *asana.Client // nil when no token was found
+	workspace   string        // preferred workspace gid from config ("" = first)
+	me          *ttlMap[*Me]
+	sidebar     *ttlMap[*Sidebar]
+	myTasks     *ttlMap[*MyTasks]
+	project     *ttlMap[*ProjectView]
+	task        *ttlMap[*TaskDetail]
+	inbox       *ttlMap[[]Notification]
+	listGIDs    *ttlMap[string]
+	images      *imageCache
+	imgSF       singleflightGroup[cachedImage]
+	imgClient   *http.Client
+	hub         *hub
+	quit        chan struct{}
+	quitOnce    sync.Once
+	eventsEvery time.Duration
+	sigEvery    time.Duration
+	heartbeat   time.Duration
+}
+
+type cachedImage struct {
+	data []byte
+	ct   string
+}
+
+// New builds a Server. ac may be nil (unauthenticated: /health works, /v1 returns 401).
+func New(ac *asana.Client, workspaceGID string) *Server {
+	s := &Server{
+		ac: ac, workspace: workspaceGID,
+		me:          newTTLMap[*Me](10 * time.Minute),
+		sidebar:     newTTLMap[*Sidebar](5 * time.Minute),
+		myTasks:     newTTLMap[*MyTasks](30 * time.Second),
+		project:     newTTLMap[*ProjectView](30 * time.Second),
+		task:        newTTLMap[*TaskDetail](15 * time.Second),
+		inbox:       newTTLMap[[]Notification](30 * time.Second),
+		listGIDs:    newTTLMap[string](10 * time.Minute),
+		images:      newImageCache(32 << 20),
+		quit:        make(chan struct{}),
+		eventsEvery: 15 * time.Second,
+		sigEvery:    60 * time.Second,
+		heartbeat:   25 * time.Second,
+	}
+	s.imgClient = &http.Client{
+		Timeout: 20 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("too many redirects")
+			}
+			if _, ok := imageURLAllowed(req.URL.String()); !ok {
+				return errors.New("redirect to disallowed host")
+			}
+			return nil
+		},
+	}
+	s.hub = newHub(s)
+	return s
+}
+
+// Handler returns the HTTP handler.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", s.handleHealth)
+	v1 := func(pattern string, h http.HandlerFunc) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if s.ac == nil {
+				writeJSON(w, http.StatusUnauthorized, errBody{"no asana token configured", http.StatusUnauthorized})
+				return
+			}
+			h(w, r)
+		})
+	}
+	v1("GET /v1/me", s.handleMe)
+	v1("GET /v1/sidebar", s.handleSidebar)
+	v1("GET /v1/my-tasks", s.handleMyTasks)
+	v1("GET /v1/projects/{gid}", s.handleProject)
+	v1("GET /v1/tasks/{gid}", s.handleTask)
+	v1("PATCH /v1/tasks/{gid}", s.handlePatchTask)
+	v1("POST /v1/tasks", s.handleCreateTask)
+	v1("POST /v1/tasks/{gid}/comments", s.handleComment)
+	v1("GET /v1/inbox", s.handleInbox)
+	v1("POST /v1/inbox/read", s.handleInboxRead)
+	v1("GET /v1/image", s.handleImage)
+	v1("GET /v1/events", s.handleEvents)
+	return mux
+}
+
+// Serve listens on sock until ctx is done.
+func (s *Server) Serve(ctx context.Context, sock string) error {
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		return err
+	}
+	if c, err := net.DialTimeout("unix", sock, time.Second); err == nil {
+		c.Close()
+		return fmt.Errorf("another asanad is already listening on %s", sock)
+	}
+	if st, err := os.Lstat(sock); err == nil {
+		if st.Mode()&os.ModeSocket == 0 {
+			return fmt.Errorf("%s exists and is not a socket", sock)
+		}
+		_ = os.Remove(sock) // stale
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(sock, 0o600); err != nil {
+		ln.Close()
+		return err
+	}
+	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.Serve(ln) }()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	s.quitOnce.Do(func() { close(s.quit) })
+	sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(sctx)
+	return nil
+}
+
+// ---- responses ----
+
+type errBody struct {
+	Error  string `json:"error"`
+	Status int    `json:"status"`
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		code, b = 500, []byte(`{"error":"encode failed","status":500}`)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	w.Write(b)
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	var ae *asana.Error
+	switch {
+	case errors.As(err, &ae):
+		code := ae.Status
+		if code < 400 || code > 599 {
+			code = http.StatusBadGateway
+		}
+		writeJSON(w, code, errBody{ae.Message, ae.Status})
+	case errors.Is(err, context.DeadlineExceeded):
+		writeJSON(w, http.StatusGatewayTimeout, errBody{"upstream timeout", http.StatusGatewayTimeout})
+	default:
+		writeJSON(w, http.StatusBadGateway, errBody{err.Error(), http.StatusBadGateway})
+	}
+}
+
+func badRequest(w http.ResponseWriter, msg string) {
+	writeJSON(w, http.StatusBadRequest, errBody{msg, http.StatusBadRequest})
+}
+
+// ---- data access (cached) ----
+
+func (s *Server) getMe(ctx context.Context) (*Me, error) {
+	return s.me.Get(ctx, "me", func(ctx context.Context) (*Me, error) {
+		var u aUser
+		var raw struct {
+			aUser
+			Workspaces []aRef `json:"workspaces"`
+		}
+		q := url.Values{"opt_fields": {"gid,name,email,photo.image_60x60,workspaces.gid,workspaces.name"}}
+		if err := s.ac.Get(ctx, "/users/me", q, &raw); err != nil {
+			return nil, err
+		}
+		u = raw.aUser
+		m := &Me{GID: u.GID, Name: u.Name, Email: u.Email, Workspaces: refs(raw.Workspaces)}
+		if u.Photo != nil {
+			m.Photo = u.Photo.Image60
+		}
+		if len(m.Workspaces) == 0 {
+			return nil, &asana.Error{Status: http.StatusNotFound, Message: "user has no workspaces"}
+		}
+		m.Workspace = m.Workspaces[0]
+		for _, w := range m.Workspaces {
+			if w.GID == s.workspace {
+				m.Workspace = w
+			}
+		}
+		return m, nil
+	})
+}
+
+func (s *Server) workspaceFor(ctx context.Context, r *http.Request) (string, error) {
+	if w := r.URL.Query().Get("workspace"); w != "" {
+		return w, nil
+	}
+	return s.defaultWorkspace(ctx)
+}
+
+func (s *Server) defaultWorkspace(ctx context.Context) (string, error) {
+	m, err := s.getMe(ctx)
+	if err != nil {
+		return "", err
+	}
+	return m.Workspace.GID, nil
+}
+
+func (s *Server) getSidebar(ctx context.Context, ws string) (*Sidebar, error) {
+	return s.sidebar.Get(ctx, ws, func(ctx context.Context) (*Sidebar, error) {
+		out := &Sidebar{Favorites: []ProjectRef{}, Projects: []ProjectRef{}, Teams: []Ref{}}
+		var favs []aProject
+		var teams []aRef
+		var teamsErr error
+		err := par(
+			func() (err error) {
+				favs, err = asana.GetAll[aProject](ctx, s.ac, "/users/me/favorites", url.Values{
+					"resource_type": {"project"}, "workspace": {ws}, "opt_fields": {"gid,name,color"}}, 100)
+				return
+			},
+			func() error {
+				teams, teamsErr = asana.GetAll[aRef](ctx, s.ac, "/users/me/teams", url.Values{
+					"workspace": {ws}, "opt_fields": {"gid,name"}}, 100)
+				return nil
+			},
+		)
+		if err != nil {
+			return nil, err
+		}
+		if teamsErr != nil { // personal workspaces have no teams
+			var ae *asana.Error
+			if !errors.As(teamsErr, &ae) || ae.Status >= 500 || ae.Status == 401 || ae.Status == 429 {
+				return nil, teamsErr
+			}
+			teams = nil
+		}
+		out.Favorites = projectRefs(favs)
+		out.Teams = refs(teams)
+		perTeam := make([][]aProject, len(teams))
+		sem := make(chan struct{}, 4)
+		fns := make([]func() error, len(teams))
+		for i, t := range teams {
+			fns[i] = func() (err error) {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				perTeam[i], err = asana.GetAll[aProject](ctx, s.ac, "/teams/"+t.GID+"/projects", url.Values{
+					"archived": {"false"}, "opt_fields": {"gid,name,color"}}, 50)
+				return
+			}
+		}
+		if err := par(fns...); err != nil {
+			return nil, err
+		}
+		seen := map[string]bool{}
+	outer:
+		for _, ps := range perTeam {
+			for _, p := range ps {
+				if seen[p.GID] {
+					continue
+				}
+				seen[p.GID] = true
+				out.Projects = append(out.Projects, p.ref())
+				if len(out.Projects) >= 50 {
+					break outer
+				}
+			}
+		}
+		return out, nil
+	})
+}
+
+func (s *Server) userTaskListGID(ctx context.Context, ws string) (string, error) {
+	return s.listGIDs.Get(ctx, ws, func(ctx context.Context) (string, error) {
+		var l aRef
+		if err := s.ac.Get(ctx, "/users/me/user_task_list", url.Values{"workspace": {ws}, "opt_fields": {"gid"}}, &l); err != nil {
+			return "", err
+		}
+		return l.GID, nil
+	})
+}
+
+func completedSince(d time.Duration) string {
+	return time.Now().Add(-d).UTC().Format(time.RFC3339)
+}
+
+func (s *Server) getMyTasks(ctx context.Context, ws string) (*MyTasks, error) {
+	return s.myTasks.Get(ctx, ws, func(ctx context.Context) (*MyTasks, error) {
+		list, err := s.userTaskListGID(ctx, ws)
+		if err != nil {
+			return nil, err
+		}
+		var secs []aRef
+		var tasks []aTask
+		err = par(
+			func() (err error) {
+				secs, err = asana.GetAll[aRef](ctx, s.ac, "/projects/"+list+"/sections", url.Values{"opt_fields": {"gid,name"}}, maxListItems)
+				return
+			},
+			func() (err error) {
+				tasks, err = asana.GetAll[aTask](ctx, s.ac, "/user_task_lists/"+list+"/tasks", url.Values{
+					"completed_since": {completedSince(recentCompleted)}, "opt_fields": {taskRowFields}}, maxListItems)
+				return
+			},
+		)
+		if err != nil {
+			return nil, err
+		}
+		out := &MyTasks{ListGID: list, Sections: refs(secs), Tasks: make([]TaskRow, 0, len(tasks))}
+		for _, t := range tasks {
+			out.Tasks = append(out.Tasks, toRow(t, myTaskSection(t)))
+		}
+		return out, nil
+	})
+}
+
+func (s *Server) getProject(ctx context.Context, gid string) (*ProjectView, error) {
+	return s.project.Get(ctx, gid, func(ctx context.Context) (*ProjectView, error) {
+		var p aProject
+		var secs []aRef
+		var tasks []aTask
+		err := par(
+			func() error {
+				return s.ac.Get(ctx, "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {"gid,name,color,permalink_url"}}, &p)
+			},
+			func() (err error) {
+				secs, err = asana.GetAll[aRef](ctx, s.ac, "/projects/"+url.PathEscape(gid)+"/sections", url.Values{"opt_fields": {"gid,name"}}, maxListItems)
+				return
+			},
+			func() (err error) {
+				tasks, err = asana.GetAll[aTask](ctx, s.ac, "/projects/"+url.PathEscape(gid)+"/tasks", url.Values{
+					"completed_since": {completedSince(recentCompleted)}, "opt_fields": {taskRowFields}}, maxListItems)
+				return
+			},
+		)
+		if err != nil {
+			return nil, err
+		}
+		out := &ProjectView{GID: p.GID, Name: p.Name, Color: p.Color, PermalinkURL: p.PermalinkURL,
+			Sections: refs(secs), Tasks: make([]TaskRow, 0, len(tasks))}
+		for _, t := range tasks {
+			out.Tasks = append(out.Tasks, toRow(t, sectionIn(t, gid)))
+		}
+		return out, nil
+	})
+}
+
+func (s *Server) getTask(ctx context.Context, gid string) (*TaskDetail, error) {
+	return s.task.Get(ctx, gid, func(ctx context.Context) (*TaskDetail, error) {
+		var t aTask
+		var subs []aTask
+		var stories []aStory
+		p := "/tasks/" + url.PathEscape(gid)
+		err := par(
+			func() error { return s.ac.Get(ctx, p, url.Values{"opt_fields": {taskDetailFields}}, &t) },
+			func() (err error) {
+				subs, err = asana.GetAll[aTask](ctx, s.ac, p+"/subtasks", url.Values{"opt_fields": {taskRowFields}}, maxListItems)
+				return
+			},
+			func() (err error) {
+				stories, err = asana.GetAll[aStory](ctx, s.ac, p+"/stories", url.Values{"opt_fields": {storyFields}}, maxListItems)
+				return
+			},
+		)
+		if err != nil {
+			return nil, err
+		}
+		return toDetail(t, subs, stories), nil
+	})
+}
+
+func (s *Server) getInbox(ctx context.Context, ws string) ([]Notification, error) {
+	return s.inbox.Get(ctx, ws, func(ctx context.Context) ([]Notification, error) { return s.fetchInbox(ctx, ws) })
+}
+
+func (s *Server) fetchInbox(ctx context.Context, ws string) ([]Notification, error) {
+	raw, err := asana.GetAll[aNotification](ctx, s.ac, "/users/me/notifications", url.Values{
+		"workspace": {ws}, "opt_fields": {notifFields}}, 50)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Notification, 0, len(raw))
+	for _, n := range raw {
+		out = append(out, toNotification(n))
+	}
+	return out, nil
+}
+
+// invalidateMutation drops the affected task plus every my-tasks and project view.
+func (s *Server) invalidateMutation(taskGID string) {
+	if taskGID != "" {
+		s.task.Invalidate(taskGID)
+	}
+	s.myTasks.InvalidateAll()
+	s.project.InvalidateAll()
+}
+
+// par runs fns concurrently and returns the first error.
+func par(fns ...func() error) error {
+	errs := make([]error, len(fns))
+	var wg sync.WaitGroup
+	for i, fn := range fns {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = fn()
+		}()
+	}
+	wg.Wait()
+	for _, e := range errs {
+		if e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+// ---- handlers ----
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	auth := false
+	if s.ac != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		_, err := s.getMe(ctx)
+		auth = err == nil
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true, "authenticated": auth})
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	m, err := s.getMe(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, m)
+}
+
+func (s *Server) handleSidebar(w http.ResponseWriter, r *http.Request) {
+	ws, err := s.workspaceFor(r.Context(), r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	v, err := s.getSidebar(r.Context(), ws)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, v)
+}
+
+func (s *Server) handleMyTasks(w http.ResponseWriter, r *http.Request) {
+	ws, err := s.workspaceFor(r.Context(), r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	v, err := s.getMyTasks(r.Context(), ws)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, v)
+}
+
+func (s *Server) handleProject(w http.ResponseWriter, r *http.Request) {
+	v, err := s.getProject(r.Context(), r.PathValue("gid"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, v)
+}
+
+func (s *Server) handleTask(w http.ResponseWriter, r *http.Request) {
+	v, err := s.getTask(r.Context(), r.PathValue("gid"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, v)
+}
+
+func decodeBody(r *http.Request, v any) error {
+	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v)
+}
+
+func (s *Server) handlePatchTask(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	var body struct {
+		Completed *bool   `json:"completed"`
+		Name      *string `json:"name"`
+		Notes     *string `json:"notes"`
+		DueOn     *string `json:"due_on"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		badRequest(w, "invalid JSON body")
+		return
+	}
+	data := map[string]any{}
+	if body.Completed != nil {
+		data["completed"] = *body.Completed
+	}
+	if body.Name != nil {
+		data["name"] = *body.Name
+	}
+	if body.Notes != nil {
+		data["notes"] = *body.Notes
+	}
+	if body.DueOn != nil {
+		if *body.DueOn == "" {
+			data["due_on"] = nil
+		} else {
+			data["due_on"] = *body.DueOn
+		}
+	}
+	if len(data) == 0 {
+		badRequest(w, "no fields to update")
+		return
+	}
+	err := s.ac.Put(r.Context(), "/tasks/"+url.PathEscape(gid), url.Values{"opt_fields": {"gid"}}, data, nil)
+	s.invalidateMutation(gid) // also on error: state is unknown
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	d, err := s.getTask(r.Context(), gid)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, d)
+}
+
+func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Workspace  string `json:"workspace"`
+		Name       string `json:"name"`
+		SectionGID string `json:"section_gid"`
+		ProjectGID string `json:"project_gid"`
+		AssigneeMe bool   `json:"assignee_me"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		badRequest(w, "invalid JSON body")
+		return
+	}
+	if strings.TrimSpace(body.Name) == "" {
+		badRequest(w, "name is required")
+		return
+	}
+	ctx := r.Context()
+	if body.Workspace == "" {
+		ws, err := s.defaultWorkspace(ctx)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		body.Workspace = ws
+	}
+	data := map[string]any{"workspace": body.Workspace, "name": body.Name}
+	if body.AssigneeMe {
+		data["assignee"] = "me"
+	}
+	myTasksSection := false
+	switch {
+	case body.ProjectGID != "" && body.SectionGID != "":
+		data["memberships"] = []map[string]string{{"project": body.ProjectGID, "section": body.SectionGID}}
+	case body.ProjectGID != "":
+		data["projects"] = []string{body.ProjectGID}
+	case body.SectionGID != "":
+		myTasksSection = true
+	}
+	var t aTask
+	err := s.ac.Post(ctx, "/tasks", url.Values{"opt_fields": {taskRowFields}}, data, &t)
+	if err != nil {
+		s.invalidateMutation("")
+		writeErr(w, err)
+		return
+	}
+	if myTasksSection {
+		err = s.ac.Post(ctx, "/sections/"+url.PathEscape(body.SectionGID)+"/addTask", nil, map[string]string{"task": t.GID}, nil)
+	}
+	s.invalidateMutation(t.GID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var sec *string
+	if body.SectionGID != "" {
+		sec = &body.SectionGID
+	} else {
+		sec = myTaskSection(t)
+	}
+	writeJSON(w, 200, toRow(t, sec))
+}
+
+func (s *Server) handleComment(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := decodeBody(r, &body); err != nil || strings.TrimSpace(body.Text) == "" {
+		badRequest(w, "text is required")
+		return
+	}
+	var st aStory
+	err := s.ac.Post(r.Context(), "/tasks/"+url.PathEscape(gid)+"/stories", url.Values{"opt_fields": {storyFields}}, map[string]string{"text": body.Text}, &st)
+	s.invalidateMutation(gid)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, toStory(st))
+}
+
+func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
+	ws, err := s.workspaceFor(r.Context(), r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	n, err := s.getInbox(r.Context(), ws)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"notifications": n})
+}
+
+// handleInboxRead: TODO(asana): the public "Mark notifications as read" endpoint path could not be
+// confirmed from developers.asana.com (reference page marknotificationsasread exposes no path in its
+// static HTML and /users/me/notifications/mark_read is "No matching route"). Implement once confirmed.
+func (s *Server) handleInboxRead(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusNotImplemented, errBody{"mark notifications as read is not implemented", http.StatusNotImplemented})
+}
+
+// ---- image proxy ----
+
+func imageURLAllowed(raw string) (*url.URL, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return nil, false
+	}
+	if p := u.Port(); p != "" && p != "443" {
+		return nil, false
+	}
+	h := strings.ToLower(u.Hostname())
+	ok := h == "asana.com" || strings.HasSuffix(h, ".asana.com") ||
+		h == "s3.amazonaws.com" || strings.HasSuffix(h, ".s3.amazonaws.com") ||
+		strings.HasSuffix(h, ".cloudfront.net")
+	return u, ok
+}
+
+const maxImageBytes = 8 << 20
+
+func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
+	raw := r.URL.Query().Get("url")
+	u, ok := imageURLAllowed(raw)
+	if !ok {
+		badRequest(w, "url host not allowed")
+		return
+	}
+	key := u.String()
+	img, ct, hit := s.images.Get(key)
+	if !hit {
+		ci, err := s.imgSF.Do(r.Context(), key, func(ctx context.Context) (cachedImage, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, key, nil) // no Authorization header
+			if err != nil {
+				return cachedImage{}, err
+			}
+			resp, err := s.imgClient.Do(req)
+			if err != nil {
+				return cachedImage{}, errors.New("image fetch failed")
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != 200 {
+				return cachedImage{}, &asana.Error{Status: http.StatusBadGateway, Message: fmt.Sprintf("image upstream status %d", resp.StatusCode)}
+			}
+			data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
+			if err != nil || len(data) > maxImageBytes {
+				return cachedImage{}, errors.New("image too large or unreadable")
+			}
+			ct := resp.Header.Get("Content-Type")
+			if !strings.HasPrefix(ct, "image/") {
+				return cachedImage{}, errors.New("upstream is not an image")
+			}
+			s.images.Put(key, data, ct)
+			return cachedImage{data, ct}, nil
+		})
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		img, ct = ci.data, ci.ct
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Write(img)
+}

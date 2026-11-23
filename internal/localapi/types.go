@@ -1,0 +1,365 @@
+package localapi
+
+import "sort"
+
+// ---- IPC types (docs/IPC.md) ----
+
+type Ref struct {
+	GID  string `json:"gid"`
+	Name string `json:"name"`
+}
+
+type UserRef struct {
+	GID   string  `json:"gid"`
+	Name  string  `json:"name"`
+	Photo *string `json:"photo"`
+}
+
+type ProjectRef struct {
+	GID   string  `json:"gid"`
+	Name  string  `json:"name"`
+	Color *string `json:"color"`
+}
+
+type TaskRow struct {
+	GID             string       `json:"gid"`
+	Name            string       `json:"name"`
+	Completed       bool         `json:"completed"`
+	CompletedAt     *string      `json:"completed_at"`
+	DueOn           *string      `json:"due_on"`
+	DueAt           *string      `json:"due_at"`
+	StartOn         *string      `json:"start_on"`
+	ResourceSubtype string       `json:"resource_subtype"`
+	Assignee        *UserRef     `json:"assignee"`
+	SectionGID      *string      `json:"section_gid"`
+	Projects        []ProjectRef `json:"projects"`
+	NumSubtasks     int          `json:"num_subtasks"`
+	NumLikes        int          `json:"num_likes"`
+	Liked           bool         `json:"liked"`
+	Parent          *Ref         `json:"parent"`
+}
+
+type Story struct {
+	GID             string   `json:"gid"`
+	Type            string   `json:"type"`
+	ResourceSubtype string   `json:"resource_subtype"`
+	Text            string   `json:"text"`
+	HTMLText        string   `json:"html_text"`
+	CreatedAt       string   `json:"created_at"`
+	CreatedBy       *UserRef `json:"created_by"`
+	NumLikes        int      `json:"num_likes"`
+	Liked           bool     `json:"liked"`
+}
+
+type Membership struct {
+	Project ProjectRef `json:"project"`
+	Section *Ref       `json:"section"`
+}
+
+type CustomField struct {
+	GID          string  `json:"gid"`
+	Name         string  `json:"name"`
+	Type         string  `json:"type"`
+	DisplayValue *string `json:"display_value"`
+	EnumColor    *string `json:"enum_color"`
+}
+
+type TaskDetail struct {
+	TaskRow
+	Notes        string        `json:"notes"`
+	HTMLNotes    string        `json:"html_notes"`
+	CreatedAt    string        `json:"created_at"`
+	ModifiedAt   string        `json:"modified_at"`
+	CreatedBy    *UserRef      `json:"created_by"`
+	Followers    []UserRef     `json:"followers"`
+	PermalinkURL string        `json:"permalink_url"`
+	Memberships  []Membership  `json:"memberships"`
+	Tags         []Ref         `json:"tags"`
+	CustomFields []CustomField `json:"custom_fields"`
+	Dependencies []Ref         `json:"dependencies"`
+	Subtasks     []TaskRow     `json:"subtasks"`
+	Stories      []Story       `json:"stories"`
+}
+
+type WorkObject struct {
+	GID          string `json:"gid"`
+	Name         string `json:"name"`
+	ResourceType string `json:"resource_type"`
+}
+
+type Notification struct {
+	GID                  string       `json:"gid"`
+	CreatedAt            string       `json:"created_at"`
+	IsRead               bool         `json:"is_read"`
+	CreatedBy            *UserRef     `json:"created_by"`
+	StoryResourceSubtype string       `json:"story_resource_subtype"`
+	StoryGID             *string      `json:"story_gid"`
+	WorkObjects          []WorkObject `json:"work_objects"`
+}
+
+type Me struct {
+	GID        string  `json:"gid"`
+	Name       string  `json:"name"`
+	Email      string  `json:"email"`
+	Photo      *string `json:"photo"`
+	Workspaces []Ref   `json:"workspaces"`
+	Workspace  Ref     `json:"workspace"`
+}
+
+type Sidebar struct {
+	Favorites []ProjectRef `json:"favorites"`
+	Projects  []ProjectRef `json:"projects"`
+	Teams     []Ref        `json:"teams"`
+}
+
+type MyTasks struct {
+	ListGID  string    `json:"list_gid"`
+	Sections []Ref     `json:"sections"`
+	Tasks    []TaskRow `json:"tasks"`
+}
+
+type ProjectView struct {
+	GID          string    `json:"gid"`
+	Name         string    `json:"name"`
+	Color        *string   `json:"color"`
+	Sections     []Ref     `json:"sections"`
+	Tasks        []TaskRow `json:"tasks"`
+	PermalinkURL string    `json:"permalink_url"`
+}
+
+// ---- raw Asana shapes ----
+
+type aPhoto struct {
+	Image60 *string `json:"image_60x60"`
+}
+
+type aUser struct {
+	GID   string  `json:"gid"`
+	Name  string  `json:"name"`
+	Email string  `json:"email"`
+	Photo *aPhoto `json:"photo"`
+}
+
+func (u *aUser) ref() *UserRef {
+	if u == nil || u.GID == "" {
+		return nil
+	}
+	r := &UserRef{GID: u.GID, Name: u.Name}
+	if u.Photo != nil {
+		r.Photo = u.Photo.Image60
+	}
+	return r
+}
+
+type aRef struct {
+	GID  string `json:"gid"`
+	Name string `json:"name"`
+}
+
+type aProject struct {
+	GID          string  `json:"gid"`
+	Name         string  `json:"name"`
+	Color        *string `json:"color"`
+	PermalinkURL string  `json:"permalink_url"`
+}
+
+func (p aProject) ref() ProjectRef { return ProjectRef{GID: p.GID, Name: p.Name, Color: p.Color} }
+
+type aMembership struct {
+	Project *aProject `json:"project"`
+	Section *aRef     `json:"section"`
+}
+
+type aCustomField struct {
+	GID          string  `json:"gid"`
+	Name         string  `json:"name"`
+	Type         string  `json:"type"`
+	DisplayValue *string `json:"display_value"`
+	EnumValue    *struct {
+		Color *string `json:"color"`
+	} `json:"enum_value"`
+}
+
+type aTask struct {
+	GID             string         `json:"gid"`
+	Name            string         `json:"name"`
+	Completed       bool           `json:"completed"`
+	CompletedAt     *string        `json:"completed_at"`
+	DueOn           *string        `json:"due_on"`
+	DueAt           *string        `json:"due_at"`
+	StartOn         *string        `json:"start_on"`
+	ResourceSubtype string         `json:"resource_subtype"`
+	Assignee        *aUser         `json:"assignee"`
+	AssigneeSection *aRef          `json:"assignee_section"`
+	Projects        []aProject     `json:"projects"`
+	NumSubtasks     int            `json:"num_subtasks"`
+	NumLikes        int            `json:"num_likes"`
+	Liked           bool           `json:"liked"`
+	Parent          *aRef          `json:"parent"`
+	Memberships     []aMembership  `json:"memberships"`
+	Notes           string         `json:"notes"`
+	HTMLNotes       string         `json:"html_notes"`
+	CreatedAt       string         `json:"created_at"`
+	ModifiedAt      string         `json:"modified_at"`
+	CreatedBy       *aUser         `json:"created_by"`
+	Followers       []aUser        `json:"followers"`
+	PermalinkURL    string         `json:"permalink_url"`
+	Tags            []aRef         `json:"tags"`
+	CustomFields    []aCustomField `json:"custom_fields"`
+	Dependencies    []aRef         `json:"dependencies"`
+}
+
+type aStory struct {
+	GID             string `json:"gid"`
+	Type            string `json:"type"`
+	ResourceSubtype string `json:"resource_subtype"`
+	Text            string `json:"text"`
+	HTMLText        string `json:"html_text"`
+	CreatedAt       string `json:"created_at"`
+	CreatedBy       *aUser `json:"created_by"`
+	NumLikes        int    `json:"num_likes"`
+	Liked           bool   `json:"liked"`
+}
+
+type aNotification struct {
+	GID                  string `json:"gid"`
+	CreatedAt            string `json:"created_at"`
+	IsRead               bool   `json:"is_read"`
+	CreatedBy            *aUser `json:"created_by"`
+	Story                *aRef  `json:"story"`
+	StoryResourceSubtype string `json:"story_resource_subtype"`
+	WorkObjects          []struct {
+		GID          string `json:"gid"`
+		Name         string `json:"name"`
+		ResourceType string `json:"resource_type"`
+	} `json:"work_objects"`
+}
+
+// ---- mapping ----
+
+func toRow(a aTask, sectionGID *string) TaskRow {
+	r := TaskRow{
+		GID: a.GID, Name: a.Name, Completed: a.Completed, CompletedAt: a.CompletedAt,
+		DueOn: a.DueOn, DueAt: a.DueAt, StartOn: a.StartOn, ResourceSubtype: a.ResourceSubtype,
+		Assignee: a.Assignee.ref(), SectionGID: sectionGID, Projects: []ProjectRef{},
+		NumSubtasks: a.NumSubtasks, NumLikes: a.NumLikes, Liked: a.Liked,
+	}
+	for _, p := range a.Projects {
+		r.Projects = append(r.Projects, p.ref())
+	}
+	if a.Parent != nil && a.Parent.GID != "" {
+		r.Parent = &Ref{GID: a.Parent.GID, Name: a.Parent.Name}
+	}
+	return r
+}
+
+// sectionIn returns the section gid of a's membership in project gid.
+func sectionIn(a aTask, projectGID string) *string {
+	for _, m := range a.Memberships {
+		if m.Project != nil && m.Project.GID == projectGID && m.Section != nil && m.Section.GID != "" {
+			s := m.Section.GID
+			return &s
+		}
+	}
+	return nil
+}
+
+func myTaskSection(a aTask) *string {
+	if a.AssigneeSection != nil && a.AssigneeSection.GID != "" {
+		s := a.AssigneeSection.GID
+		return &s
+	}
+	return nil
+}
+
+func toStory(a aStory) Story {
+	return Story{GID: a.GID, Type: a.Type, ResourceSubtype: a.ResourceSubtype, Text: a.Text, HTMLText: a.HTMLText,
+		CreatedAt: a.CreatedAt, CreatedBy: a.CreatedBy.ref(), NumLikes: a.NumLikes, Liked: a.Liked}
+}
+
+func toStories(in []aStory) []Story {
+	out := make([]Story, 0, len(in))
+	for _, s := range in {
+		out = append(out, toStory(s))
+	}
+	// newest last
+	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt < out[j].CreatedAt })
+	return out
+}
+
+func toDetail(a aTask, subs []aTask, stories []aStory) *TaskDetail {
+	d := &TaskDetail{
+		TaskRow: toRow(a, nil), Notes: a.Notes, HTMLNotes: a.HTMLNotes, CreatedAt: a.CreatedAt,
+		ModifiedAt: a.ModifiedAt, CreatedBy: a.CreatedBy.ref(), PermalinkURL: a.PermalinkURL,
+		Followers: []UserRef{}, Memberships: []Membership{}, Tags: []Ref{}, CustomFields: []CustomField{},
+		Dependencies: []Ref{}, Subtasks: []TaskRow{}, Stories: toStories(stories),
+	}
+	for _, f := range a.Followers {
+		if r := f.ref(); r != nil {
+			d.Followers = append(d.Followers, *r)
+		}
+	}
+	for _, m := range a.Memberships {
+		if m.Project == nil {
+			continue
+		}
+		mm := Membership{Project: m.Project.ref()}
+		if m.Section != nil && m.Section.GID != "" {
+			mm.Section = &Ref{GID: m.Section.GID, Name: m.Section.Name}
+		}
+		d.Memberships = append(d.Memberships, mm)
+		if d.SectionGID == nil && mm.Section != nil {
+			s := mm.Section.GID
+			d.SectionGID = &s
+		}
+	}
+	if d.SectionGID == nil {
+		d.SectionGID = myTaskSection(a)
+	}
+	for _, t := range a.Tags {
+		d.Tags = append(d.Tags, Ref{GID: t.GID, Name: t.Name})
+	}
+	for _, c := range a.CustomFields {
+		cf := CustomField{GID: c.GID, Name: c.Name, Type: c.Type, DisplayValue: c.DisplayValue}
+		if c.EnumValue != nil {
+			cf.EnumColor = c.EnumValue.Color
+		}
+		d.CustomFields = append(d.CustomFields, cf)
+	}
+	for _, t := range a.Dependencies {
+		d.Dependencies = append(d.Dependencies, Ref{GID: t.GID, Name: t.Name})
+	}
+	for _, s := range subs {
+		d.Subtasks = append(d.Subtasks, toRow(s, nil))
+	}
+	return d
+}
+
+func toNotification(a aNotification) Notification {
+	n := Notification{GID: a.GID, CreatedAt: a.CreatedAt, IsRead: a.IsRead, CreatedBy: a.CreatedBy.ref(),
+		StoryResourceSubtype: a.StoryResourceSubtype, WorkObjects: []WorkObject{}}
+	if a.Story != nil && a.Story.GID != "" {
+		g := a.Story.GID
+		n.StoryGID = &g
+	}
+	for _, w := range a.WorkObjects {
+		n.WorkObjects = append(n.WorkObjects, WorkObject{GID: w.GID, Name: w.Name, ResourceType: w.ResourceType})
+	}
+	return n
+}
+
+func refs(in []aRef) []Ref {
+	out := make([]Ref, 0, len(in))
+	for _, r := range in {
+		out = append(out, Ref{GID: r.GID, Name: r.Name})
+	}
+	return out
+}
+
+func projectRefs(in []aProject) []ProjectRef {
+	out := make([]ProjectRef, 0, len(in))
+	for _, p := range in {
+		out = append(out, p.ref())
+	}
+	return out
+}
