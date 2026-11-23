@@ -924,6 +924,13 @@ func TestAttachments(t *testing.T) {
 	}
 }
 
+func TestHTMLToPlainMentions(t *testing.T) {
+	got := htmlToPlain(`<body><a href="https://app.asana.com/1/x/profile/9" data-asana-type="user">@Alex</a> 님 &amp; 팀<br/>둘째 줄</body>`)
+	if got != "@Alex 님 & 팀\n둘째 줄" {
+		t.Fatalf("%q", got)
+	}
+}
+
 func TestMoveTask(t *testing.T) {
 	f, _, api := newTestServer(t)
 	reset := func() {

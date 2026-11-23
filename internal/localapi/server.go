@@ -34,7 +34,7 @@ const (
 	storyFields = "gid,type,resource_subtype,text,html_text,created_at,created_by.gid,created_by.name," +
 		"created_by.photo.image_60x60,num_likes,liked"
 	notifFields = "created_at,is_read,created_by.gid,created_by.name,created_by.photo.image_60x60,story.gid," +
-		"story.text,story_resource_subtype,work_objects.gid,work_objects.name,work_objects.resource_type," +
+		"story.text,story.html_text,story_resource_subtype,work_objects.gid,work_objects.name,work_objects.resource_type," +
 		"work_objects.projects.name,work_objects.projects.color,work_objects.projects.icon"
 
 	maxListItems    = 500

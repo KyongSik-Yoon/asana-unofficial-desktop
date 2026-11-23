@@ -17,6 +17,7 @@ pub const KEYS_STEPS: &[&str] = &["k0-open", "k1-typed", "k2-ctrl-alt-1", "k3-ct
 pub const TOOLBAR_STEPS: &[&str] = &["t0-my-tasks", "t1-filter-panel", "t2-sort-menu", "t3-sort-dir", "t4-group-field", "t5-grouped-due", "t6-sorted-likes", "t7-options", "t8-columns", "t9-add-menu", "t10-new-cols", "t11-add-section", "t12-milestone", "t13-approval"];
 pub const MENUS_STEPS: &[&str] = &["m0-my-tasks", "m1-section-menu", "m2-column-menu", "m3-rename-section", "m4-liked-rows"];
 pub const PANE_STEPS: &[&str] = &["p0-open", "p1-more-menu", "p2-subtask-input", "p3-followers", "p4-projects"];
+pub const INBOX_STEPS: &[&str] = &["i0-inbox", "i1-filter", "i2-compact"];
 pub const WRITE_STEPS: &[&str] = &["w0-my-tasks", "w1-create", "w2-open", "w3-title", "w4-notes", "w5-comment", "w5b-drag", "w5c-fmt-toolbar", "w5c2-style-menu", "w5c3-more-menu", "w5d-fmt-send", "w6-complete", "w7-reload"];
 
 pub fn dir() -> Option<PathBuf> {
@@ -31,6 +32,7 @@ pub fn steps() -> &'static [&'static str] {
         Ok("toolbar") => TOOLBAR_STEPS,
         Ok("menus") => MENUS_STEPS,
         Ok("pane") => PANE_STEPS,
+        Ok("inbox") => INBOX_STEPS,
         _ => VIEW_STEPS,
     }
 }

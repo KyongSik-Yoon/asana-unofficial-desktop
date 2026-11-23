@@ -212,10 +212,11 @@ pub fn inbox(app: &App) -> Element<'_, Message> {
                 .into()
         };
         row![
-            pill(s.activity, true, Message::Noop),
+            pill(s.activity, !app.inbox_view.mentioned_tab, Message::InboxTab(false)),
+            // 북마크·보관함은 공개 API 가 없어 브라우저로, @Mentioned 는 받아 둔 알림에서 거른다
             pill(s.bookmarks, false, Message::OpenUrl("https://app.asana.com/0/inbox/bookmarks".into())),
             pill(s.archive, false, Message::OpenUrl("https://app.asana.com/0/inbox/archive".into())),
-            pill(s.mentioned, false, Message::OpenUrl("https://app.asana.com/0/inbox/mentions".into())),
+            pill(s.mentioned, app.inbox_view.mentioned_tab, Message::InboxTab(true)),
             container(Icon::Plus.view(16.0, pal.icon)).center(Length::Fixed(28.0)),
         ]
         .spacing(4)
@@ -236,35 +237,15 @@ pub fn inbox(app: &App) -> Element<'_, Message> {
         column![title_row, tabs].spacing(8).padding(Padding { top: 12.0, left: 24.0, right: 24.0, bottom: 6.0 }),
         widgets::divider(pal.border),
     ];
-    let tool = |icon: Icon, label: String| -> Element<'_, Message> {
-        button(row![icon.view(12.0, pal.text_weak), t(label, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center).height(Length::Fill))
-            .on_press(Message::Noop)
-            .height(Length::Fixed(28.0))
-            .padding([0, 8])
-            .style(widgets::ghost_style(pal, 6.0, pal.text_weak))
-            .into()
-    };
-    let ko = app.lang == crate::i18n::Lang::Ko;
-    let toolbar = column![
-        row![
-            tool(Icon::Filter, s.filter.into()),
-            tool(Icon::Sort, if ko { "정렬: 최신순".into() } else { "Sort: Newest".into() }),
-            tool(Icon::List, if ko { "밀도: 자세히".into() } else { "Density: Detailed".into() }),
-            space::horizontal(),
-            widgets::icon_button(pal, Icon::More, 16.0, 28.0, Message::Noop),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center)
-        .padding(Padding { top: 14.0, bottom: 14.0, left: 24.0, right: 24.0 }),
-        widgets::divider(pal.border),
-    ];
+    let toolbar = crate::inbox::toolbar(app);
     let body: Element<Message> = match &app.inbox {
         None => loading(app),
         Some(items) if items.is_empty() => container(t(s.inbox_empty, ty::LARGE, pal.text_weak, theme::regular())).center(Length::Fill).into(),
         Some(items) => {
             let mut col = column![];
             let mut last_group = String::new();
-            for n in items {
+            let me = app.me.as_ref().map(|m| m.gid.as_str()).unwrap_or("");
+            for n in crate::inbox::visible(&app.inbox_view, items, me) {
                 let group = dates::day_group(&n.created_at, app.lang);
                 if group != last_group {
                     col = col.push(
@@ -303,7 +284,7 @@ fn inbox_item<'a>(app: &'a App, n: &'a crate::ipc::Notification) -> Element<'a, 
     let activity: Element<Message> = if n.story_resource_subtype == "comment_added" {
         column![
             row![t(who_name, (14.0, 20.0), pal.text, theme::semibold()), t(format!(" · {when}"), ty::SMALL, pal.text_weak, theme::regular())].align_y(Alignment::Center),
-            t(ellipsize(n.story_text.trim(), 220), (14.0, 22.0), pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
+            t(if app.inbox_view.expand { n.story_text.trim().to_string() } else { ellipsize(n.story_text.trim(), 220) }, (14.0, 22.0), pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
         ]
         .spacing(4)
         .into()
@@ -331,9 +312,16 @@ fn inbox_item<'a>(app: &'a App, n: &'a crate::ipc::Notification) -> Element<'a, 
             ..Default::default()
         }));
     }
-    let content = column![head, row![avatar, activity].spacing(12).align_y(Alignment::Start)].spacing(16).width(Length::Fixed(800.0));
+    // 간단히(Compact): 제목 줄 아래 한 줄 요약만
+    let content: Element<Message> = if app.inbox_view.compact {
+        let line = format!("{who_name} · {}", ellipsize(n.story_text.trim(), 90));
+        column![head, t(line, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).width(Length::Fixed(800.0)).into()
+    } else {
+        column![head, row![avatar, activity].spacing(12).align_y(Alignment::Start)].spacing(16).width(Length::Fixed(800.0)).into()
+    };
+    let pad = if app.inbox_view.compact { 10 } else { 20 };
     let target = obj.filter(|o| o.resource_type == "task").map(|o| Message::OpenTask(o.gid.clone()));
-    let mut b = button(container(content).center_x(Length::Fill).padding([20, 0]))
+    let mut b = button(container(content).center_x(Length::Fill).padding([pad, 0]))
         .width(Length::Fill)
         .padding(0)
         .style(row_style(pal.bg_hover, None));

@@ -54,3 +54,15 @@
 | 첨부 파일 | "Attachments N +", 카드(파일 아이콘·이름·"Text File · Download"), 점선 "+" 카드, 패널에 파일 끌어 놓기, ⋯ Attach files, 댓글 칸 "+" | 같음. 파일 선택은 xdg 데스크톱 포털, 카드를 누르면 Asana 에서 열림(이미지 미리보기 없음), × 로 지우기 |
 | 활동 탭·정렬 | Comments(댓글·완료·승인 등) / All activity, 오른쪽 "⇅ Newest"(누르면 Oldest) | 같음 |
 | 담당자 옆 섹션 ▾ | 내 작업 섹션 목록 → 옮기기 | 같음 |
+
+## 수신함
+| 동작 | 웹 결과 | asana-ui |
+|---|---|---|
+| 카드 | 같은 작업의 알림은 한 카드(최신 활동), 안 읽음 파란 점, 프로젝트 이름 위에 | 작업별 한 카드·파란 점 같음. 프로젝트 이름은 API 가 비워 줘서 없음 |
+| 댓글 속 멘션 | "@이름" 알약 | "@이름" 글자(데몬이 html_text 에서 평문을 만든다) |
+| Filter | 빠른 필터: Mentioned · Assigned to me · Assigned by me · Unread only · For me · From(자주 보낸 3명), "Filters: N" | 같음(받아 둔 알림에서 거름). Add filter 없음 |
+| Sort / Density | Newest·Oldest / Detailed·Compact | 같음 |
+| ⋯ | Inbox AI summary · Expand notifications · Archive all | 펼치기는 앱에서, AI·모두 보관은 브라우저(보관 API 없음) |
+| 탭 | Activity · Bookmarks · Archive · @Mentioned | Activity·@Mentioned 는 앱, Bookmarks·Archive 는 브라우저(API 없음) |
+| 읽음 처리 | 열면 읽음 | 아직 없음 — MCP 에는 있으나 REST 경로 미확인(실제 알림 상태를 바꿔 봐야 확인 가능) |
+

@@ -6,6 +6,7 @@ mod fmt;
 mod html;
 mod i18n;
 mod icons;
+mod inbox;
 mod ipc;
 mod list;
 mod pages;
@@ -326,6 +327,7 @@ pub struct App {
     pub subtask_input: Option<String>,
     pub pane_picker: Option<PanePicker>,
     pub mention: Option<Mention>,
+    pub inbox_view: inbox::View,
     /// 활동: All activity 탭, 오래된 순
     pub activity_all: bool,
     pub activity_oldest: bool,
@@ -473,6 +475,14 @@ pub enum Message {
     StartAddTop(String),
     PaneMenu(bool),
     ActivityTab(bool),
+    InboxMenu(Option<inbox::Menu>),
+    InboxFilter(inbox::Filter),
+    InboxClearFilters,
+    InboxSort(bool),
+    InboxDensity(bool),
+    InboxExpand(bool),
+    /// 수신함 탭: false = Activity, true = @Mentioned
+    InboxTab(bool),
     MentionResults(u64, Result<ipc::Typeahead, String>),
     /// 멘션 고르기(gid, 이름)
     PickMention(String, String),
@@ -593,6 +603,7 @@ impl App {
             subtask_input: None,
             pane_picker: None,
             mention: None,
+            inbox_view: inbox::View::default(),
             activity_all: false,
             activity_oldest: false,
             pane_section_menu: None,
@@ -1361,6 +1372,43 @@ impl App {
                     self.load_task(task)
                 }
             },
+            Message::InboxMenu(m) => {
+                self.inbox_view.menu = m;
+                Task::none()
+            }
+            Message::InboxFilter(f) => {
+                let fs = &mut self.inbox_view.filters;
+                match fs.iter().position(|x| *x == f) {
+                    Some(i) => {
+                        fs.remove(i);
+                    }
+                    None => fs.push(f),
+                }
+                Task::none()
+            }
+            Message::InboxClearFilters => {
+                self.inbox_view.filters.clear();
+                Task::none()
+            }
+            Message::InboxSort(oldest) => {
+                self.inbox_view.oldest = oldest;
+                self.inbox_view.menu = None;
+                Task::none()
+            }
+            Message::InboxDensity(compact) => {
+                self.inbox_view.compact = compact;
+                self.inbox_view.menu = None;
+                Task::none()
+            }
+            Message::InboxExpand(e) => {
+                self.inbox_view.expand = e;
+                self.inbox_view.menu = None;
+                Task::none()
+            }
+            Message::InboxTab(m) => {
+                self.inbox_view.mentioned_tab = m;
+                Task::none()
+            }
             Message::ActivityTab(all) => {
                 self.activity_all = all;
                 Task::none()
@@ -2298,6 +2346,12 @@ impl App {
                 }
                 let setup = match shots::steps()[i] {
                     "w0-my-tasks" => self.navigate(Page::MyTasks),
+                    "i0-inbox" => self.navigate(Page::Inbox),
+                    "i1-filter" => self.update(Message::InboxMenu(Some(inbox::Menu::Filter))),
+                    "i2-compact" => {
+                        let _ = self.update(Message::InboxMenu(None));
+                        self.update(Message::InboxDensity(true))
+                    }
                     "t0-my-tasks" => self.navigate(Page::MyTasks),
                     "t1-filter-panel" => self.update(Message::ViewMenu(Some(viewopts::Menu::Filter))),
                     "t2-sort-menu" => self.update(Message::ViewMenu(Some(viewopts::Menu::Sort))),
@@ -2767,6 +2821,9 @@ impl App {
                     Task::none()
                 } else if self.renaming.is_some() {
                     self.renaming = None;
+                    Task::none()
+                } else if self.inbox_view.menu.is_some() {
+                    self.inbox_view.menu = None;
                     Task::none()
                 } else if self.mention.is_some() {
                     self.mention = None;

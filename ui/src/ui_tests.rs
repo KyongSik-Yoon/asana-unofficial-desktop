@@ -859,3 +859,43 @@ fn comment_mention_typeahead_pick_and_send_html() {
     assert!(app.mention.is_none());
     assert_eq!(crate::fmt::to_html_with(&d.comment.text(), &d.mentions).unwrap(), "<body><a data-asana-gid=\"u7\"/></body>");
 }
+
+#[test]
+fn inbox_toolbar_filter_sort_density_and_mentioned_tab() {
+    use crate::ipc::{Notification, UserRef, WorkObject};
+    let mut app = fixture();
+    let n = |gid: &str, task: &str, sub: &str, read: bool| Notification {
+        gid: gid.into(),
+        created_at: "2026-11-24T01:00:00Z".into(),
+        story_resource_subtype: sub.into(),
+        story_text: format!("text {gid}"),
+        is_read: read,
+        created_by: Some(UserRef { gid: "u1".into(), name: "Alvin".into(), photo: None }),
+        work_objects: vec![WorkObject { gid: task.into(), name: format!("Task {task}"), resource_type: "task".into() }],
+        ..Default::default()
+    };
+    app.inbox = Some(vec![n("1", "A", "comment_added", false), n("2", "A", "assigned", true), n("3", "B", "at_mention", true)]);
+    let _ = app.update(Message::Navigate(Page::Inbox));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Task A").is_ok() && ui.find("Task B").is_ok());
+    }
+    click(&mut app, "Filter");
+    click(&mut app, "Unread only");
+    assert_eq!(app.inbox_view.filters, vec![crate::inbox::Filter::Unread]);
+    let _ = app.update(Message::InboxMenu(None));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Task B").is_err(), "read item filtered out");
+        assert!(ui.find("Filters: 1").is_ok());
+    }
+    let _ = app.update(Message::InboxClearFilters);
+    click(&mut app, "@Mentioned");
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Task A").is_err() && ui.find("Task B").is_ok());
+    }
+    click(&mut app, "Density: Detailed");
+    click(&mut app, "Compact");
+    assert!(app.inbox_view.compact);
+}

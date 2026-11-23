@@ -1,6 +1,11 @@
 package localapi
 
-import "sort"
+import (
+	"html"
+	"regexp"
+	"sort"
+	"strings"
+)
 
 // ---- IPC types (docs/IPC.md) ----
 
@@ -273,8 +278,9 @@ type aNotification struct {
 	IsRead    bool   `json:"is_read"`
 	CreatedBy *aUser `json:"created_by"`
 	Story     *struct {
-		GID  string `json:"gid"`
-		Text string `json:"text"`
+		GID      string `json:"gid"`
+		Text     string `json:"text"`
+		HTMLText string `json:"html_text"`
 	} `json:"story"`
 	StoryResourceSubtype string `json:"story_resource_subtype"`
 	WorkObjects          []struct {
@@ -408,6 +414,10 @@ func toNotification(a aNotification) Notification {
 	}
 	if a.Story != nil {
 		n.StoryText = a.Story.Text
+		// 멘션은 text 에 프로필 URL 로 들어온다 — html_text 에서 "@이름" 으로 된 평문을 만든다(웹 알약과 같은 글)
+		if a.Story.HTMLText != "" {
+			n.StoryText = htmlToPlain(a.Story.HTMLText)
+		}
 	}
 	for _, w := range a.WorkObjects {
 		n.WorkObjects = append(n.WorkObjects, WorkObject{GID: w.GID, Name: w.Name, ResourceType: w.ResourceType})
@@ -433,4 +443,17 @@ func projectRefs(in []aProject) []ProjectRef {
 		out = append(out, p.ref())
 	}
 	return out
+}
+
+var (
+	reBreak = regexp.MustCompile(`(?i)<br\s*/?>|</(p|li|h1|h2|h3|blockquote|pre)>`)
+	reTag   = regexp.MustCompile(`<[^>]*>`)
+)
+
+// htmlToPlain turns Asana rich text into plain text: line breaks for blocks, tags dropped (mention links keep
+// their inner "@Name"), entities unescaped.
+func htmlToPlain(h string) string {
+	h = reBreak.ReplaceAllString(h, "\n")
+	h = reTag.ReplaceAllString(h, "")
+	return strings.TrimSpace(html.UnescapeString(h))
 }
