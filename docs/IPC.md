@@ -1,0 +1,43 @@
+# asanad ↔ asana-ui IPC 계약
+
+전송: Unix 도메인 소켓 위 HTTP/1.1 + JSON. 소켓 경로는 `$XDG_RUNTIME_DIR/asana-desktop.sock`
+(없으면 `~/.config/asana-desktop/daemon.sock`). 권한 0600. 오류는 `{"error": "...", "status": <asana http status>}` 와 해당 HTTP 코드.
+
+시각은 RFC3339 문자열, 날짜는 `YYYY-MM-DD`. 빈 값은 필드 생략이 아니라 `null`/`""`/`[]`.
+
+## 공통 타입
+
+```
+Ref        { gid, name }
+UserRef    { gid, name, photo: string|null }            // photo = image_60x60 URL
+ProjectRef { gid, name, color: string|null }            // Asana 색 이름 ("dark-red" 등) 그대로
+TaskRow    { gid, name, completed, completed_at|null, due_on|null, due_at|null, start_on|null,
+             resource_subtype,                           // "default_task" | "milestone" | "approval" | "section"(구분선)
+             assignee: UserRef|null, section_gid|null,   // my-tasks: assignee_section, 프로젝트: 해당 프로젝트 membership 의 section
+             projects: [ProjectRef], num_subtasks, num_likes, liked, parent: Ref|null }
+Story      { gid, type, resource_subtype, text, html_text, created_at, created_by: UserRef|null, num_likes, liked }
+TaskDetail = TaskRow + { notes, html_notes, created_at, modified_at, created_by: UserRef|null,
+             followers: [UserRef], permalink_url, memberships: [{project: ProjectRef, section: Ref|null}],
+             tags: [Ref], custom_fields: [{gid, name, type, display_value|null, enum_color|null}],
+             dependencies: [Ref], subtasks: [TaskRow], stories: [Story] }
+Notification { gid, created_at, is_read, created_by: UserRef|null, story_resource_subtype, story_gid|null,
+               work_objects: [{gid, name, resource_type}] }
+```
+
+## 엔드포인트
+
+| 메서드 경로 | 응답 |
+|---|---|
+| GET /health | `{ok, authenticated}` |
+| GET /v1/me | `{gid, name, email, photo, workspaces:[Ref], workspace: Ref}` (workspace = 기본, 설정에서 고른 것 또는 첫 번째) |
+| GET /v1/sidebar?workspace= | `{favorites:[ProjectRef], projects:[ProjectRef], teams:[Ref]}` (projects = 내가 속한 팀들의 비보관 프로젝트, 최대 50) |
+| GET /v1/my-tasks?workspace= | `{list_gid, sections:[Ref], tasks:[TaskRow]}` (미완료 + 최근 완료) |
+| GET /v1/projects/{gid} | `{gid, name, color, sections:[Ref], tasks:[TaskRow], permalink_url}` |
+| GET /v1/tasks/{gid} | TaskDetail |
+| PATCH /v1/tasks/{gid} | body `{completed?, name?, notes?, due_on?}` (due_on "" = 지움) → TaskDetail |
+| POST /v1/tasks | body `{workspace, name, section_gid?, project_gid?, assignee_me: bool}` → TaskRow |
+| POST /v1/tasks/{gid}/comments | body `{text}` → Story |
+| GET /v1/inbox?workspace= | `{notifications:[Notification]}` (최대 50) |
+| POST /v1/inbox/read | body `{gids:[...]}` → `{ok}` |
+| GET /v1/image?url= | 원격 이미지 바이트 프록시(LRU 캐시). 허용 호스트: *.asana.com, s3.amazonaws.com 계열 |
+| GET /v1/events | SSE. `event: changed` `data: {"resource":"task"|"project"|"my-tasks"|"inbox","gid":"..."}` — 데몬이 Asana Events API/폴링으로 감지한 변경 |
