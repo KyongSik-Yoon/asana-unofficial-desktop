@@ -161,6 +161,25 @@ impl Fmt {
     }
 }
 
+/// 커서 줄의 글 스타일(웹: "Normal text" 버튼 이름과 메뉴 체크가 이것을 따른다)
+pub fn line_style(text: &str, line: usize) -> Fmt {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let Some(cur) = lines.get(line) else { return Fmt::Normal };
+    // 위쪽에 열린 ``` 가 있으면 코드 블록 안
+    if cur.starts_with("```") || lines[..line].iter().filter(|l| l.starts_with("```")).count() % 2 == 1 {
+        return Fmt::CodeBlock;
+    }
+    for f in [Fmt::H3, Fmt::H2, Fmt::H1, Fmt::Bullet] {
+        if cur.starts_with(f.prefix()) {
+            return f;
+        }
+    }
+    if strip_block_prefix(cur).len() != cur.len() && !cur.starts_with("> ") {
+        return Fmt::Numbered;
+    }
+    Fmt::Normal
+}
+
 /// 줄 머리의 블록 표시를 떼어 낸 나머지
 fn strip_block_prefix(line: &str) -> &str {
     for p in ["### ", "## ", "# ", "- ", "> "] {
@@ -1694,6 +1713,23 @@ impl App {
                 }
                 let setup = match shots::steps()[i] {
                     "w0-my-tasks" => self.navigate(Page::MyTasks),
+                    "k0-open" => {
+                        // 탭 2개(Ctrl+숫자가 탭을 바꾸면 드러나게) + 내 작업 첫 작업 패널
+                        let new = self.update(Message::NewTab);
+                        let nav = self.navigate(Page::MyTasks);
+                        let open = match self.my_tasks.as_ref().and_then(|l| l.tasks.first()).map(|t| t.gid.clone()) {
+                            Some(g) => self.update(Message::OpenTask(g)),
+                            None => Task::none(),
+                        };
+                        Task::batch([new, nav, open])
+                    }
+                    "k1-typed" => {
+                        use iced::widget::text_editor::{Action, Edit};
+                        for ch in "단축키 시험".chars() {
+                            let _ = self.update(Message::CommentAction(Action::Edit(Edit::Insert(ch))));
+                        }
+                        self.update(Message::FocusComment)
+                    }
                     "v0-open" => match std::env::var("ASANA_UI_WATCH_TASK") {
                         Ok(g) => self.update(Message::OpenTask(g)),
                         Err(_) => Task::none(),
@@ -1776,7 +1812,12 @@ impl App {
                         }
                         Task::none()
                     }
-                    "w5d-fmt-send" => self.update(Message::CommentSubmit),
+                    "w5c2-style-menu" => self.update(Message::FmtMenu(Some(0))),
+                    "w5c3-more-menu" => self.update(Message::FmtMenu(Some(1))),
+                    "w5d-fmt-send" => {
+                        self.fmt_menu = None;
+                        self.update(Message::CommentSubmit)
+                    }
                     "w6-complete" => match self.tab().pane.clone() {
                         Some(g) => self.update(Message::ToggleComplete(g, true)),
                         None => Task::none(),
@@ -2073,12 +2114,13 @@ impl App {
                 "l" if m.shift() => self.update(Message::CopyLink),
                 "=" | "+" => self.update(Message::Zoom(1)),
                 "-" | "_" => self.update(Message::Zoom(-1)),
-                "0" => self.update(Message::Zoom(0)),
+                // Ctrl+Alt+0~3 은 댓글 글 스타일(웹과 같음) — 확대 초기화·탭 전환은 Alt 없을 때만
+                "0" if !m.alt() => self.update(Message::Zoom(0)),
                 "}" => self.update(Message::CycleTab(1)),
                 "{" => self.update(Message::CycleTab(-1)),
                 "]" if !captured => self.update(Message::Forward),
                 "[" if !captured => self.update(Message::Back),
-                d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() && d != "0" => {
+                d if !m.alt() && d.len() == 1 && d.as_bytes()[0].is_ascii_digit() && d != "0" => {
                     let n = (d.as_bytes()[0] - b'1') as usize;
                     let idx = if d == "9" { self.tabs.len() - 1 } else { n };
                     self.update(Message::SelectTab(idx))

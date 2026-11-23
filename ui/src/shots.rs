@@ -1,13 +1,16 @@
 //! 개발용 화면 순회·시나리오. 일반 실행에는 영향이 없다.
 //! - ASANA_UI_SHOT=<dir>: 정해진 화면을 차례로 띄워 캡처하고 종료(검수용)
 //! - ASANA_UI_SCENARIO=write: 쓰기 시나리오(생성→열기→제목·설명 수정→댓글→완료)를 실제 계정에 실행
+//! - ASANA_UI_SCENARIO=keys: 서식 단축키 확인용. 탭 2개·작업 패널·댓글 입력 상태를 만든 뒤 각 단계 사이에
+//!   밖에서 실제 키를 보낸다(scripts/verify/keys.sh). 아무것도 서버에 쓰지 않는다.
 //! - ASANA_UI_SHOT_CMD=<cmd>: 캡처를 iced 대신 외부 명령으로(인자: 단계 이름). text_editor 내용까지 찍으려면 grim 사용
 
 use std::path::PathBuf;
 
 pub const VIEW_STEPS: &[&str] = &["my-tasks", "expand-subtasks", "due-picker", "search-empty", "search-typed", "task-pane", "rich-pane", "assignee-picker", "multi-select", "dup-dialog", "board", "home", "inbox", "project", "dark-my-tasks"];
 pub const WATCH_STEPS: &[&str] = &["v0-open", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12-end"];
-pub const WRITE_STEPS: &[&str] = &["w0-my-tasks", "w1-create", "w2-open", "w3-title", "w4-notes", "w5-comment", "w5b-drag", "w5c-fmt-toolbar", "w5d-fmt-send", "w6-complete", "w7-reload"];
+pub const KEYS_STEPS: &[&str] = &["k0-open", "k1-typed", "k2-ctrl-alt-1", "k3-ctrl-shift-8", "k4-ctrl-b", "k5-ctrl-alt-0", "k6-ctrl-shift-c"];
+pub const WRITE_STEPS: &[&str] = &["w0-my-tasks", "w1-create", "w2-open", "w3-title", "w4-notes", "w5-comment", "w5b-drag", "w5c-fmt-toolbar", "w5c2-style-menu", "w5c3-more-menu", "w5d-fmt-send", "w6-complete", "w7-reload"];
 
 pub fn dir() -> Option<PathBuf> {
     std::env::var("ASANA_UI_SHOT").ok().filter(|s| !s.is_empty()).map(PathBuf::from)
@@ -17,6 +20,7 @@ pub fn steps() -> &'static [&'static str] {
     match std::env::var("ASANA_UI_SCENARIO").as_deref() {
         Ok("write") => WRITE_STEPS,
         Ok("watch") => WATCH_STEPS,
+        Ok("keys") => KEYS_STEPS,
         _ => VIEW_STEPS,
     }
 }

@@ -506,3 +506,31 @@ fn board_card_drag_to_section_and_click_opens() {
     let _ = app.update(Message::DragEnd);
     assert_eq!(app.tab().pane.as_deref(), Some("t3"));
 }
+
+#[test]
+fn style_button_follows_cursor_line() {
+    use crate::{Fmt, line_style};
+    let text = "보통\n# 큰\n## 중간\n### 작은\n- 점\n12. 번호\n> 인용\n```\nx=1\n```";
+    let want = [Fmt::Normal, Fmt::H1, Fmt::H2, Fmt::H3, Fmt::Bullet, Fmt::Numbered, Fmt::Normal, Fmt::CodeBlock, Fmt::CodeBlock, Fmt::CodeBlock];
+    for (i, f) in want.iter().enumerate() {
+        assert_eq!(line_style(text, i), *f, "line {i}");
+    }
+    assert_eq!(line_style("", 3), Fmt::Normal);
+}
+
+#[test]
+fn ctrl_alt_digit_is_text_style_not_tab_switch() {
+    // 댓글 칸의 Ctrl+Alt+1(큰 제목)이 1번 탭 전환으로 새지 않는다. Ctrl+1 은 그대로 탭 전환.
+    let mut app = fixture();
+    let _ = app.update(Message::NewTab);
+    assert_eq!(app.active, 1);
+    let zoom = app.zoom;
+    let _ = app.update(Message::Zoom(1));
+    let ca = keyboard::Modifiers::CTRL | keyboard::Modifiers::ALT;
+    let _ = app.update(Message::Key(Key::Character("1".into()), ca, true));
+    assert_eq!(app.active, 1, "Ctrl+Alt+1 switched tab");
+    let _ = app.update(Message::Key(Key::Character("0".into()), ca, true));
+    assert_ne!(app.zoom, zoom, "Ctrl+Alt+0 reset zoom");
+    key(&mut app, Key::Character("1".into()), keyboard::Modifiers::CTRL);
+    assert_eq!(app.active, 0);
+}

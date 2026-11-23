@@ -602,7 +602,7 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
         Icon::Plus.view(16.0, pal.icon),
         Icon::Emoji.view(16.0, pal.icon),
         Icon::At.view(16.0, pal.icon),
-        Icon::PStar.view(16.0, pal.icon),
+        Icon::Appreciate.view(16.0, pal.icon),
         space::horizontal(),
         notify,
         send,
@@ -614,9 +614,11 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
     let active = draft.is_some_and(|d| !d.comment.text().trim().is_empty());
     let ib = |icon: Icon, f: crate::Fmt| -> Element<'a, Message> { widgets::icon_button(pal, icon, 16.0, 28.0, Message::CommentFormat(f)) };
     let toolbar: Element<Message> = if active {
-        // 웹: [A≡ Normal text ▾] | B I S U 링크 강조 코드 인용 ⋯
+        // 웹: [A≡ Normal text ▾] | B I S U 링크 강조 코드 인용 ⋯ — 버튼은 커서 줄의 스타일 이름을 보인다
+        let cur = draft.map(|d| crate::line_style(&d.comment.text(), d.comment.cursor().position.line)).unwrap_or(crate::Fmt::Normal);
+        let (cur_icon, cur_label) = style_label(cur, ko);
         let style_btn = button(
-            row![Icon::TextStyle.view(16.0, pal.icon), t(if ko { "일반 텍스트" } else { "Normal text" }, ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronDown.view(12.0, pal.icon)]
+            row![cur_icon.view(16.0, pal.icon), t(cur_label, ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronDown.view(12.0, pal.icon)]
                 .spacing(6)
                 .align_y(Alignment::Center),
         )
@@ -624,7 +626,7 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
         .padding([4, 8])
         .height(Length::Fixed(28.0))
         .style(widgets::ghost_style(pal, 4.0, pal.icon));
-        let style_menu = (app.fmt_menu == Some(0)).then(|| fmt_style_menu(app));
+        let style_menu = (app.fmt_menu == Some(0)).then(|| fmt_style_menu(app, cur));
         let more_btn = widgets::icon_button(pal, Icon::More, 16.0, 28.0, Message::FmtMenu(if app.fmt_menu == Some(1) { None } else { Some(1) }));
         let more_menu = (app.fmt_menu == Some(1)).then(|| -> Element<'a, Message> {
             container(widgets::icon_button(pal, Icon::Copy, 14.0, 28.0, Message::CopyCommentMarkdown))
@@ -692,8 +694,23 @@ pub fn fmt_shortcut(kp: &text_editor::KeyPress) -> Option<crate::Fmt> {
     }
 }
 
-/// "Normal text" 메뉴: 웹과 같은 7항목·단축키 표시(289×36)
-fn fmt_style_menu(app: &App) -> Element<'_, Message> {
+/// 글 스타일의 아이콘과 이름(웹 "Normal text" 메뉴 항목과 같은 글)
+fn style_label(f: crate::Fmt, ko: bool) -> (Icon, &'static str) {
+    use crate::Fmt;
+    let (icon, en, k) = match f {
+        Fmt::H1 => (Icon::H1, "Large heading", "큰 제목"),
+        Fmt::H2 => (Icon::H2, "Medium heading", "중간 제목"),
+        Fmt::H3 => (Icon::H3, "Small heading", "작은 제목"),
+        Fmt::Bullet => (Icon::List, "Bulleted list", "글머리 기호 목록"),
+        Fmt::Numbered => (Icon::NumList, "Numbered list", "번호 매기기 목록"),
+        Fmt::CodeBlock => (Icon::CodeBlock, "Code block", "코드 블록"),
+        _ => (Icon::TextStyle, "Normal text", "일반 텍스트"),
+    };
+    (icon, if ko { k } else { en })
+}
+
+/// "Normal text" 메뉴: 웹과 같은 7항목·단축키 표시(289×36), 체크는 커서 줄의 스타일
+fn fmt_style_menu(app: &App, cur: crate::Fmt) -> Element<'_, Message> {
     use crate::Fmt;
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
@@ -707,9 +724,10 @@ fn fmt_style_menu(app: &App) -> Element<'_, Message> {
             })
             .into()
     };
-    let item = |icon: Icon, label: &'static str, keys: [&'static str; 3], f: Fmt| -> Element<'_, Message> {
+    let item = |keys: [&'static str; 3], f: Fmt| -> Element<'_, Message> {
+        let (icon, label) = style_label(f, ko);
         let mut r = row![
-            container(if f == Fmt::Normal { Element::from(Icon::Check.view(12.0, pal.text)) } else { space().width(12).into() }).width(Length::Fixed(18.0)),
+            container(if f == cur { Element::from(Icon::Check.view(12.0, pal.text)) } else { space().width(12).into() }).width(Length::Fixed(18.0)),
             Icon::view(icon, 16.0, pal.icon),
             space().width(6),
             t(label, ty::BODY, pal.text, theme::regular()),
@@ -728,17 +746,16 @@ fn fmt_style_menu(app: &App) -> Element<'_, Message> {
             .style(widgets::ghost_style(pal, 6.0, pal.text))
             .into()
     };
-    let l = |en: &'static str, k: &'static str| if ko { k } else { en };
     container(
         column![
-            item(Icon::TextStyle, l("Normal text", "일반 텍스트"), ["Ctrl", "Alt", "0"], Fmt::Normal),
-            item(Icon::H1, l("Large heading", "큰 제목"), ["Ctrl", "Alt", "1"], Fmt::H1),
-            item(Icon::H2, l("Medium heading", "중간 제목"), ["Ctrl", "Alt", "2"], Fmt::H2),
-            item(Icon::H3, l("Small heading", "작은 제목"), ["Ctrl", "Alt", "3"], Fmt::H3),
+            item(["Ctrl", "Alt", "0"], Fmt::Normal),
+            item(["Ctrl", "Alt", "1"], Fmt::H1),
+            item(["Ctrl", "Alt", "2"], Fmt::H2),
+            item(["Ctrl", "Alt", "3"], Fmt::H3),
             container(widgets::divider(pal.border)).padding([4, 0]),
-            item(Icon::List, l("Bulleted list", "글머리 기호 목록"), ["Ctrl", "Shift", "8"], Fmt::Bullet),
-            item(Icon::NumList, l("Numbered list", "번호 매기기 목록"), ["Ctrl", "Shift", "7"], Fmt::Numbered),
-            item(Icon::CodeBlock, l("Code block", "코드 블록"), ["Ctrl", "Shift", "C"], Fmt::CodeBlock),
+            item(["Ctrl", "Shift", "8"], Fmt::Bullet),
+            item(["Ctrl", "Shift", "7"], Fmt::Numbered),
+            item(["Ctrl", "Shift", "C"], Fmt::CodeBlock),
         ]
         .padding(4),
     )
