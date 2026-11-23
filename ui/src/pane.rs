@@ -1001,15 +1001,22 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
     let ko = app.lang == crate::i18n::Lang::Ko;
     let placeholder = if ko { "댓글을 추가하거나 팀원을 @멘션하세요" } else { "Add a comment or @mention a teammate" };
     let _ = s;
+    let first_mention: Option<(String, String)> = app.mention.as_ref().and_then(|m| m.results.as_ref()?.first().map(|u| (u.gid.clone(), u.name.clone())));
     // 웹: Enter 는 줄바꿈, Ctrl+Enter 가 전송
     let input: Element<Message> = match draft {
         Some(d) => text_editor(&d.comment)
             .id(COMMENT_ID)
             .placeholder(placeholder)
             .on_action(Message::CommentAction)
-            .key_binding(|kp| {
+            .key_binding(move |kp| {
                 if kp.modifiers.control() && matches!(kp.key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)) {
                     return Some(text_editor::Binding::Custom(Message::CommentSubmit));
+                }
+                // 멘션 목록이 열려 있으면 Enter·Tab 은 첫 사람 고르기(웹과 같음)
+                if let Some(u) = first_mention.clone()
+                    && matches!(kp.key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter | iced::keyboard::key::Named::Tab))
+                {
+                    return Some(text_editor::Binding::Custom(Message::PickMention(u.0, u.1)));
                 }
                 if let Some(f) = fmt_shortcut(&kp) {
                     return Some(text_editor::Binding::Custom(Message::CommentFormat(f)));
@@ -1056,7 +1063,7 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
     let tools = row![
         icon_button(pal, Icon::Plus, 16.0, 24.0, Message::AttachFiles),
         Icon::Emoji.view(16.0, pal.icon),
-        Icon::At.view(16.0, pal.icon),
+        icon_button(pal, Icon::At, 16.0, 24.0, Message::InsertAt),
         Icon::Appreciate.view(16.0, pal.icon),
         space::horizontal(),
         notify,
@@ -1111,6 +1118,22 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
     } else {
         space().height(0).into()
     };
+    // 멘션 목록: 입력 칸 아래(공간이 없으면 위)에 사람 목록
+    let mention_list = app.mention.as_ref().and_then(|m| m.results.as_ref()).filter(|r| !r.is_empty()).map(|r| -> Element<'a, Message> {
+        let mut col = column![].padding(4);
+        for u in r.iter().take(6) {
+            col = col.push(
+                button(row![app.avatar(&u.gid, &u.name, u.photo.as_deref(), 24.0), t(ellipsize(&u.name, 22), ty::BODY, pal.text, theme::regular()), t(u.email.clone().unwrap_or_default(), ty::SMALL, pal.text_weak, theme::regular())].spacing(8).align_y(Alignment::Center).height(Length::Fill))
+                    .on_press(Message::PickMention(u.gid.clone(), u.name.clone()))
+                    .width(Length::Fill)
+                    .height(Length::Fixed(36.0))
+                    .padding([0, 8])
+                    .style(widgets::ghost_style(pal, 6.0, pal.text)),
+            );
+        }
+        container(col).width(Length::Fixed(360.0)).style(widgets::menu_style(pal)).into()
+    });
+    let input: Element<Message> = crate::popover::popover(input, mention_list, Message::CloseMention).into();
     let boxed = container(column![toolbar, input, space().height(16), tools])
         .width(Length::Fill)
         .style(move |_| container::Style {

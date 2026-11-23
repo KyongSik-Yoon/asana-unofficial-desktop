@@ -125,6 +125,34 @@ pub struct Draft {
     pub notes: text_editor::Content,
     pub notes_dirty: bool,
     pub comment: text_editor::Content,
+    /// 댓글에 넣은 멘션(이름, 사용자 gid) — 보낼 때 멘션 링크로 바꾼다
+    pub mentions: Vec<(String, String)>,
+}
+
+/// 댓글 칸의 "@검색어" 사람 찾기
+#[derive(Debug, Clone, Default)]
+pub struct Mention {
+    pub query: String,
+    pub results: Option<Vec<ipc::TypeaheadUser>>,
+    seq: u64,
+}
+
+#[cfg(test)]
+impl Mention {
+    pub fn seq_for_test(&self) -> u64 {
+        self.seq
+    }
+}
+
+/// 커서 앞 "@검색어"(앞이 줄 처음이나 공백, 검색어에 공백 없음)
+pub fn mention_query(content: &text_editor::Content) -> Option<String> {
+    let pos = content.cursor().position;
+    let text = content.text();
+    let line: String = text.split('\n').nth(pos.line)?.chars().take(pos.column).collect();
+    let at = line.rfind('@')?;
+    let before_ok = line[..at].chars().last().is_none_or(char::is_whitespace);
+    let q = &line[at + 1..];
+    (before_ok && !q.contains(char::is_whitespace) && q.chars().count() <= 30).then(|| q.to_string())
 }
 
 /// 댓글 도구 줄 서식(웹: B, I, S, U, 링크, 코드, 번호·글머리표 목록)
@@ -297,6 +325,7 @@ pub struct App {
     pub pane_menu: bool,
     pub subtask_input: Option<String>,
     pub pane_picker: Option<PanePicker>,
+    pub mention: Option<Mention>,
     /// 활동: All activity 탭, 오래된 순
     pub activity_all: bool,
     pub activity_oldest: bool,
@@ -444,6 +473,12 @@ pub enum Message {
     StartAddTop(String),
     PaneMenu(bool),
     ActivityTab(bool),
+    MentionResults(u64, Result<ipc::Typeahead, String>),
+    /// 멘션 고르기(gid, 이름)
+    PickMention(String, String),
+    /// 댓글 칸 아래 "@" 버튼
+    InsertAt,
+    CloseMention,
     /// 첨부: 파일 선택기 열기, 고른/끌어 놓은 파일 올리기, 지우기
     AttachFiles,
     FilesPicked(String, Vec<String>),
@@ -557,6 +592,7 @@ impl App {
             pane_menu: false,
             subtask_input: None,
             pane_picker: None,
+            mention: None,
             activity_all: false,
             activity_oldest: false,
             pane_section_menu: None,
@@ -668,6 +704,7 @@ impl App {
             .filter(|x| x.gid == d.row.gid)
             .map(|x| x.comment.text())
             .unwrap_or_default();
+        let keep_mentions = self.draft.as_ref().filter(|x| x.gid == d.row.gid).map(|x| x.mentions.clone()).unwrap_or_default();
         self.draft = Some(Draft {
             gid: d.row.gid.clone(),
             orig_title: d.row.name.clone(),
@@ -679,6 +716,7 @@ impl App {
             notes: text_editor::Content::with_text(&d.notes),
             notes_dirty: false,
             comment: text_editor::Content::with_text(keep_comment.trim_end_matches('\n')),
+            mentions: keep_mentions,
         });
     }
 
@@ -814,6 +852,25 @@ impl App {
             return Task::none();
         }
         Task::perform(ipc::move_task(gid, section, before, after), Message::Moved)
+    }
+
+    /// 댓글 칸에서 커서 앞 "@검색어" 가 바뀌면 사람을 찾는다(없어지면 목록을 닫는다)
+    fn refresh_mention(&mut self) -> Task<Message> {
+        let q = self.draft.as_ref().and_then(|d| mention_query(&d.comment));
+        match q {
+            None => {
+                self.mention = None;
+                Task::none()
+            }
+            Some(q) if self.mention.as_ref().is_some_and(|m| m.query == q) => Task::none(),
+            Some(q) => {
+                let m = self.mention.get_or_insert_with(Mention::default);
+                m.seq += 1;
+                m.query = q.clone();
+                let seq = m.seq;
+                Task::perform(ipc::typeahead(self.workspace(), "user", q), move |r| Message::MentionResults(seq, r))
+            }
+        }
     }
 
     fn fetch_pane_picker(&mut self) -> Task<Message> {
@@ -1187,10 +1244,45 @@ impl App {
                 iced::widget::operation::focus(pane::COMMENT_ID)
             }
             Message::CommentAction(a) => {
+                let Some(d) = self.draft.as_mut() else { return Task::none() };
+                d.comment.perform(a);
+                self.refresh_mention()
+            }
+            Message::CloseMention => {
+                self.mention = None;
+                Task::none()
+            }
+            Message::InsertAt => {
+                use iced::widget::text_editor::{Action, Edit};
                 if let Some(d) = self.draft.as_mut() {
-                    d.comment.perform(a);
+                    d.comment.perform(Action::Edit(Edit::Insert('@')));
+                }
+                Task::batch([self.refresh_mention(), iced::widget::operation::focus(pane::COMMENT_ID)])
+            }
+            Message::MentionResults(seq, r) => {
+                if let Some(m) = self.mention.as_mut()
+                    && m.seq == seq
+                    && let Ok(t) = r
+                {
+                    let photos: Vec<Option<String>> = t.users.iter().map(|u| u.photo.clone()).collect();
+                    m.results = Some(t.users);
+                    return self.want_images(photos.iter().map(|x| x.as_deref()));
                 }
                 Task::none()
+            }
+            Message::PickMention(gid, name) => {
+                use iced::widget::text_editor::{Action, Edit};
+                let Some(m) = self.mention.take() else { return Task::none() };
+                let Some(d) = self.draft.as_mut() else { return Task::none() };
+                // "@검색어" 를 지우고 "@이름 " 을 넣는다
+                for _ in 0..m.query.chars().count() + 1 {
+                    d.comment.perform(Action::Edit(Edit::Backspace));
+                }
+                d.comment.perform(Action::Edit(Edit::Paste(std::sync::Arc::new(format!("@{name} ")))));
+                if !d.mentions.iter().any(|(_, g)| *g == gid) {
+                    d.mentions.push((name, gid));
+                }
+                iced::widget::operation::focus(pane::COMMENT_ID)
             }
             Message::CommentSubmit => {
                 let Some(d) = self.draft.as_mut() else { return Task::none() };
@@ -1200,7 +1292,8 @@ impl App {
                 }
                 d.comment = text_editor::Content::new();
                 let g = d.gid.clone();
-                let html = fmt::to_html(&text);
+                let html = fmt::to_html_with(&text, &std::mem::take(&mut d.mentions));
+                self.mention = None;
                 Task::perform(ipc::add_comment(g.clone(), text, html), move |r| Message::CommentAdded(g.clone(), r))
             }
             Message::CommentAdded(gid, r) => match r {
@@ -2674,6 +2767,9 @@ impl App {
                     Task::none()
                 } else if self.renaming.is_some() {
                     self.renaming = None;
+                    Task::none()
+                } else if self.mention.is_some() {
+                    self.mention = None;
                     Task::none()
                 } else if self.pane_picker.is_some() || self.pane_section_menu.is_some() {
                     self.pane_picker = None;

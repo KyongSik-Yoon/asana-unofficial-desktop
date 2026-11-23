@@ -835,3 +835,27 @@ fn pane_attachments_open_delete_and_add() {
     let _ = app.update(Message::DeleteAttachment("t1".into(), "a1".into()));
     assert_eq!(app.details["t1"].attachments.len(), 1, "optimistic delete");
 }
+
+#[test]
+fn comment_mention_typeahead_pick_and_send_html() {
+    use crate::ipc::{Typeahead, TypeaheadUser};
+    let mut app = with_pane("default_task");
+    // "@" 버튼(아이콘뿐이라 메시지로) → 커서 앞 "@" → 사람 찾기 시작
+    let _ = app.update(Message::InsertAt);
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(iced::widget::Id::new(pane::COMMENT_ID)).expect("comment editor");
+        ui.typewrite("Al");
+        ui.into_messages().collect()
+    };
+    apply(&mut app, msgs);
+    assert_eq!(app.mention.as_ref().map(|m| m.query.as_str()), Some("Al"));
+    let seq = app.mention.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::MentionResults(seq, Ok(Typeahead { users: vec![TypeaheadUser { gid: "u7".into(), name: "Alvin".into(), ..Default::default() }], ..Default::default() })));
+    click(&mut app, "Alvin");
+    let d = app.draft.as_ref().unwrap();
+    assert_eq!(d.comment.text().trim_end(), "@Alvin");
+    assert_eq!(d.mentions, vec![("Alvin".to_string(), "u7".to_string())]);
+    assert!(app.mention.is_none());
+    assert_eq!(crate::fmt::to_html_with(&d.comment.text(), &d.mentions).unwrap(), "<body><a data-asana-gid=\"u7\"/></body>");
+}

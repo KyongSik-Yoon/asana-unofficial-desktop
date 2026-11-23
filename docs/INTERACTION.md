@@ -39,7 +39,7 @@
 | 댓글 입력 포커스 | 입력하면 서식 도구 줄 `[A≡ Normal text ▾] \| B I S U 링크 강조 코드 인용 ⋯` 이 펼쳐짐(버튼 28×28 간격 4) | 같은 구성. 웹은 바로 서식이 보이는 편집기지만, 앱은 표시(`**굵게**`, `==강조==`, `` `코드` ``, `# 제목`, `> 인용`, ```` ``` ```` 등)를 넣고 보낼 때 html_text 로 바꾼다(iced text_editor 는 서식 편집을 못 함) |
 | 글 스타일 메뉴(Normal text ▾) | 7항목(일반·큰/중간/작은 제목, 글머리표·번호 목록, 코드 블록)과 단축키 키캡. 버튼 이름·아이콘과 메뉴 체크는 **커서 줄의 스타일**을 따름 | 같음(2026-11-24 웹·앱 나란히 확인) |
 | 서식 단축키 | Ctrl+B/I/U, Ctrl+Alt+0~3, Ctrl+Shift+8/7/C | 같음. 실제 창에 키를 보내 확인(`ASANA_UI_SCENARIO=keys` + `scripts/verify/keys.sh`). Ctrl+Alt+숫자는 탭 전환·확대 초기화로 새지 않는다 |
-| ⋯ 메뉴, 아래 줄 | ⋯: AI("Work with Dash")·Copy as Markdown / 아래 줄: + · 이모지 · @ · Appreciations(원 안의 별), 오른쪽 "N people will be notified" | ⋯ 는 복사만(AI 없음). "+" 는 파일 첨부, 이모지·@·Appreciations 는 아직 동작 없음 |
+| ⋯ 메뉴, 아래 줄 | ⋯: AI("Work with Dash")·Copy as Markdown / 아래 줄: + · 이모지 · @ · Appreciations(원 안의 별), 오른쪽 "N people will be notified" | ⋯ 는 복사만(AI 없음). "+" 는 파일 첨부, "@" 는 멘션 시작. 이모지·Appreciations 는 아직 동작 없음 |
 | 패널 툴바 좋아요 | 누르면 좋아요, 파란 꽉 찬 엄지 | 같음 |
 | 패널 툴바 ⋯ | Add to projects(Tab P)·Add subtask(Tab S)·Add tags(Tab T)·Attach files·Create follow-up task·Merge duplicate tasks·Summarize·Draft subtasks·Convert to ›·Duplicate task·Print·Make public·Delete task(Tab Bksp) | 같은 항목. 하위 작업 추가·변환(작업·마일스톤·승인)·복제·삭제는 앱에서, 나머지는 아직 브라우저로 연다 |
 | 비공개 안내 띠 | 프로젝트 없는 작업: "This task(milestone/approval) is private to you." + Make public | 같음(Make public 은 브라우저 — 공개 전환 API 없음) |
@@ -50,6 +50,7 @@
 | 태그 | ⋯ Add tags(Tab T) → 태그 찾기, 칩 × 로 빼기 | 같음(태그는 있거나 고르는 중일 때만 줄이 보임) |
 | 의존 관계 | "Add dependencies" → 작업 찾기, "⧖ Blocked by · FS ▾ ◯ 작업". 웹은 처음에 "Show hidden dependencies" 뒤에 숨기기도 함 | 찾기·붙이기·빼기 같음. FS(관계 종류) ▾ 는 없음 |
 | 협업자 "+" | 협업자 목록(빼기) + 이름·이메일로 추가 | 같음 |
+| 댓글 @멘션 | "@" 입력(또는 아래 줄 @) → 사람 목록, Enter·Tab·클릭으로 고르면 이름 알약 | 목록·고르기 같음. 입력 칸에는 "@이름" 글자로 보이고, 보낼 때 멘션 링크(`<a data-asana-gid/>`)로 바뀌어 웹에서 알약으로 보인다 |
 | 첨부 파일 | "Attachments N +", 카드(파일 아이콘·이름·"Text File · Download"), 점선 "+" 카드, 패널에 파일 끌어 놓기, ⋯ Attach files, 댓글 칸 "+" | 같음. 파일 선택은 xdg 데스크톱 포털, 카드를 누르면 Asana 에서 열림(이미지 미리보기 없음), × 로 지우기 |
 | 활동 탭·정렬 | Comments(댓글·완료·승인 등) / All activity, 오른쪽 "⇅ Newest"(누르면 Oldest) | 같음 |
 | 담당자 옆 섹션 ▾ | 내 작업 섹션 목록 → 옮기기 | 같음 |

@@ -55,8 +55,34 @@ fn inline(line: &str, changed: &mut bool) -> String {
     out
 }
 
+#[cfg(test)]
 pub fn to_html(text: &str) -> Option<String> {
-    let mut changed = false;
+    to_html_with(text, &[])
+}
+
+/// 멘션(이름, 사용자 gid)이 있으면 "@이름" 을 Asana 멘션 링크 `<a data-asana-gid="…"/>` 로 바꾼다(웹이 이름 알약으로 보인다).
+pub fn to_html_with(text: &str, mentions: &[(String, String)]) -> Option<String> {
+    // 서식 해석에 휘말리지 않게 먼저 사용 영역 문자 자리표시로 바꾸고 마지막에 링크로 되돌린다
+    let mut marked = text.to_string();
+    let mut used: Vec<&str> = Vec::new();
+    let mut sorted: Vec<&(String, String)> = mentions.iter().collect();
+    sorted.sort_by_key(|(n, _)| std::cmp::Reverse(n.chars().count()));
+    for (name, gid) in sorted {
+        let at = format!("@{name}");
+        if marked.contains(&at) {
+            marked = marked.replace(&at, &format!("\u{E000}{}\u{E001}", used.len()));
+            used.push(gid.as_str());
+        }
+    }
+    let mut html = to_html_inner(&marked, !used.is_empty())?;
+    for (i, gid) in used.iter().enumerate() {
+        html = html.replace(&format!("\u{E000}{i}\u{E001}"), &format!("<a data-asana-gid=\"{}\"/>", esc(gid)));
+    }
+    Some(html)
+}
+
+fn to_html_inner(text: &str, force: bool) -> Option<String> {
+    let mut changed = force;
     let mut out = String::from("<body>");
     let mut list: Option<&str> = None;
     let lines: Vec<&str> = text.trim_end().lines().collect();
@@ -134,11 +160,19 @@ pub fn to_html(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::to_html;
+    use super::{to_html, to_html_with};
 
     #[test]
     fn plain_stays_plain() {
         assert_eq!(to_html("그냥 <글> & 끝"), None);
+    }
+
+    #[test]
+    fn mentions_become_links() {
+        let m = vec![("Sam Kim".to_string(), "123".to_string()), ("Sam".to_string(), "9".to_string())];
+        assert_eq!(to_html_with("hi @Sam Kim and @Sam", &m).unwrap(), "<body>hi <a data-asana-gid=\"123\"/> and <a data-asana-gid=\"9\"/></body>");
+        assert_eq!(to_html_with("**@Sam** look", &m).unwrap(), "<body><strong><a data-asana-gid=\"9\"/></strong> look</body>");
+        assert_eq!(to_html_with("no mention", &m), None, "plain text stays plain");
     }
 
     #[test]
