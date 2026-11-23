@@ -1199,11 +1199,13 @@ impl App {
                 _ => {}
             }
         }
-        if m.control() && !captured && matches!(key.as_ref(), keyboard::Key::Named(Named::Enter)) {
-            if let Some(g) = self.target_task() {
-                let done = self.details.get(&g).map(|d| d.row.completed).or_else(|| self.find_row(&g).map(|t| t.completed)).unwrap_or(false);
-                return self.update(Message::ToggleComplete(g, !done));
-            }
+        if m.control()
+            && !captured
+            && matches!(key.as_ref(), keyboard::Key::Named(Named::Enter))
+            && let Some(g) = self.target_task()
+        {
+            let done = self.details.get(&g).map(|d| d.row.completed).or_else(|| self.find_row(&g).map(|t| t.completed)).unwrap_or(false);
+            return self.update(Message::ToggleComplete(g, !done));
         }
         match key.as_ref() {
             keyboard::Key::Named(Named::ArrowLeft) if m.control() && m.alt() => self.update(Message::CycleTab(-1)),

@@ -610,8 +610,7 @@ mod tests {
 
     #[test]
     fn rich_notes_detection() {
-        let mut d = TaskDetail::default();
-        d.html_notes = "<body>plain &amp; simple\nline</body>".into();
+        let mut d = TaskDetail { html_notes: "<body>plain &amp; simple\nline</body>".into(), ..Default::default() };
         assert!(!d.has_rich_notes());
         d.html_notes = "<body>has <strong>bold</strong></body>".into();
         assert!(d.has_rich_notes());
