@@ -10,6 +10,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shado
 pub const TAB_BAR_H: f32 = 40.0; // HorizontalDesktopTabList-newTabButton height
 pub const TOPBAR_H: f32 = 48.0;
 pub const SIDEBAR_W: f32 = 240.0;
+pub const SEARCH_ID: &str = "topbar-search";
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
@@ -188,7 +189,7 @@ fn topbar(app: &App) -> Element<'_, Message> {
         .spacing(6)
         .align_y(Alignment::Center),
     )
-    .on_press(Message::StartAdd(String::new()))
+    .on_press(Message::Create)
     .padding(Padding { top: 4.0, bottom: 4.0, left: 6.0, right: 12.0 })
     .style(move |_, status| iced::widget::button::Style {
         background: Some(Background::Color(match status {
@@ -205,6 +206,7 @@ fn topbar(app: &App) -> Element<'_, Message> {
         row![
             Icon::Search.view(16.0, pal.nav_icon),
             text_input(s.search, &app.search)
+                .id(SEARCH_ID)
                 .on_input(Message::SearchEdited)
                 .size(14)
                 .padding(0)

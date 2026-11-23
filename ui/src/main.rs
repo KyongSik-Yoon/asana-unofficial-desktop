@@ -9,21 +9,24 @@ mod list;
 mod pages;
 mod pane;
 mod shell;
+mod session;
 mod shots;
 mod theme;
 mod widgets;
 
 use iced::widget::{image, text_editor};
+use serde::{Deserialize, Serialize};
 use iced::{Element, Event, Size, Subscription, Task, event, keyboard, window};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 fn main() -> iced::Result {
-    iced::application(App::new, App::update, App::view)
+    iced::application(App::new, App::update_and_persist, App::view)
         .title(App::title)
         .theme(App::theme)
         .subscription(App::subscription)
         .default_font(theme::regular())
+        .scale_factor(|app: &App| app.zoom)
         .window(window::Settings {
             size: Size::new(1280.0, 860.0),
             // 맥 앱 BrowserWindow minWidth 500 / minHeight 700
@@ -37,7 +40,24 @@ fn main() -> iced::Result {
         .run()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+impl App {
+    /// 탭 구성이 바뀌는 메시지 뒤에 세션을 저장한다(디스크 쓰기는 이 경우에만).
+    fn update_and_persist(&mut self, msg: Message) -> Task<Message> {
+        let persist = matches!(
+            msg,
+            Message::Navigate(_) | Message::NewTab | Message::CloseTab(_) | Message::SelectTab(_) | Message::CycleTab(_)
+                | Message::ReopenTab | Message::MoveTab(_) | Message::SetMode(_) | Message::Back | Message::Forward
+                | Message::Key(..)
+        );
+        let task = self.update(msg);
+        if persist && shots::dir().is_none() {
+            session::save(&self.tabs, self.active);
+        }
+        task
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Page {
     Home,
     MyTasks,
@@ -57,13 +77,19 @@ pub struct Tab {
     pub page: Page,
     pub pane: Option<String>,
     pub mode: ListMode,
+    /// 뒤로/앞으로(맥 앱 CmdOrCtrl+[ / ])
+    pub back: Vec<Page>,
+    pub fwd: Vec<Page>,
 }
 
 impl Tab {
-    fn new(page: Page) -> Self {
-        Self { page, pane: None, mode: ListMode::List }
+    pub fn new(page: Page) -> Self {
+        Self { page, pane: None, mode: ListMode::List, back: Vec::new(), fwd: Vec::new() }
     }
 }
+
+/// Chrome/Electron 과 같은 확대 단계
+const ZOOM_STEPS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Conn {
@@ -75,6 +101,11 @@ pub enum Conn {
 /// 열린 태스크 패널의 편집 상태(현재 탭의 pane 과 같은 gid 일 때만 유효).
 pub struct Draft {
     pub gid: String,
+    /// 서버에서 받은 원본(변경이 없으면 저장하지 않는다)
+    pub orig_title: String,
+    pub orig_notes: String,
+    /// 서식 있는 설명은 평문 저장으로 서식이 지워지므로 편집을 막는다
+    pub notes_locked: bool,
     pub title: String,
     pub title_dirty: bool,
     pub notes: text_editor::Content,
@@ -104,10 +135,15 @@ pub struct App {
     pending_images: HashSet<String>,
     pub draft: Option<Draft>,
     pub adding: Option<(String, String)>,
+    pending_create: bool,
+    /// 입력 칸을 섹션 맨 위에 연다(툴바·탑바의 작업 추가). false 면 섹션 맨 아래 "작업 추가..." 행.
+    pub adding_top: bool,
     pub search: String,
     pub toast: Option<String>,
     pub error: Option<String>,
     pub width: f32,
+    pub zoom: f32,
+    closed_tabs: Vec<Tab>,
 }
 
 #[derive(Debug, Clone)]
@@ -135,6 +171,8 @@ pub enum Message {
     CommentSubmit,
     CommentAdded(String, Result<ipc::Story, String>),
     StartAdd(String),
+    /// 탑바 "생성": 현재 목록의 첫 섹션에 입력 칸을 연다(목록이 아니면 내 작업으로 이동 후)
+    Create,
     AddEdited(String),
     AddSubmit,
     AddCancel,
@@ -150,7 +188,16 @@ pub enum Message {
     OpenUrl(String),
     SystemTheme(iced::theme::Mode),
     Resized(Size),
-    Key(keyboard::Key, keyboard::Modifiers),
+    /// (키, 수식키, 입력 위젯이 이미 소비했는가)
+    Key(keyboard::Key, keyboard::Modifiers, bool),
+    Back,
+    Forward,
+    ReopenTab,
+    MoveTab(i32),
+    Zoom(i32),
+    CopyLink,
+    Find,
+    NewWindow,
     DismissToast,
     Noop,
     ShotRun(usize),
@@ -161,6 +208,11 @@ pub enum Message {
 impl App {
     fn new() -> (Self, Task<Message>) {
         let lang = i18n::detect();
+        let (tabs, active) = if shots::dir().is_some() {
+            (vec![Tab::new(Page::MyTasks)], 0)
+        } else {
+            session::load().unwrap_or_else(|| (vec![Tab::new(Page::MyTasks)], 0))
+        };
         let app = Self {
             pal: theme::Palette::LIGHT,
             system_dark: false,
@@ -170,8 +222,8 @@ impl App {
             me: None,
             sidebar: ipc::Sidebar::default(),
             sidebar_open: true,
-            tabs: vec![Tab::new(Page::MyTasks)],
-            active: 0,
+            tabs,
+            active,
             my_tasks: None,
             projects: HashMap::new(),
             inbox: None,
@@ -182,10 +234,14 @@ impl App {
             pending_images: HashSet::new(),
             draft: None,
             adding: None,
+            pending_create: false,
+            adding_top: false,
             search: String::new(),
             toast: None,
             error: None,
             width: 1280.0,
+            zoom: 1.0,
+            closed_tabs: Vec::new(),
         };
         let boot = Task::batch([
             Task::perform(ipc::ensure_daemon(), Message::Booted),
@@ -270,6 +326,9 @@ impl App {
             .unwrap_or_default();
         self.draft = Some(Draft {
             gid: d.row.gid.clone(),
+            orig_title: d.row.name.clone(),
+            orig_notes: d.notes.clone(),
+            notes_locked: d.has_rich_notes(),
             title: d.row.name.clone(),
             title_dirty: false,
             notes: text_editor::Content::with_text(&d.notes),
@@ -287,14 +346,22 @@ impl App {
             return Task::none();
         }
         let mut patch = ipc::TaskPatch::default();
-        if d.title_dirty && !d.title.trim().is_empty() {
+        if d.title_dirty && !d.title.trim().is_empty() && d.title != d.orig_title {
             patch.name = Some(d.title.clone());
+            d.orig_title = d.title.clone();
         }
-        if d.notes_dirty {
-            patch.notes = Some(d.notes.text().trim_end_matches('\n').to_string());
+        if d.notes_dirty && !d.notes_locked {
+            let text = d.notes.text().trim_end_matches('\n').to_string();
+            if text != d.orig_notes.trim_end_matches('\n') {
+                d.orig_notes = text.clone();
+                patch.notes = Some(text);
+            }
         }
         d.title_dirty = false;
         d.notes_dirty = false;
+        if patch.name.is_none() && patch.notes.is_none() {
+            return Task::none();
+        }
         let gid = d.gid.clone();
         // 목록에 바로 반영
         if let Some(name) = &patch.name {
@@ -333,7 +400,11 @@ impl App {
     fn navigate(&mut self, page: Page) -> Task<Message> {
         let flush = self.flush_draft();
         let tab = self.tab_mut();
-        tab.page = page;
+        if tab.page != page {
+            let prev = std::mem::replace(&mut tab.page, page);
+            tab.back.push(prev);
+            tab.fwd.clear();
+        }
         tab.pane = None;
         self.draft = None;
         self.adding = None;
@@ -380,7 +451,11 @@ impl App {
                     let photos: Vec<Option<String>> =
                         l.tasks.iter().map(|t| t.assignee.as_ref().and_then(|a| a.photo.clone())).collect();
                     self.my_tasks = Some(l);
-                    self.want_images(photos.iter().map(|p| p.as_deref()))
+                    let images = self.want_images(photos.iter().map(|p| p.as_deref()));
+                    if std::mem::take(&mut self.pending_create) && self.tab().page == Page::MyTasks {
+                        return Task::batch([images, self.update(Message::Create)]);
+                    }
+                    images
                 }
                 Err(e) => {
                     self.error = Some(e);
@@ -502,6 +577,9 @@ impl App {
             Message::NotesAction(a) => {
                 if let Some(d) = self.draft.as_mut() {
                     let edit = a.is_edit();
+                    if edit && d.notes_locked {
+                        return Task::none();
+                    }
                     d.notes.perform(a);
                     if edit {
                         d.notes_dirty = true;
@@ -539,8 +617,27 @@ impl App {
                 }
             },
             Message::StartAdd(section) => {
+                self.adding_top = false;
                 self.adding = Some((section, String::new()));
                 iced::widget::operation::focus(list::ADD_INPUT_ID)
+            }
+            Message::Create => {
+                let first = match &self.tab().page {
+                    Page::MyTasks => self.my_tasks.as_ref().map(|l| l.sections.first().map(|s| s.gid.clone()).unwrap_or_else(|| list::NO_SECTION.into())),
+                    Page::Project { gid, .. } => self.projects.get(gid).map(|l| l.sections.first().map(|s| s.gid.clone()).unwrap_or_else(|| list::NO_SECTION.into())),
+                    _ => None,
+                };
+                match first {
+                    Some(section) => {
+                        self.adding_top = true;
+                        self.adding = Some((section, String::new()));
+                        iced::widget::operation::focus(list::ADD_INPUT_ID)
+                    }
+                    None => {
+                        self.pending_create = true;
+                        self.navigate(Page::MyTasks)
+                    }
+                }
             }
             Message::AddEdited(v) => {
                 if let Some(a) = self.adding.as_mut() {
@@ -550,6 +647,7 @@ impl App {
             }
             Message::AddCancel => {
                 self.adding = None;
+                self.adding_top = false;
                 Task::none()
             }
             Message::AddSubmit => {
@@ -584,7 +682,11 @@ impl App {
                         _ => self.my_tasks.as_mut(),
                     };
                     if let Some(l) = target {
-                        l.tasks.push(row);
+                        if self.adding_top {
+                            l.tasks.insert(0, row);
+                        } else {
+                            l.tasks.push(row);
+                        }
                     }
                     self.toast = Some(self.s.created_task.to_string());
                     Task::perform(tokio::time::sleep(Duration::from_secs(4)), |_| Message::DismissToast)
@@ -610,7 +712,8 @@ impl App {
                     return Task::none();
                 }
                 let flush = if i == self.active { self.flush_draft() } else { Task::none() };
-                self.tabs.remove(i);
+                let closed = self.tabs.remove(i);
+                self.closed_tabs.push(closed);
                 if self.active >= self.tabs.len() || (i < self.active) {
                     self.active = self.active.saturating_sub(1).min(self.tabs.len() - 1);
                 }
@@ -651,7 +754,56 @@ impl App {
                 self.width = size.width;
                 Task::none()
             }
-            Message::Key(key, mods) => self.on_key(key, mods),
+            Message::Key(key, mods, captured) => self.on_key(key, mods, captured),
+            Message::Back | Message::Forward => {
+                let back = matches!(msg, Message::Back);
+                let flush = self.flush_draft();
+                let tab = self.tab_mut();
+                let (from, to) = if back { (&mut tab.back, &mut tab.fwd) } else { (&mut tab.fwd, &mut tab.back) };
+                let Some(page) = from.pop() else { return flush };
+                to.push(std::mem::replace(&mut tab.page, page));
+                tab.pane = None;
+                self.draft = None;
+                Task::batch([flush, self.load_page()])
+            }
+            Message::ReopenTab => match self.closed_tabs.pop() {
+                Some(tab) => {
+                    let flush = self.flush_draft();
+                    let at = (self.active + 1).min(self.tabs.len());
+                    self.tabs.insert(at, tab);
+                    self.active = at;
+                    Task::batch([flush, self.after_tab_switch()])
+                }
+                None => Task::none(),
+            },
+            Message::MoveTab(dir) => {
+                let to = self.active as i32 + dir;
+                if to >= 0 && (to as usize) < self.tabs.len() {
+                    self.tabs.swap(self.active, to as usize);
+                    self.active = to as usize;
+                }
+                Task::none()
+            }
+            Message::Zoom(dir) => {
+                let idx = ZOOM_STEPS.iter().position(|z| (*z - self.zoom).abs() < 0.01).unwrap_or(5) as i32;
+                self.zoom = if dir == 0 { 1.0 } else { ZOOM_STEPS[(idx + dir).clamp(0, ZOOM_STEPS.len() as i32 - 1) as usize] };
+                Task::none()
+            }
+            Message::CopyLink => {
+                let url = self.current_link();
+                self.toast = Some(url.clone());
+                Task::batch([
+                    iced::clipboard::write(url),
+                    Task::perform(tokio::time::sleep(Duration::from_secs(3)), |_| Message::DismissToast),
+                ])
+            }
+            Message::Find => iced::widget::operation::focus(shell::SEARCH_ID),
+            Message::NewWindow => {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).spawn();
+                }
+                Task::none()
+            }
             Message::DismissToast => {
                 self.toast = None;
                 Task::none()
@@ -663,6 +815,7 @@ impl App {
                 }
                 let setup = match shots::STEPS[i] {
                     "my-tasks" => self.navigate(Page::MyTasks),
+                    "create-input" => self.update(Message::Create),
                     "task-pane" => match self.my_tasks.as_ref().and_then(|l| l.tasks.iter().find(|t| !t.projects.is_empty()).or(l.tasks.first())) {
                         Some(t) => {
                             let g = t.gid.clone();
@@ -731,10 +884,39 @@ impl App {
         }
     }
 
-    /// 맥 앱 메뉴의 단축키를 Linux 의 Ctrl 로 옮겼다(CmdOrCtrl+T/W/R, Ctrl+Tab 등).
-    fn on_key(&mut self, key: keyboard::Key, m: keyboard::Modifiers) -> Task<Message> {
+    /// 현재 화면의 Asana 웹 링크(태스크 패널이 열려 있으면 태스크).
+    fn current_link(&self) -> String {
+        if let Some(d) = self.tab().pane.as_ref().and_then(|g| self.details.get(g))
+            && !d.permalink_url.is_empty()
+        {
+            return d.permalink_url.clone();
+        }
+        match &self.tab().page {
+            Page::Project { gid, .. } => self
+                .projects
+                .get(gid)
+                .map(|p| p.permalink_url.clone())
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| format!("https://app.asana.com/0/{gid}/list")),
+            Page::MyTasks => match &self.my_tasks {
+                Some(l) if !l.gid.is_empty() => format!("https://app.asana.com/0/{}/list", l.gid),
+                _ => "https://app.asana.com/".into(),
+            },
+            Page::Inbox => "https://app.asana.com/0/inbox".into(),
+            Page::Home => "https://app.asana.com/0/home".into(),
+        }
+    }
+
+    /// 맥 Asana.app 메뉴의 단축키(CmdOrCtrl → Ctrl). docs/PARITY.md 의 단축키 표 참조.
+    fn on_key(&mut self, key: keyboard::Key, m: keyboard::Modifiers, captured: bool) -> Task<Message> {
         use keyboard::key::Named;
         match key.as_ref() {
+            keyboard::Key::Named(Named::ArrowLeft) if m.control() && m.alt() => self.update(Message::CycleTab(-1)),
+            keyboard::Key::Named(Named::ArrowRight) if m.control() && m.alt() => self.update(Message::CycleTab(1)),
+            keyboard::Key::Named(Named::ArrowLeft) if m.control() && !captured => self.update(Message::Back),
+            keyboard::Key::Named(Named::ArrowRight) if m.control() && !captured => self.update(Message::Forward),
+            keyboard::Key::Named(Named::PageDown) if m.control() && m.shift() => self.update(Message::MoveTab(1)),
+            keyboard::Key::Named(Named::PageUp) if m.control() && m.shift() => self.update(Message::MoveTab(-1)),
             keyboard::Key::Named(Named::Escape) => {
                 if self.adding.is_some() {
                     self.adding = None;
@@ -749,10 +931,22 @@ impl App {
             keyboard::Key::Named(Named::PageDown) if m.control() => self.update(Message::CycleTab(1)),
             keyboard::Key::Named(Named::PageUp) if m.control() => self.update(Message::CycleTab(-1)),
             keyboard::Key::Character(c) if m.control() => match c.to_ascii_lowercase().as_str() {
+                "t" if m.shift() => self.update(Message::ReopenTab),
                 "t" => self.update(Message::NewTab),
+                "w" if m.shift() => iced::exit(),
                 "w" => self.update(Message::CloseTab(self.active)),
+                "n" => self.update(Message::NewWindow),
                 "r" => self.update(Message::Refresh),
                 "b" => self.update(Message::ToggleSidebar),
+                "f" => self.update(Message::Find),
+                "l" if m.shift() => self.update(Message::CopyLink),
+                "=" | "+" => self.update(Message::Zoom(1)),
+                "-" | "_" => self.update(Message::Zoom(-1)),
+                "0" => self.update(Message::Zoom(0)),
+                "}" => self.update(Message::CycleTab(1)),
+                "{" => self.update(Message::CycleTab(-1)),
+                "]" if !captured => self.update(Message::Forward),
+                "[" if !captured => self.update(Message::Back),
                 d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() && d != "0" => {
                     let n = (d.as_bytes()[0] - b'1') as usize;
                     let idx = if d == "9" { self.tabs.len() - 1 } else { n };
@@ -781,15 +975,16 @@ impl App {
             event::listen_with(|ev, status, _| match ev {
                 Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
                 Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                    use keyboard::key::Named;
                     let wanted = match key.as_ref() {
-                        keyboard::Key::Named(keyboard::key::Named::Escape) => true,
-                        keyboard::Key::Named(keyboard::key::Named::Tab | keyboard::key::Named::PageDown | keyboard::key::Named::PageUp) => modifiers.control(),
+                        keyboard::Key::Named(Named::Escape) => true,
+                        keyboard::Key::Named(Named::Tab | Named::PageDown | Named::PageUp | Named::ArrowLeft | Named::ArrowRight) => modifiers.control(),
                         keyboard::Key::Character(_) => modifiers.control(),
                         _ => false,
                     };
-                    // 입력 위젯이 소비한 일반 키는 무시하되, Ctrl 조합과 Esc 는 통과
-                    let _ = status;
-                    wanted.then_some(Message::Key(key, modifiers))
+                    // Ctrl 조합과 Esc 만 통과. 입력 위젯이 소비했는지는 함께 넘겨 Ctrl+←/→·[ ] 충돌을 피한다.
+                    let captured = status == event::Status::Captured;
+                    wanted.then_some(Message::Key(key, modifiers, captured))
                 }
                 _ => None,
             }),

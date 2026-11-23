@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-pub const STEPS: &[&str] = &["my-tasks", "task-pane", "board", "home", "inbox", "project", "dark-my-tasks"];
+pub const STEPS: &[&str] = &["my-tasks", "create-input", "task-pane", "board", "home", "inbox", "project", "dark-my-tasks"];
 
 pub fn dir() -> Option<PathBuf> {
     std::env::var("ASANA_UI_SHOT").ok().filter(|s| !s.is_empty()).map(PathBuf::from)

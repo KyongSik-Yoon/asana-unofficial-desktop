@@ -106,10 +106,16 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
         if collapsed {
             continue;
         }
+        let top_input = app.adding_top && app.adding.as_ref().is_some_and(|(s, _)| *s == section.gid);
+        if top_input {
+            body = body.push(add_row(app, &section.gid));
+        }
         for task in rows {
             body = body.push(task_row(app, task, kind));
         }
-        body = body.push(add_row(app, &section.gid));
+        if !top_input {
+            body = body.push(add_row(app, &section.gid));
+        }
     }
     column![
         head,
@@ -243,7 +249,20 @@ fn add_row<'a>(app: &'a App, section: &str) -> Element<'a, Message> {
     let pal = app.pal;
     let editing = app.adding.as_ref().filter(|(s, _)| s == section);
     let inner: Element<Message> = match editing {
-        Some((_, value)) => row![
+        Some((_, value)) => add_input(app, value),
+        None => t(app.s.add_task_row, ty::BODY, pal.text_disabled, theme::regular()).into(),
+    };
+    let btn = button(container(inner).height(Length::Fixed(ROW_H)).center_y(Length::Fixed(ROW_H)))
+        .padding(Padding { left: 56.0, right: 8.0, ..Padding::ZERO })
+        .width(Length::Fill)
+        .style(row_style(pal.bg_hover, None));
+    let btn = if editing.is_some() { btn } else { btn.on_press(Message::StartAdd(section.to_string())) };
+    btn.into()
+}
+
+fn add_input<'a>(app: &'a App, value: &'a str) -> Element<'a, Message> {
+    let pal = app.pal;
+    row![
             Icon::CheckCircle.view(16.0, pal.icon),
             text_input(app.s.add_task_row, value)
                 .id(ADD_INPUT_ID)
@@ -263,15 +282,7 @@ fn add_row<'a>(app: &'a App, section: &str) -> Element<'a, Message> {
         ]
         .spacing(8)
         .align_y(Alignment::Center)
-        .into(),
-        None => t(app.s.add_task_row, ty::BODY, pal.text_disabled, theme::regular()).into(),
-    };
-    let btn = button(container(inner).height(Length::Fixed(ROW_H)).center_y(Length::Fixed(ROW_H)))
-        .padding(Padding { left: 56.0, right: 8.0, ..Padding::ZERO })
-        .width(Length::Fill)
-        .style(row_style(pal.bg_hover, None));
-    let btn = if editing.is_some() { btn } else { btn.on_press(Message::StartAdd(section.to_string())) };
-    btn.into()
+        .into()
 }
 
 // ---------- 보드 ----------
@@ -294,13 +305,25 @@ fn board<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
         for task in rows {
             col = col.push(card(app, task));
         }
-        col = col.push(
-            button(row![Icon::Plus.view(14.0, pal.text_weak), t(app.s.add_task, ty::BODY, pal.text_weak, theme::regular())].spacing(6))
+        let editing = app.adding.as_ref().filter(|(s, _)| *s == section.gid);
+        let add: Element<Message> = match editing {
+            Some((_, value)) => container(add_input(app, value))
+                .padding(12)
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(pal.card_bg)),
+                    border: Border { radius: 8.0.into(), width: 1.0, color: pal.border_hover },
+                    ..Default::default()
+                })
+                .into(),
+            None => button(row![Icon::Plus.view(14.0, pal.text_weak), t(app.s.add_task, ty::BODY, pal.text_weak, theme::regular())].spacing(6))
                 .on_press(Message::StartAdd(section.gid.clone()))
                 .width(Length::Fill)
                 .padding([6, 8])
-                .style(widgets::ghost_style(pal, 6.0, pal.text_weak)),
-        );
+                .style(widgets::ghost_style(pal, 6.0, pal.text_weak))
+                .into(),
+        };
+        col = col.push(add);
         cols = cols.push(
             container(scrollable(col).height(Length::Fill).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)))
                 .padding(8)

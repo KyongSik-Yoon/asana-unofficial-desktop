@@ -205,6 +205,15 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     }
 
     let notes: Element<Message> = match draft {
+        Some(dr) if dr.notes_locked => column![
+            t(d.notes.as_str(), ty::BODY_LOOSE, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
+            button(row![Icon::Open.view(12.0, pal.primary_text), t(s.rich_notes_hint, ty::SMALL, pal.primary_text, theme::regular())].spacing(4).align_y(Alignment::Center))
+                .on_press(Message::OpenUrl(d.permalink_url.clone()))
+                .padding(0)
+                .style(row_style(Color::TRANSPARENT, None)),
+        ]
+        .spacing(8)
+        .into(),
         Some(dr) => text_editor(&dr.notes)
             .placeholder(s.description_ph)
             .on_action(Message::NotesAction)

@@ -117,6 +117,8 @@ pub struct TaskDetail {
     #[serde(default)]
     pub notes: String,
     #[serde(default)]
+    pub html_notes: String,
+    #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub created_by: Option<UserRef>,
@@ -136,6 +138,16 @@ pub struct TaskDetail {
     pub subtasks: Vec<TaskRow>,
     #[serde(default)]
     pub stories: Vec<Story>,
+}
+
+impl TaskDetail {
+    /// 설명에 서식(굵게·목록·링크·멘션 등)이 있는가. `notes`(평문)로 저장하면 Asana 가 html_notes 를
+    /// 평문으로 덮어써 서식이 사라지므로, 서식이 있으면 이 앱에서는 설명을 읽기 전용으로 둔다.
+    pub fn has_rich_notes(&self) -> bool {
+        let body = self.html_notes.trim();
+        let inner = body.strip_prefix("<body>").and_then(|b| b.strip_suffix("</body>")).unwrap_or(body);
+        inner.contains('<')
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -558,6 +570,19 @@ mod tests {
         assert_eq!(t.row.projects[0].color.as_deref(), Some("red"));
         assert_eq!(t.subtasks.len(), 1);
         assert_eq!(t.stories[0].kind, "comment");
+    }
+
+    #[test]
+    fn rich_notes_detection() {
+        let mut d = TaskDetail::default();
+        d.html_notes = "<body>plain &amp; simple\nline</body>".into();
+        assert!(!d.has_rich_notes());
+        d.html_notes = "<body>has <strong>bold</strong></body>".into();
+        assert!(d.has_rich_notes());
+        d.html_notes = "<body><ul><li>x</li></ul></body>".into();
+        assert!(d.has_rich_notes());
+        d.html_notes = String::new();
+        assert!(!d.has_rich_notes());
     }
 
     #[test]

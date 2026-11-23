@@ -65,7 +65,7 @@ fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs
     column![col, widgets::divider(pal.border)].into()
 }
 
-fn toolbar<'a>(app: &'a App, add_section: String) -> Element<'a, Message> {
+fn toolbar<'a>(app: &'a App) -> Element<'a, Message> {
     let pal = app.pal;
     let s = app.s;
     let add = button(
@@ -73,7 +73,7 @@ fn toolbar<'a>(app: &'a App, add_section: String) -> Element<'a, Message> {
             .spacing(6)
             .align_y(Alignment::Center),
     )
-    .on_press(Message::StartAdd(add_section))
+    .on_press(Message::Create)
     .padding([4, 10])
     .style(widgets::primary_style(pal));
     let tool = |icon: Icon, label: &'a str| -> Element<'a, Message> {
@@ -110,21 +110,23 @@ pub fn my_tasks(app: &App) -> Element<'_, Message> {
         Some(m) => app.avatar(&m.gid, &m.name, m.photo.as_deref(), 36.0),
         None => app.empty_avatar(36.0),
     };
+    // 웹 경로 /0/<목록 gid>/<뷰> 형식은 맥 앱 번들의 /0/<gid>/list 에서 유추했다(뷰별 경로는 검수 전).
+    let base = match app.my_tasks.as_ref().filter(|l| !l.gid.is_empty()) {
+        Some(l) => format!("https://app.asana.com/0/{}", l.gid),
+        None => "https://app.asana.com/0/home".into(),
+    };
     let tabs = view_tabs(
         app,
         vec![
             (s.list, TabTarget::Mode(ListMode::List)),
             (s.board, TabTarget::Mode(ListMode::Board)),
-            (s.calendar, TabTarget::Browser("https://app.asana.com/0/my-tasks/calendar".into())),
-            (s.dashboard, TabTarget::Browser("https://app.asana.com/0/my-tasks/dashboard".into())),
-            (s.files, TabTarget::Browser("https://app.asana.com/0/my-tasks/files".into())),
+            (s.calendar, TabTarget::Browser(format!("{base}/calendar"))),
+            (s.dashboard, TabTarget::Browser(format!("{base}/dashboard"))),
+            (s.files, TabTarget::Browser(format!("{base}/files"))),
         ],
     );
     let body: Element<Message> = match &app.my_tasks {
-        Some(l) => {
-            let first = l.sections.first().map(|x| x.gid.clone()).unwrap_or_default();
-            column![toolbar(app, first), list::view(app, l, Kind::MyTasks)].into()
-        }
+        Some(l) => column![toolbar(app), list::view(app, l, Kind::MyTasks)].into(),
         None => loading(app),
     };
     column![page_header(app, icon, s.my_tasks.into(), Some(tabs)), body].into()
@@ -161,10 +163,7 @@ pub fn project<'a>(app: &'a App, gid: &'a str, name: &'a str) -> Element<'a, Mes
         ],
     );
     let body: Element<Message> = match data {
-        Some(l) => {
-            let first = l.sections.first().map(|x| x.gid.clone()).unwrap_or_else(|| list::NO_SECTION.into());
-            column![toolbar(app, first), list::view(app, l, Kind::Project)].into()
-        }
+        Some(l) => column![toolbar(app), list::view(app, l, Kind::Project)].into(),
         None => loading(app),
     };
     column![page_header(app, icon.into(), name.to_string(), Some(tabs)), body].into()

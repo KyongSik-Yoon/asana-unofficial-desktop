@@ -91,6 +91,7 @@ pub struct S {
     pub recents: &'static str,
     pub loading: &'static str,
     pub retry: &'static str,
+    pub rich_notes_hint: &'static str,
 }
 
 pub static KO: S = S {
@@ -166,6 +167,7 @@ pub static KO: S = S {
     recents: "최근 항목",
     loading: "불러오는 중...",
     retry: "다시 시도",
+    rich_notes_hint: "서식이 있는 설명은 브라우저에서 편집합니다",
 };
 
 pub static EN: S = S {
@@ -241,6 +243,7 @@ pub static EN: S = S {
     recents: "Recents",
     loading: "Loading...",
     retry: "Retry",
+    rich_notes_hint: "Formatted descriptions are edited in the browser",
 };
 
 pub fn strings(lang: Lang) -> &'static S {
