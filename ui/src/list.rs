@@ -7,7 +7,7 @@ use crate::theme::{self, ty};
 use crate::widgets::{self, ellipsize, row_style, t};
 use crate::{App, ListMode, Message};
 use iced::widget::{button, column, container, mouse_area, row, scrollable, space, text_input};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 pub const ADD_INPUT_ID: &str = "add-task-input";
 pub const RENAME_ID: &str = "rename-task-input";
@@ -79,13 +79,15 @@ fn header_cell<'a>(app: &'a App, label: &'a str, width: Length, pad: f32) -> Ele
 
 /// 웹 실측(그리드 왼쪽 기준): 머리글 36, 행 36, 이름 셀 = 펼침 +34 · 배지 +48 · 이름 +72.
 const PLUS_COL: f32 = 42.0;
+/// 그리드 왼쪽 여백(웹: 끌기 손잡이 ⋮⋮ 가 여기 뜬다, 선택 배경도 여기까지)
+const GUTTER: f32 = 24.0;
 const TRAIL_COL: f32 = 137.0;
 
 fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message> {
     let pal = app.pal;
     let s = app.s;
     let narrow = app.tab().pane.is_some();
-    let mut head = row![header_cell(app, s.col_name, Length::Fill, 4.0)];
+    let mut head = row![space().width(GUTTER), header_cell(app, s.col_name, Length::Fill, 4.0)];
     for (c, w) in columns(kind) {
         let label = match c {
             Col::Due => s.col_due,
@@ -103,9 +105,9 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
         head = head.push(space().width(TRAIL_COL));
     }
     let head = column![
-        widgets::divider(pal.border),
+        row![space().width(GUTTER), widgets::divider(pal.border)],
         head.height(Length::Fixed(ROW_H - 1.0)).align_y(Alignment::Center),
-        widgets::divider(pal.border),
+        row![space().width(GUTTER), widgets::divider(pal.border)],
     ];
 
     let mut body = column![];
@@ -144,7 +146,7 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
                 .style(crate::shell::scroll_style(app.pal)),
         ],
     )
-    .padding(Padding { left: 24.0, right: 24.0, ..Padding::ZERO })
+    .padding(Padding { left: 0.0, right: 24.0, ..Padding::ZERO })
     .into()
 }
 
@@ -160,7 +162,7 @@ fn section_header<'a>(app: &'a App, gid: String, name: String, collapsed: bool) 
     )
     .on_press(Message::ToggleSection(gid))
     .height(Length::Fixed(ROW_H + 17.0))
-    .padding(Padding { left: 14.0, top: 9.0, bottom: 8.0, ..Padding::ZERO })
+    .padding(Padding { left: 8.0 + GUTTER, top: 9.0, bottom: 8.0, ..Padding::ZERO })
     .style(row_style(Color::TRANSPARENT, None))
     .into()
 }
@@ -336,7 +338,16 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> El
         );
         name = name.push(space().width(8));
     }
-    let mut r = row![container(name).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).clip(true)];
+    // 끌기 손잡이(행에 마우스가 있을 때만)
+    let handle: Element<Message> = if hovered && app.dragging.is_none() {
+        mouse_area(container(Icon::Grip.view(14.0, pal.icon)).center(Length::Fixed(GUTTER)).height(Length::Fill))
+            .on_press(Message::DragStart(task.gid.clone()))
+            .interaction(iced::mouse::Interaction::Grab)
+            .into()
+    } else {
+        space().width(GUTTER).into()
+    };
+    let mut r = row![handle, container(name).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).clip(true)];
     let ws_name = app.me.as_ref().map(|m| m.workspace.name.as_str()).unwrap_or("");
     for (c, w) in columns(kind) {
         let content: Element<Message> = match c {
@@ -386,15 +397,31 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> El
         r = r.push(space().width(TRAIL_COL));
     }
     let gid = task.gid.clone();
+    let dragged = app.dragging.as_deref() == Some(task.gid.as_str());
+    let line_here = app.dragging.is_some() && !dragged && app.drag_over.as_deref() == Some(task.gid.as_str());
+    let up = line_here && {
+        let order = app.visible_order_pub();
+        let d = app.dragging.as_ref().and_then(|g| order.iter().position(|x| x == g));
+        let t = order.iter().position(|x| *x == task.gid);
+        matches!((d, t), (Some(a), Some(b)) if a > b)
+    };
     let menu = (app.context_menu.as_deref() == Some(task.gid.as_str())).then(|| crate::ctxmenu::menu(app, &task.gid));
-    let row_el = mouse_area(column![
+    let drop_line = || -> Element<Message> {
+        container(space()).width(Length::Fill).height(Length::Fixed(2.0)).style(move |_| container::Style { background: Some(Background::Color(pal.primary_bg)), ..Default::default() }).into()
+    };
+    let mut stackcol = column![];
+    if line_here && up {
+        stackcol = stackcol.push(drop_line());
+    }
+    stackcol = stackcol.push(
         button(r.height(Length::Fixed(ROW_H - 1.0)).align_y(Alignment::Center))
             .on_press(Message::RowClick(task.gid.clone()))
             .padding(0)
             .width(Length::Fill)
-            .style(row_style(pal.bg_hover, selected.then_some(pal.selected_bg))),
-        widgets::divider(pal.border),
-    ])
+            .style(row_style(pal.bg_hover, if dragged { Some(pal.bg_strong) } else { selected.then_some(pal.selected_bg) })),
+    );
+    stackcol = stackcol.push(if line_here && !up { drop_line() } else { row![space().width(GUTTER), widgets::divider(pal.border)].into() });
+    let row_el = mouse_area(stackcol)
     .on_enter(Message::Hover(Some(gid.clone())))
     .on_exit(Message::Hover(None));
     crate::popover::context_area(row_el, menu, Message::OpenContextMenu(gid), Message::CloseContextMenu).into()
@@ -411,7 +438,7 @@ fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, kind: Kind, narrow: bool)
     for st in d.subtasks.iter().filter(|s| !s.completed || app.session_completed.contains(&s.gid)) {
         let selected = app.tab().pane.as_deref() == Some(st.gid.as_str()) || app.tab().selected.as_deref() == Some(st.gid.as_str());
         let mut name = row![
-            space().width(78),
+            space().width(78 + GUTTER as u32),
             status_mark(app, st, 16.0),
             space().width(8),
             t(ellipsize(&st.name, if narrow { 36 } else { 80 }), (14.0, 20.0), if st.completed { pal.text_weak } else { pal.text }, theme::regular()),
@@ -448,7 +475,7 @@ fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, kind: Kind, narrow: bool)
     col = col.push(column![
         button(container(t(app.s.add_subtask, (14.0, 20.0), pal.text_weak, theme::regular())).height(Length::Fixed(ROW_H - 1.0)).center_y(Length::Fixed(ROW_H - 1.0)))
             .on_press(Message::OpenTask(parent.gid.clone()))
-            .padding(Padding { left: 84.0, ..Padding::ZERO })
+            .padding(Padding { left: 84.0 + GUTTER, ..Padding::ZERO })
             .width(Length::Fill)
             .style(row_style(pal.bg_hover, None)),
         widgets::divider(pal.border),
@@ -464,7 +491,7 @@ fn add_row<'a>(app: &'a App, section: &str, as_input: bool, placeholder: &'a str
         None => t(app.s.add_task_row, ty::BODY, pal.text_disabled, theme::regular()).into(),
     };
     let btn = button(container(inner).height(Length::Fixed(ROW_H)).center_y(Length::Fixed(ROW_H)))
-        .padding(Padding { left: 48.0, right: 8.0, ..Padding::ZERO })
+        .padding(Padding { left: 48.0 + GUTTER, right: 8.0, ..Padding::ZERO })
         .width(Length::Fill)
         .style(row_style(pal.bg_hover, None));
     let btn = if editing.is_some() { btn } else { btn.on_press(Message::StartAdd(section.to_string())) };
@@ -512,8 +539,9 @@ fn board<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
     let mut cols = row![].spacing(16).padding(Padding { top: 16.0, left: 24.0, right: 24.0, bottom: 16.0 });
     for (section, rows) in grouped(app, list) {
         let title = if section.gid == NO_SECTION { String::new() } else { section.name.clone() };
+        let header_over = app.drag_over.as_deref() == Some(format!("section:{}", section.gid).as_str());
         let header = container(
-            row![t(ellipsize(&title, 26), (16.0, 24.0), pal.text, theme::medium()), t(rows.len().to_string(), (14.0, 20.0), pal.text_weak, theme::regular())]
+            row![t(ellipsize(&title, 26), (16.0, 24.0), if header_over { pal.primary_text } else { pal.text }, theme::medium()), t(rows.len().to_string(), (14.0, 20.0), pal.text_weak, theme::regular())]
                 .spacing(12)
                 .align_y(Alignment::Center),
         )
@@ -549,6 +577,7 @@ fn board<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
             .padding(12)
             .width(Length::Fill)
             .style(gray);
+        let header = mouse_area(header).on_enter(Message::DragOverSection(section.gid.clone()));
         cols = cols.push(column![header, body].spacing(10).width(Length::Fixed(304.0)).height(Length::Fill));
     }
     cols = cols.push(
@@ -588,20 +617,27 @@ fn card<'a>(app: &'a App, task: &'a TaskRow) -> Element<'a, Message> {
         meta = meta.push(count(app, task.num_subtasks, Icon::Subtask));
     }
     body = body.push(meta);
-    button(body)
-        .on_press(Message::OpenTask(task.gid.clone()))
+    let over = app.dragging.is_some() && app.dragging.as_deref() != Some(task.gid.as_str()) && app.drag_over.as_deref() == Some(task.gid.as_str());
+    let dragged = app.dragging.as_deref() == Some(task.gid.as_str());
+    let gid = task.gid.clone();
+    let hovered = app.hovered.as_deref() == Some(task.gid.as_str());
+    let card_el = container(body)
         .width(Length::Fill)
         .padding(16)
-        .style(move |_, status| button::Style {
+        .style(move |_| container::Style {
             background: Some(Background::Color(if selected { pal.selected_bg } else { pal.card_bg })),
-            text_color: pal.text,
+            text_color: Some(pal.text),
             border: Border {
                 radius: 8.0.into(),
-                width: 1.0,
-                color: if matches!(status, button::Status::Hovered) { pal.border_hover } else { pal.border },
+                width: if over { 2.0 } else { 1.0 },
+                color: if over { pal.primary_bg } else if dragged || hovered { pal.border_hover } else { pal.border },
             },
-            shadow: Shadow::default(),
-            snap: true,
-        })
+            ..Default::default()
+        });
+    // 보드는 카드를 바로 끈다: 누르면 끌기 시작, 움직이지 않고 놓으면 클릭(DragEnd 에서 처리)
+    mouse_area(card_el)
+        .on_press(Message::DragStart(gid.clone()))
+        .on_enter(Message::Hover(Some(gid)))
+        .on_exit(Message::Hover(None))
         .into()
 }

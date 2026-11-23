@@ -107,7 +107,7 @@ fn assignee_field<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
                 ..Default::default()
             });
             let dropdown = assignee_dropdown(app, p, d.permalink_url.clone());
-            crate::popover::popover(input, Some(dropdown.into()), Message::CloseAssigneePicker).into()
+            crate::popover::popover(input, Some(dropdown), Message::CloseAssigneePicker).into()
         }
         None => button(
             row![

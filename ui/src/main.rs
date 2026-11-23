@@ -172,6 +172,9 @@ pub struct App {
     pub assignee_picker: Option<AssigneePicker>,
     /// 열린 마감일 선택 팝오버
     pub due_picker: Option<picker::DuePicker>,
+    /// 끌고 있는 작업과 현재 놓일 대상(행 gid 또는 "section:<gid>")
+    pub dragging: Option<String>,
+    pub drag_over: Option<String>,
     /// 우클릭 메뉴가 열린 작업
     pub context_menu: Option<String>,
     /// 복제 대화상자
@@ -242,6 +245,9 @@ pub enum Message {
     MoveSelected { dir: i32, across: bool },
     /// 목록 행 클릭(Ctrl: 선택 토글, Shift: 범위 선택, 그 외: 패널 열기)
     RowClick(String),
+    DragStart(String),
+    DragOverSection(String),
+    DragEnd,
     OpenContextMenu(String),
     CloseContextMenu,
     CtxDuplicate(String),
@@ -342,6 +348,8 @@ impl App {
             tab_down: false,
             multi: Vec::new(),
             context_menu: None,
+            dragging: None,
+            drag_over: None,
             dup: None,
             mods: keyboard::Modifiers::empty(),
             due_picker: None,
@@ -513,6 +521,10 @@ impl App {
             .filter(|(s, _)| !self.collapsed.contains(&s.gid))
             .flat_map(|(_, rows)| rows.into_iter().map(|t| t.gid.clone()))
             .collect()
+    }
+
+    pub fn visible_order_pub(&self) -> Vec<String> {
+        self.visible_order()
     }
 
     /// 단축키 대상: 열린 패널의 작업, 없으면 선택된 행
@@ -881,8 +893,56 @@ impl App {
                 Task::none()
             }
             Message::Hover(g) => {
+                if self.dragging.is_some()
+                    && let Some(t) = g.clone()
+                {
+                    self.drag_over = Some(t);
+                }
                 self.hovered = g;
                 Task::none()
+            }
+            Message::DragStart(gid) => {
+                self.dragging = Some(gid);
+                self.drag_over = None;
+                Task::none()
+            }
+            Message::DragOverSection(s) => {
+                if self.dragging.is_some() {
+                    self.drag_over = Some(format!("section:{s}"));
+                }
+                Task::none()
+            }
+            Message::DragEnd => {
+                let (Some(d), over) = (self.dragging.take(), self.drag_over.take()) else { return Task::none() };
+                match over {
+                    // 움직이지 않고 놓으면 클릭(보드 카드)
+                    None => {
+                        if self.tab().mode == ListMode::Board {
+                            return self.update(Message::OpenTask(d));
+                        }
+                        Task::none()
+                    }
+                    Some(t) if t == d => {
+                        if self.tab().mode == ListMode::Board {
+                            return self.update(Message::OpenTask(d));
+                        }
+                        Task::none()
+                    }
+                    Some(t) => {
+                        if let Some(section) = t.strip_prefix("section:") {
+                            let first = self.current_list().and_then(|l| l.tasks.iter().find(|x| x.section_gid.as_deref() == Some(section) && x.gid != d)).map(|x| x.gid.clone());
+                            return self.move_task(d, section.to_string(), first, None);
+                        }
+                        let order = self.visible_order();
+                        let (di, ti) = (order.iter().position(|g| *g == d), order.iter().position(|g| *g == t));
+                        let section = self.find_row(&t).and_then(|x| x.section_gid.clone()).unwrap_or_else(|| list::NO_SECTION.into());
+                        match (di, ti) {
+                            // 위로 끌면 대상 앞, 아래로 끌면 대상 뒤(웹 삽입선과 같다)
+                            (Some(a), Some(b)) if a > b => self.move_task(d, section, Some(t), None),
+                            _ => self.move_task(d, section, None, Some(t)),
+                        }
+                    }
+                }
             }
             Message::StartRename(gid) => {
                 let name = self.find_row(&gid).map(|t| t.name.clone()).unwrap_or_default();
@@ -1773,7 +1833,11 @@ impl App {
             keyboard::Key::Named(Named::PageDown) if m.control() && m.shift() => self.update(Message::MoveTab(1)),
             keyboard::Key::Named(Named::PageUp) if m.control() && m.shift() => self.update(Message::MoveTab(-1)),
             keyboard::Key::Named(Named::Escape) => {
-                if self.dup.is_some() {
+                if self.dragging.is_some() {
+                    self.dragging = None;
+                    self.drag_over = None;
+                    Task::none()
+                } else if self.dup.is_some() {
                     self.dup = None;
                     Task::none()
                 } else if self.context_menu.is_some() {
@@ -1873,6 +1937,13 @@ impl App {
         ];
         if self.conn == Conn::Ready {
             subs.push(Subscription::run_with(self.watch_key(), ipc::events).map(Message::Changed));
+        }
+        // 끄는 동안에만 마우스 놓기를 구독(유휴 이벤트 0)
+        if self.dragging.is_some() {
+            subs.push(event::listen_with(|ev, _, _| match ev {
+                Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => Some(Message::DragEnd),
+                _ => None,
+            }));
         }
         // 편집 중일 때만 2초 유휴 저장 타이머를 켠다(유휴 리드로우 0 원칙)
         if self.draft.as_ref().is_some_and(|d| d.title_dirty || d.notes_dirty) {

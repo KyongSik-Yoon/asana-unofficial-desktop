@@ -464,3 +464,45 @@ fn escape_closes_context_menu() {
     key(&mut app, Key::Named(Named::Escape), keyboard::Modifiers::empty());
     assert!(app.context_menu.is_none());
 }
+
+#[test]
+fn drag_handle_reorders_rows() {
+    let mut app = fixture();
+    let _ = app.update(Message::Hover(Some("t1".into())));
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        let name = ui.find("Write spec").expect("row");
+        let y = name.visible_bounds().unwrap().center().y;
+        ui.point_at(iced::Point::new(245.0 + 12.0, y)); // 그리드 왼쪽 여백의 손잡이
+        ui.simulate(iced_test::simulator::click());
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::DragStart(g) if g == "t1")), "{msgs:?}");
+    assert!(!msgs.iter().any(|m| matches!(m, Message::RowClick(_))), "grip press must not click the row: {msgs:?}");
+    apply(&mut app, msgs);
+    let _ = app.update(Message::Hover(Some("t3".into()))); // 아래 행 위로
+    let _ = app.update(Message::DragEnd);
+    assert_eq!(order(&app), vec!["t2", "t3", "t1"], "dropped below t3");
+    assert!(app.dragging.is_none());
+}
+
+#[test]
+fn board_card_drag_to_section_and_click_opens() {
+    let mut app = fixture();
+    app.my_tasks.as_mut().unwrap().sections.push(Ref { gid: "s2".into(), name: "Do today".into() });
+    let _ = app.update(Message::SetMode(crate::ListMode::Board));
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click("Review PR").expect("card");
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::DragStart(g) if g == "t2")), "{msgs:?}");
+    apply(&mut app, msgs);
+    let _ = app.update(Message::DragOverSection("s2".into()));
+    let _ = app.update(Message::DragEnd);
+    assert_eq!(app.find_row("t2").unwrap().section_gid.as_deref(), Some("s2"));
+    // 움직이지 않고 놓으면 열림
+    let _ = app.update(Message::DragStart("t3".into()));
+    let _ = app.update(Message::DragEnd);
+    assert_eq!(app.tab().pane.as_deref(), Some("t3"));
+}
