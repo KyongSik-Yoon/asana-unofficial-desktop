@@ -22,5 +22,9 @@ Go 데몬(`asanad`: `cmd/`, `internal/`) + Rust iced UI(`asana-ui`: `ui/`). 계�
      (`hyprctl dispatch 'hl.dsp.window.move({ workspace = "<id>", follow = false, window = "address:<addr>" })'`).
      숨김 special 작업 공간은 다시 그려지지 않아 캡처가 깨지므로 쓰지 않는다.
   3. `<dir>/*.rgba` → `magick -size WxH -depth 8 rgba:f out.png`. 끝나면 `hyprctl output remove ASANATEST`.
-- 웹과의 일치도 검수는 Claude in Chrome 이 필요하므로 Code Mode 가 아닌 세션에서 한다
-  (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 claude --chrome`). 체크리스트: `docs/PARITY.md`.
+- iced `window::screenshot` 은 text_editor 내용(태스크 제목·설명)을 찍지 못한다. 그 화면은 `ASANA_UI_SHOT_CMD` 로 grim 을 써서
+  헤드리스 출력에서 창 영역만 찍는다(`hyprctl clients -j` 의 at/size). 헤드리스 출력은 배율이 2로 돌아가곤 하므로 캡처 전에 매번 scale=1 로 맞춘다.
+- 웹 비교: 전용 프로필 Chrome 을 `--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1` 로 띄워 CDP 로 뷰포트 1896×990 고정,
+  DOM 실측과 스크린샷을 asana-ui 캡처와 비교한다. 체크리스트·결과: `docs/PARITY.md`.
+- 쓰기 검증: `ASANA_UI_SCENARIO=write`(생성→제목→설명→댓글→완료), `ASANA_UI_SCENARIO=watch ASANA_UI_WATCH_TASK=<gid>`(웹 변경의 실시간 반영).
+  실제 계정에 쓰므로 이름이 `[asana-desktop 테스트]` 로 시작하는 작업만 만들고 끝나면 지운다.
