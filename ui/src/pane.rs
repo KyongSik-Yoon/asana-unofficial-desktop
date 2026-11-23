@@ -14,6 +14,53 @@ pub const COMMENT_ID: &str = "comment-editor";
 pub const NOTES_ID: &str = "notes-editor";
 pub const ASSIGNEE_ID: &str = "assignee-input";
 
+/// "Suggested people" 목록(패널 담당자 칸과 여러 개 선택 바가 같이 쓴다)
+pub fn assignee_dropdown<'a>(app: &'a App, p: &'a crate::AssigneePicker, permalink: String) -> Element<'a, Message> {
+    let pal = app.pal;
+    let s = app.s;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let gid = p.gid.clone();
+    let mut list = column![container(t(if ko { "추천 사용자" } else { "Suggested people" }, ty::SMALL, pal.text_weak, theme::regular())).padding([8, 12])];
+    match &p.results {
+        None => list = list.push(container(t(s.loading, ty::SMALL, pal.text_weak, theme::regular())).padding([6, 12])),
+        Some(users) => {
+            for u in users.iter().take(8) {
+                let pick = crate::ipc::UserRef { gid: u.gid.clone(), name: u.name.clone(), photo: u.photo.clone() };
+                list = list.push(
+                    button(
+                        row![
+                            app.avatar(&u.gid, &u.name, u.photo.as_deref(), 24.0),
+                            t(u.name.as_str(), ty::BODY, pal.text, theme::regular()),
+                            t(u.email.clone().unwrap_or_default(), ty::SMALL, pal.text_weak, theme::regular()),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::PickAssignee(gid.clone(), Some(pick)))
+                    .width(Length::Fill)
+                    .padding([8, 12])
+                    .style(row_style(pal.bg_hover, None)),
+                );
+            }
+        }
+    }
+    list = list.push(widgets::divider(pal.border));
+    list = list.push(
+        button(row![Icon::Users.view(14.0, pal.primary_text), t(if ko { "여러 명에게 배정" } else { "Assign to multiple people" }, ty::BODY, pal.primary_text, theme::regular())].spacing(8).align_y(Alignment::Center))
+            .on_press(Message::OpenUrl(permalink))
+            .width(Length::Fill)
+            .padding([10, 12])
+            .style(row_style(pal.bg_hover, None)),
+    );
+    let dropdown = container(list).width(Length::Fixed(450.0)).style(move |_| container::Style {
+        background: Some(Background::Color(pal.bg)),
+        border: Border { radius: 4.0.into(), width: 1.0, color: pal.border },
+        shadow: Shadow { color: pal.shadow, offset: iced::Vector::new(0.0, 6.0), blur_radius: 12.0 },
+        ..Default::default()
+    });
+    dropdown.into()
+}
+
 /// 담당자 칸(웹: 누르면 250×36 입력 + 450 폭 "Suggested people" 목록, × 는 해제)
 fn assignee_field<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     let pal = app.pal;
@@ -26,7 +73,7 @@ fn assignee_field<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         Some(a) => app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0),
         None => app.empty_avatar(24.0),
     };
-    let picker = app.assignee_picker.as_ref().filter(|p| p.gid == gid);
+    let picker = app.assignee_picker.as_ref().filter(|p| p.gid == gid && app.multi.len() < 2);
     let main: Element<Message> = match picker {
         Some(p) => {
             let input = container(
@@ -59,44 +106,7 @@ fn assignee_field<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
                 border: Border { radius: 6.0.into(), width: 2.0, color: pal.primary_bg },
                 ..Default::default()
             });
-            let mut list = column![container(t(if ko { "추천 사용자" } else { "Suggested people" }, ty::SMALL, pal.text_weak, theme::regular())).padding([8, 12])];
-            match &p.results {
-                None => list = list.push(container(t(s.loading, ty::SMALL, pal.text_weak, theme::regular())).padding([6, 12])),
-                Some(users) => {
-                    for u in users.iter().take(8) {
-                        let pick = crate::ipc::UserRef { gid: u.gid.clone(), name: u.name.clone(), photo: u.photo.clone() };
-                        list = list.push(
-                            button(
-                                row![
-                                    app.avatar(&u.gid, &u.name, u.photo.as_deref(), 24.0),
-                                    t(u.name.as_str(), ty::BODY, pal.text, theme::regular()),
-                                    t(u.email.clone().unwrap_or_default(), ty::SMALL, pal.text_weak, theme::regular()),
-                                ]
-                                .spacing(10)
-                                .align_y(Alignment::Center),
-                            )
-                            .on_press(Message::PickAssignee(gid.clone(), Some(pick)))
-                            .width(Length::Fill)
-                            .padding([8, 12])
-                            .style(row_style(pal.bg_hover, None)),
-                        );
-                    }
-                }
-            }
-            list = list.push(widgets::divider(pal.border));
-            list = list.push(
-                button(row![Icon::Users.view(14.0, pal.primary_text), t(if ko { "여러 명에게 배정" } else { "Assign to multiple people" }, ty::BODY, pal.primary_text, theme::regular())].spacing(8).align_y(Alignment::Center))
-                    .on_press(Message::OpenUrl(d.permalink_url.clone()))
-                    .width(Length::Fill)
-                    .padding([10, 12])
-                    .style(row_style(pal.bg_hover, None)),
-            );
-            let dropdown = container(list).width(Length::Fixed(450.0)).style(move |_| container::Style {
-                background: Some(Background::Color(pal.bg)),
-                border: Border { radius: 4.0.into(), width: 1.0, color: pal.border },
-                shadow: Shadow { color: pal.shadow, offset: iced::Vector::new(0.0, 6.0), blur_radius: 12.0 },
-                ..Default::default()
-            });
+            let dropdown = assignee_dropdown(app, p, d.permalink_url.clone());
             crate::popover::popover(input, Some(dropdown.into()), Message::CloseAssigneePicker).into()
         }
         None => button(

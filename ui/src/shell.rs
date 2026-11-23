@@ -37,6 +37,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .style(move |_| container::Style { background: Some(Background::Color(pal.nav_bg)), ..Default::default() });
 
     let mut layers: Vec<Element<Message>> = vec![base.into()];
+    if app.multi.len() > 1 && app.conn == Conn::Ready {
+        layers.push(crate::bulk::view(app));
+    }
+    if let Some(d) = app.dup.as_ref() {
+        layers.push(crate::ctxmenu::dialog(app, d));
+    }
     if app.search_open && app.conn == Conn::Ready {
         layers.push(crate::search::view(app));
     }

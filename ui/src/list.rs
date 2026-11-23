@@ -264,7 +264,7 @@ pub fn project_chip<'a>(app: &'a App, name: &str, color: Option<&str>) -> Elemen
 
 fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> Element<'a, Message> {
     let pal = app.pal;
-    let selected = app.tab().pane.as_deref() == Some(task.gid.as_str()) || app.tab().selected.as_deref() == Some(task.gid.as_str());
+    let selected = app.tab().pane.as_deref() == Some(task.gid.as_str()) || app.tab().selected.as_deref() == Some(task.gid.as_str()) || app.multi.contains(&task.gid);
     let name_color = if task.completed { pal.text_weak } else { pal.text };
     let renaming = app.renaming.as_ref().filter(|(g, _)| *g == task.gid).map(|(_, v)| v.as_str());
     let hovered = app.hovered.as_deref() == Some(task.gid.as_str());
@@ -386,17 +386,18 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> El
         r = r.push(space().width(TRAIL_COL));
     }
     let gid = task.gid.clone();
-    mouse_area(column![
+    let menu = (app.context_menu.as_deref() == Some(task.gid.as_str())).then(|| crate::ctxmenu::menu(app, &task.gid));
+    let row_el = mouse_area(column![
         button(r.height(Length::Fixed(ROW_H - 1.0)).align_y(Alignment::Center))
-            .on_press(Message::OpenTask(task.gid.clone()))
+            .on_press(Message::RowClick(task.gid.clone()))
             .padding(0)
             .width(Length::Fill)
             .style(row_style(pal.bg_hover, selected.then_some(pal.selected_bg))),
         widgets::divider(pal.border),
     ])
-    .on_enter(Message::Hover(Some(gid)))
-    .on_exit(Message::Hover(None))
-    .into()
+    .on_enter(Message::Hover(Some(gid.clone())))
+    .on_exit(Message::Hover(None));
+    crate::popover::context_area(row_el, menu, Message::OpenContextMenu(gid), Message::CloseContextMenu).into()
 }
 
 /// 펼친 하위 작업(웹: 30px 들여쓰기, 이름 칸 끝에 담당자 아바타, 마지막에 "Add subtask")

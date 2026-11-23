@@ -81,7 +81,7 @@ fn row_click_outside_name_opens_pane() {
     // 공개 범위 칸(행 버튼 안의 일반 텍스트)을 누른다
     ui.click(app.s.only_me).expect("visibility cell");
     let msgs: Vec<Message> = ui.into_messages().collect();
-    assert!(msgs.iter().any(|m| matches!(m, Message::OpenTask(_))), "got {msgs:?}");
+    assert!(msgs.iter().any(|m| matches!(m, Message::RowClick(_))), "got {msgs:?}");
 }
 
 fn key(app: &mut App, k: Key, mods: keyboard::Modifiers) {
@@ -365,4 +365,102 @@ fn expand_subtasks_shows_rows_and_add_subtask() {
     let _ = app.update(Message::ToggleSubtasks("t2".into()));
     let mut ui = sim(&app);
     assert!(ui.find("Check tests").is_err(), "collapsed again");
+}
+
+#[test]
+fn ctrl_click_multi_select_and_bulk_actions() {
+    let mut app = fixture();
+    let _ = app.update(Message::RowClick("t1".into())); // 일반 클릭: 패널 열림
+    assert_eq!(app.tab().pane.as_deref(), Some("t1"));
+    app.mods = keyboard::Modifiers::CTRL;
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(app.s.only_me).ok(); // 첫 행 공개 범위 칸(행 버튼)
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::RowClick(_))), "row click message: {msgs:?}");
+    let _ = app.update(Message::RowClick("t3".into()));
+    assert_eq!(app.multi, vec!["t1".to_string(), "t3".to_string()]);
+    assert_eq!(app.tab().pane.as_deref(), Some("t1"), "Ctrl+click must not open another pane");
+    app.mods = keyboard::Modifiers::empty();
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("2 tasks selected").is_ok(), "bulk bar");
+    }
+    // Ctrl+Enter: 선택 전체 완료
+    key(&mut app, Key::Named(Named::Enter), keyboard::Modifiers::CTRL);
+    assert!(app.find_row("t1").unwrap().completed && app.find_row("t3").unwrap().completed);
+    assert!(!app.find_row("t2").unwrap().completed);
+    // 마감일 일괄
+    let _ = app.update(Message::SetDue("t1".into(), Some("2026-12-01".into())));
+    assert_eq!(app.find_row("t3").unwrap().due_on.as_deref(), Some("2026-12-01"));
+    // Esc: 선택 해제
+    let _ = app.update(Message::CloseDuePicker);
+    let _ = app.update(Message::ClosePane);
+    key(&mut app, Key::Named(Named::Escape), keyboard::Modifiers::empty());
+    assert!(app.multi.is_empty());
+}
+
+#[test]
+fn shift_click_selects_range() {
+    let mut app = fixture();
+    key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::empty()); // t1
+    app.mods = keyboard::Modifiers::SHIFT;
+    let _ = app.update(Message::RowClick("t3".into()));
+    assert_eq!(app.multi, vec!["t1".to_string(), "t2".to_string(), "t3".to_string()]);
+}
+
+fn right_click_on(ui: &mut Simulator<'_, Message>, text: &str) {
+    let target = ui.find(text).expect("target");
+    let b = target.visible_bounds().expect("visible");
+    ui.point_at(b.center());
+    ui.simulate([
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Right)),
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Right)),
+    ]);
+}
+
+#[test]
+fn right_click_menu_and_duplicate_dialog() {
+    let mut app = fixture();
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        right_click_on(&mut ui, "Review PR");
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenContextMenu(g) if g == "t2")), "{msgs:?}");
+    apply(&mut app, msgs);
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        for label in ["Create follow-up task", "Open task details", "Copy task link", "Delete task"] {
+            assert!(ui.find(label).is_ok(), "menu item {label}");
+        }
+        ui.click("Duplicate task").expect("duplicate");
+        ui.into_messages().collect()
+    };
+    apply(&mut app, msgs);
+    assert!(app.context_menu.is_none());
+    let d = app.dup.as_ref().expect("dialog");
+    assert_eq!(d.name, "Duplicate of Review PR");
+    assert!(!d.include[5] && !d.include[7], "collaborators/due date unchecked by default");
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click("Parent task").expect("checkbox");
+        ui.click("Create new task").expect("submit");
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::DupToggle(9))), "{msgs:?}");
+    assert!(!msgs.iter().any(|m| matches!(m, Message::DupClose)), "clicks inside the modal must not close it: {msgs:?}");
+    assert!(msgs.iter().any(|m| matches!(m, Message::DupSubmit)), "{msgs:?}");
+    apply(&mut app, msgs);
+    assert!(!app.dup.as_ref().unwrap().include[9]);
+    assert!(app.dup.as_ref().unwrap().busy);
+}
+
+#[test]
+fn escape_closes_context_menu() {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenContextMenu("t1".into()));
+    key(&mut app, Key::Named(Named::Escape), keyboard::Modifiers::empty());
+    assert!(app.context_menu.is_none());
 }

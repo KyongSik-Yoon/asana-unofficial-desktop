@@ -175,3 +175,116 @@ impl<Message: Clone> overlay::Overlay<Message, iced::Theme, iced::Renderer> for 
         self.content.as_widget_mut().operate(self.tree, layout, renderer, operation);
     }
 }
+
+/// 우클릭한 지점에 메뉴를 띄우는 영역(웹 작업 행 우클릭 메뉴)
+pub struct ContextArea<'a, Message> {
+    base: Element<'a, Message>,
+    menu: Element<'a, Message>,
+    open: bool,
+    on_open: Message,
+    on_dismiss: Message,
+}
+
+pub fn context_area<'a, Message: 'a>(
+    base: impl Into<Element<'a, Message>>,
+    menu: Option<Element<'a, Message>>,
+    on_open: Message,
+    on_dismiss: Message,
+) -> ContextArea<'a, Message> {
+    let open = menu.is_some();
+    ContextArea { base: base.into(), menu: menu.unwrap_or_else(|| iced::widget::space().into()), open, on_open, on_dismiss }
+}
+
+#[derive(Default)]
+struct ContextState {
+    at: Point,
+}
+
+impl<'a, Message: Clone + 'a> Widget<Message, iced::Theme, iced::Renderer> for ContextArea<'a, Message> {
+    fn tag(&self) -> widget::tree::Tag {
+        widget::tree::Tag::of::<ContextState>()
+    }
+    fn state(&self) -> widget::tree::State {
+        widget::tree::State::new(ContextState::default())
+    }
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.base), Tree::new(&self.menu)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&[self.base.as_widget(), self.menu.as_widget()]);
+    }
+    fn size(&self) -> Size<Length> {
+        self.base.as_widget().size()
+    }
+    fn size_hint(&self) -> Size<Length> {
+        self.base.as_widget().size_hint()
+    }
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        self.base.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
+    }
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.base.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+        if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) = event
+            && let Some(p) = cursor.position_over(layout.bounds())
+        {
+            tree.state.downcast_mut::<ContextState>().at = p;
+            shell.publish(self.on_open.clone());
+            shell.capture_event();
+        }
+    }
+    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &iced::Renderer) -> mouse::Interaction {
+        self.base.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+    fn draw(&self, tree: &Tree, renderer: &mut iced::Renderer, theme: &iced::Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
+        self.base.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+    }
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &iced::Renderer, operation: &mut dyn widget::Operation) {
+        self.base.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+    }
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        let at = tree.state.downcast_ref::<ContextState>().at;
+        let mut children = tree.children.iter_mut();
+        let base_tree = children.next().unwrap();
+        let menu_tree = children.next().unwrap();
+        let base = self.base.as_widget_mut().overlay(base_tree, layout, renderer, viewport, translation);
+        let menu = if self.open {
+            Some(overlay::Element::new(Box::new(PopOverlay {
+                anchor: Rectangle { x: at.x + translation.x, y: at.y + translation.y, width: 0.0, height: 0.0 },
+                content: &mut self.menu,
+                tree: menu_tree,
+                on_dismiss: Some(self.on_dismiss.clone()),
+                gap: 2.0,
+            })))
+        } else {
+            None
+        };
+        if base.is_some() || menu.is_some() {
+            Some(overlay::Group::with_children(base.into_iter().chain(menu).collect()).overlay())
+        } else {
+            None
+        }
+    }
+}
+
+impl<'a, Message: Clone + 'a> From<ContextArea<'a, Message>> for Element<'a, Message> {
+    fn from(c: ContextArea<'a, Message>) -> Self {
+        Element::new(c)
+    }
+}

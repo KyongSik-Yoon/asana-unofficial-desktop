@@ -10,6 +10,8 @@ mod pages;
 mod pane;
 mod picker;
 mod popover;
+mod bulk;
+mod ctxmenu;
 mod search;
 mod shell;
 mod session;
@@ -170,6 +172,14 @@ pub struct App {
     pub assignee_picker: Option<AssigneePicker>,
     /// 열린 마감일 선택 팝오버
     pub due_picker: Option<picker::DuePicker>,
+    /// 우클릭 메뉴가 열린 작업
+    pub context_menu: Option<String>,
+    /// 복제 대화상자
+    pub dup: Option<ctxmenu::DupDialog>,
+    /// 여러 개 선택(Ctrl+클릭, Shift+↑/↓). 2개 이상이면 아래 일괄 작업 바
+    pub multi: Vec<String>,
+    /// 현재 눌린 수식키(행 클릭이 Ctrl/Shift 와 함께인지 판단)
+    pub mods: keyboard::Modifiers,
     /// Tab 을 누르고 있는 동안(Tab 조합 단축키)
     tab_down: bool,
     pub search: String,
@@ -230,6 +240,23 @@ pub enum Message {
     SearchPickProject(String, String),
     /// Ctrl+↑/↓ (같은 섹션 안), Ctrl+Shift+↑/↓ (이웃 섹션)
     MoveSelected { dir: i32, across: bool },
+    /// 목록 행 클릭(Ctrl: 선택 토글, Shift: 범위 선택, 그 외: 패널 열기)
+    RowClick(String),
+    OpenContextMenu(String),
+    CloseContextMenu,
+    CtxDuplicate(String),
+    CtxNewTab(String),
+    CtxCopyLink(String),
+    CtxDelete(String),
+    DupName(String),
+    DupToggle(usize),
+    DupSubmit,
+    DupClose,
+    Duplicated(String, Result<ipc::TaskRow, String>),
+    Modifiers(keyboard::Modifiers),
+    ClearMulti,
+    BulkAssignee,
+    BulkDue,
     ToggleSubtasks(String),
     /// Tab+1..9: 내 작업 N 번째 섹션으로
     MoveToSection(usize),
@@ -313,6 +340,10 @@ impl App {
             renaming: None,
             hovered: None,
             tab_down: false,
+            multi: Vec::new(),
+            context_menu: None,
+            dup: None,
+            mods: keyboard::Modifiers::empty(),
             due_picker: None,
             assignee_picker: None,
             search_open: false,
@@ -917,6 +948,13 @@ impl App {
                 }
                 None => Task::none(),
             },
+            Message::DeleteSelected if self.multi.len() > 1 => {
+                let targets = std::mem::take(&mut self.multi);
+                Task::batch(targets.into_iter().map(|g| {
+                    let gg = g.clone();
+                    Task::perform(ipc::delete_task(g), move |r| Message::Deleted(gg.clone(), r))
+                }).collect::<Vec<_>>())
+            }
             Message::DeleteSelected => match self.target_task() {
                 Some(g) => {
                     let gg = g.clone();
@@ -976,6 +1014,143 @@ impl App {
                 };
                 self.move_task(gid, section, before, after)
             }
+            Message::Modifiers(m) => {
+                self.mods = m;
+                Task::none()
+            }
+            Message::RowClick(gid) => {
+                if self.mods.control() {
+                    // 웹: Ctrl+클릭은 패널을 열지 않고 선택만 토글
+                    if self.multi.is_empty()
+                        && let Some(cur) = self.tab().selected.clone()
+                        && cur != gid
+                    {
+                        self.multi.push(cur);
+                    }
+                    if let Some(i) = self.multi.iter().position(|g| *g == gid) {
+                        self.multi.remove(i);
+                    } else {
+                        self.multi.push(gid.clone());
+                    }
+                    self.tab_mut().selected = Some(gid);
+                    Task::none()
+                } else if self.mods.shift() {
+                    let order = self.visible_order();
+                    let anchor = self.tab().selected.clone().and_then(|a| order.iter().position(|g| *g == a));
+                    if let (Some(a), Some(b)) = (anchor, order.iter().position(|g| *g == gid)) {
+                        let (lo, hi) = (a.min(b), a.max(b));
+                        self.multi = order[lo..=hi].to_vec();
+                    }
+                    Task::none()
+                } else {
+                    self.multi.clear();
+                    self.update(Message::OpenTask(gid))
+                }
+            }
+            Message::OpenContextMenu(gid) => {
+                self.tab_mut().selected = Some(gid.clone());
+                self.context_menu = Some(gid);
+                Task::none()
+            }
+            Message::CloseContextMenu => {
+                self.context_menu = None;
+                Task::none()
+            }
+            Message::CtxDuplicate(gid) => {
+                self.context_menu = None;
+                let name = self.find_row(&gid).map(|t| t.name.clone()).or_else(|| self.details.get(&gid).map(|d| d.row.name.clone())).unwrap_or_default();
+                let prefix = if self.lang == i18n::Lang::Ko { "복제본: " } else { "Duplicate of " };
+                self.dup = Some(ctxmenu::DupDialog { gid, name: format!("{prefix}{name}"), include: ctxmenu::DUP_INCLUDE.map(|x| x.3), busy: false });
+                Task::batch([iced::widget::operation::focus(ctxmenu::DUP_NAME_ID), iced::widget::operation::select_all(ctxmenu::DUP_NAME_ID)])
+            }
+            Message::CtxNewTab(gid) => {
+                self.context_menu = None;
+                let page = self.tab().page.clone();
+                let flush = self.flush_draft();
+                let mut tab = Tab::new(page);
+                tab.pane = Some(gid.clone());
+                tab.selected = Some(gid);
+                self.tabs.insert(self.active + 1, tab);
+                self.active += 1;
+                Task::batch([flush, self.after_tab_switch()])
+            }
+            Message::CtxCopyLink(gid) => {
+                self.context_menu = None;
+                let url = self.details.get(&gid).map(|d| d.permalink_url.clone()).filter(|u| !u.is_empty()).unwrap_or_else(|| format!("https://app.asana.com/0/0/{gid}/f"));
+                self.toast = Some(url.clone());
+                Task::batch([iced::clipboard::write(url), Task::perform(tokio::time::sleep(Duration::from_secs(3)), |_| Message::DismissToast)])
+            }
+            Message::CtxDelete(gid) => {
+                self.context_menu = None;
+                let gg = gid.clone();
+                Task::perform(ipc::delete_task(gid), move |r| Message::Deleted(gg.clone(), r))
+            }
+            Message::DupName(v) => {
+                if let Some(d) = self.dup.as_mut() {
+                    d.name = v;
+                }
+                Task::none()
+            }
+            Message::DupToggle(i) => {
+                if let Some(d) = self.dup.as_mut()
+                    && i < d.include.len()
+                {
+                    d.include[i] = !d.include[i];
+                }
+                Task::none()
+            }
+            Message::DupClose => {
+                self.dup = None;
+                Task::none()
+            }
+            Message::DupSubmit => {
+                let Some(d) = self.dup.as_mut() else { return Task::none() };
+                if d.busy || d.name.trim().is_empty() {
+                    return Task::none();
+                }
+                d.busy = true;
+                let include: Vec<&'static str> = ctxmenu::DUP_INCLUDE.iter().zip(d.include).filter(|(_, on)| *on).map(|(x, _)| x.2).collect();
+                let (gid, name) = (d.gid.clone(), d.name.trim().to_string());
+                let g = gid.clone();
+                Task::perform(ipc::duplicate_task(gid, name, include), move |r| Message::Duplicated(g.clone(), r))
+            }
+            Message::Duplicated(orig, r) => {
+                self.dup = None;
+                match r {
+                    Ok(row) => {
+                        let page = self.tab().page.clone();
+                        let list = match &page {
+                            Page::Project { gid, .. } => self.projects.get_mut(gid),
+                            _ => self.my_tasks.as_mut(),
+                        };
+                        if let Some(l) = list {
+                            let at = l.tasks.iter().position(|t| t.gid == orig).map(|i| i + 1).unwrap_or(0);
+                            l.tasks.insert(at, row);
+                        }
+                        self.toast = Some(self.s.created_task.to_string());
+                        Task::perform(tokio::time::sleep(Duration::from_secs(4)), |_| Message::DismissToast)
+                    }
+                    Err(e) => {
+                        self.error = Some(e);
+                        Task::none()
+                    }
+                }
+            }
+            Message::ClearMulti => {
+                self.multi.clear();
+                Task::none()
+            }
+            Message::BulkAssignee => match self.multi.first().cloned() {
+                Some(g) => {
+                    self.assignee_picker = Some(AssigneePicker { gid: g, ..Default::default() });
+                    Task::batch([self.fetch_assignees(), iced::widget::operation::focus(pane::ASSIGNEE_ID)])
+                }
+                None => Task::none(),
+            },
+            Message::BulkDue => match self.multi.first().cloned() {
+                Some(g) => self.update(Message::OpenDuePicker(g, picker::Anchor::Bulk)),
+                None => Task::none(),
+            },
             Message::ToggleSubtasks(gid) => {
                 if !self.expanded.remove(&gid) {
                     self.expanded.insert(gid.clone());
@@ -1037,6 +1212,13 @@ impl App {
                 self.assignee_picker = None;
                 Task::none()
             }
+            Message::PickAssignee(gid, user) if self.multi.len() > 1 && self.multi.contains(&gid) => {
+                self.assignee_picker = None;
+                let targets = std::mem::take(&mut self.multi);
+                let tasks: Vec<_> = targets.iter().map(|g| self.update(Message::PickAssignee(g.clone(), user.clone()))).collect();
+                self.multi = targets;
+                Task::batch(tasks)
+            }
             Message::PickAssignee(gid, user) => {
                 self.assignee_picker = None;
                 self.set_assignee_everywhere(&gid, user.clone());
@@ -1060,6 +1242,14 @@ impl App {
             Message::CloseDuePicker => {
                 self.due_picker = None;
                 Task::none()
+            }
+            Message::SetDue(gid, value) if self.multi.len() > 1 && self.multi.contains(&gid) => {
+                self.due_picker = None;
+                // 개별 적용 중에는 선택을 비워 이 분기에 다시 들어오지 않게 한다
+                let targets = std::mem::take(&mut self.multi);
+                let tasks: Vec<_> = targets.iter().map(|g| self.update(Message::SetDue(g.clone(), value.clone()))).collect();
+                self.multi = targets;
+                Task::batch(tasks)
             }
             Message::SetDue(gid, value) => {
                 self.due_picker = None;
@@ -1372,8 +1562,22 @@ impl App {
                         Some(g) => self.update(Message::OpenAssigneePicker(g)),
                         None => Task::none(),
                     },
-                    "board" if self.assignee_picker.is_some() => {
+                    "multi-select" => {
                         self.assignee_picker = None;
+                        let _ = self.update(Message::ClosePane);
+                        self.multi = self.my_tasks.as_ref().map(|l| l.tasks.iter().take(3).map(|t| t.gid.clone()).collect()).unwrap_or_default();
+                        Task::none()
+                    }
+                    "dup-dialog" => match self.multi.get(1).cloned() {
+                        Some(g) => {
+                            self.multi.clear();
+                            self.update(Message::CtxDuplicate(g))
+                        }
+                        None => Task::none(),
+                    },
+                    "board" if self.assignee_picker.is_some() || self.dup.is_some() => {
+                        self.assignee_picker = None;
+                        self.dup = None;
                         let close = self.update(Message::ClosePane);
                         self.tab_mut().mode = ListMode::Board;
                         close
@@ -1517,6 +1721,21 @@ impl App {
         }
         if !captured && !m.control() && !m.alt() {
             match key.as_ref() {
+                keyboard::Key::Named(Named::ArrowUp | Named::ArrowDown) if m.shift() => {
+                    let dir = if matches!(key.as_ref(), keyboard::Key::Named(Named::ArrowUp)) { -1 } else { 1 };
+                    if self.multi.is_empty()
+                        && let Some(cur) = self.tab().selected.clone()
+                    {
+                        self.multi.push(cur);
+                    }
+                    let _ = self.update(Message::MoveSelection(dir));
+                    if let Some(g) = self.tab().selected.clone()
+                        && !self.multi.contains(&g)
+                    {
+                        self.multi.push(g);
+                    }
+                    return Task::none();
+                }
                 keyboard::Key::Named(Named::ArrowUp) => return self.update(Message::MoveSelection(-1)),
                 keyboard::Key::Named(Named::ArrowDown) => return self.update(Message::MoveSelection(1)),
                 // 웹: 선택된 작업에서 Enter → 바로 아래 새 작업
@@ -1538,6 +1757,10 @@ impl App {
             && let Some(g) = self.target_task()
         {
             let done = self.details.get(&g).map(|d| d.row.completed).or_else(|| self.find_row(&g).map(|t| t.completed)).unwrap_or(false);
+            if self.multi.len() > 1 {
+                let targets = self.multi.clone();
+                return Task::batch(targets.into_iter().map(|t| self.update(Message::ToggleComplete(t, !done))).collect::<Vec<_>>());
+            }
             return self.update(Message::ToggleComplete(g, !done));
         }
         match key.as_ref() {
@@ -1550,7 +1773,13 @@ impl App {
             keyboard::Key::Named(Named::PageDown) if m.control() && m.shift() => self.update(Message::MoveTab(1)),
             keyboard::Key::Named(Named::PageUp) if m.control() && m.shift() => self.update(Message::MoveTab(-1)),
             keyboard::Key::Named(Named::Escape) => {
-                if self.search_open {
+                if self.dup.is_some() {
+                    self.dup = None;
+                    Task::none()
+                } else if self.context_menu.is_some() {
+                    self.context_menu = None;
+                    Task::none()
+                } else if self.search_open {
                     self.search_open = false;
                     Task::none()
                 } else if self.assignee_picker.is_some() {
@@ -1558,6 +1787,9 @@ impl App {
                     Task::none()
                 } else if self.due_picker.is_some() {
                     self.due_picker = None;
+                    Task::none()
+                } else if !self.multi.is_empty() {
+                    self.multi.clear();
                     Task::none()
                 } else if self.renaming.is_some() {
                     self.renaming = None;
@@ -1619,6 +1851,7 @@ impl App {
             event::listen_with(|ev, status, _| match ev {
                 Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
                 Event::Keyboard(keyboard::Event::KeyReleased { key: keyboard::Key::Named(keyboard::key::Named::Tab), .. }) => Some(Message::TabKey(false)),
+                Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
                 Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                     use keyboard::key::Named;
                     let captured = status == event::Status::Captured;

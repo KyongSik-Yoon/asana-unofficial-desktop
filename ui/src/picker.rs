@@ -13,6 +13,8 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shado
 pub enum Anchor {
     Row,
     Pane,
+    /// 여러 개 선택 바의 달력 버튼
+    Bulk,
 }
 
 #[derive(Debug, Clone, PartialEq)]

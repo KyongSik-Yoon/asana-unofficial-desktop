@@ -30,6 +30,9 @@ type fake struct {
 	ctFail   int32        // GET /custom_types/{gid} answers 500 when set
 	ta       []url.Values // GET /workspaces/*/typeahead queries (raw-decoded), in arrival order
 	taRaw    []string
+	dupBody  string // last POST /tasks/t1/duplicate body
+	dupPend  int32  // GET /jobs/j1 answers in_progress this many times before succeeded (-1 = forever, -2 = failed)
+	jobPolls int32
 }
 
 func (f *fake) count(k string) int {
@@ -114,6 +117,37 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 		f.posts = append(f.posts, r.URL.Path+" "+string(b))
 		f.mu.Unlock()
 		data(w, `{}`)
+	})
+	mux.HandleFunc("POST /tasks/t1/duplicate", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.dupBody = string(b)
+		f.mu.Unlock()
+		if r.URL.Query().Get("opt_fields") != "status,new_task.gid" {
+			t.Errorf("duplicate opt_fields: %q", r.URL.RawQuery)
+		}
+		data(w, `{"gid":"j1","status":"not_started","new_task":null}`)
+	})
+	mux.HandleFunc("GET /jobs/j1", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("opt_fields") != "status,new_task.gid" {
+			t.Errorf("jobs opt_fields: %q", r.URL.RawQuery)
+		}
+		n := atomic.AddInt32(&f.jobPolls, 1)
+		p := atomic.LoadInt32(&f.dupPend)
+		switch {
+		case p == -2:
+			data(w, `{"gid":"j1","status":"failed","new_task":null}`)
+		case p == -1 || n <= p:
+			data(w, `{"gid":"j1","status":"in_progress","new_task":null}`)
+		default:
+			data(w, `{"gid":"j1","status":"succeeded","new_task":{"gid":"n2"}}`)
+		}
+	})
+	mux.HandleFunc("GET /tasks/n2", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Query().Get("opt_fields"), "assignee_section.gid") {
+			t.Errorf("task row fields missing: %q", r.URL.RawQuery)
+		}
+		data(w, `{"gid":"n2","name":"Copy","assignee_section":{"gid":"s2"},"custom_type":{"gid":"ct1"},"custom_type_status_option":{"name":"On hold","color":"none"}}`)
 	})
 	mux.HandleFunc("GET /projects/p1", func(w http.ResponseWriter, r *http.Request) {
 		data(w, `{"gid":"p1","name":"P","color":"dark-red","permalink_url":"u"}`)
@@ -802,5 +836,72 @@ func TestTypeaheadCountClampAndValidation(t *testing.T) {
 	}
 	if strings.Join(got, ",") != "20,1,7" { // 0 and -5 both clamp to 1 and share one cache entry {
 		t.Fatalf("clamped counts: %v", got)
+	}
+}
+
+func TestDuplicateTask(t *testing.T) {
+	f, s, api := newTestServer(t)
+	s.dupBackoff = 5 * time.Millisecond
+	atomic.StoreInt32(&f.dupPend, 2)
+	getJSON(t, api.URL+"/v1/my-tasks", nil)
+	getJSON(t, api.URL+"/v1/projects/p1", nil)
+	code, b := doReq(t, "POST", api.URL+"/v1/tasks/t1/duplicate", `{"name":"Copy"}`)
+	if code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+	var row TaskRow
+	if err := json.Unmarshal([]byte(b), &row); err != nil {
+		t.Fatal(err)
+	}
+	if row.GID != "n2" || row.Name != "Copy" || row.SectionGID == nil || *row.SectionGID != "s2" ||
+		row.CustomStatus == nil || row.CustomStatus.Name != "On hold" || row.CustomStatus.Abbr == "" {
+		t.Fatalf("%+v", row)
+	}
+	if n := atomic.LoadInt32(&f.jobPolls); n != 3 {
+		t.Fatalf("job polls = %d, want 3", n)
+	}
+	f.mu.Lock()
+	body := f.dupBody
+	f.mu.Unlock()
+	want := `{"data":{"include":["notes","assignee","subtasks","attachments","tags","projects","dependencies","parent"],"name":"Copy"}}`
+	if body != want {
+		t.Fatalf("body %s", body)
+	}
+	getJSON(t, api.URL+"/v1/my-tasks", nil)
+	getJSON(t, api.URL+"/v1/projects/p1", nil)
+	if f.count("GET /user_task_lists/L1/tasks") != 2 || f.count("GET /projects/p1") != 2 {
+		t.Fatal("caches not invalidated")
+	}
+	if code, _ := doReq(t, "POST", api.URL+"/v1/tasks/t1/duplicate", `{"name":" "}`); code != 400 {
+		t.Fatalf("empty name: %d", code)
+	}
+	if code, _ := doReq(t, "POST", api.URL+"/v1/tasks/t1/duplicate", `{"name":"X","include":["notes","bogus"]}`); code != 400 {
+		t.Fatalf("bad include: %d", code)
+	}
+	// 대화상자에서 고른 include 가 그대로 간다
+	if code, b := doReq(t, "POST", api.URL+"/v1/tasks/t1/duplicate", `{"name":"Copy2","include":["notes","dates"]}`); code != 200 {
+		t.Fatalf("custom include: %d %s", code, b)
+	}
+	f.mu.Lock()
+	body = f.dupBody
+	f.mu.Unlock()
+	if body != `{"data":{"include":["notes","dates"],"name":"Copy2"}}` {
+		t.Fatalf("custom body %s", body)
+	}
+}
+
+func TestDuplicateTaskTimeoutAndFailure(t *testing.T) {
+	f, s, api := newTestServer(t)
+	s.dupBackoff, s.dupTimeout = 5*time.Millisecond, 80*time.Millisecond
+	atomic.StoreInt32(&f.dupPend, -1)
+	code, b := doReq(t, "POST", api.URL+"/v1/tasks/t1/duplicate", `{"name":"Copy"}`)
+	var eb errBody
+	if json.Unmarshal([]byte(b), &eb) != nil || code != 504 || eb.Status != 504 || eb.Error == "" {
+		t.Fatalf("timeout: %d %s", code, b)
+	}
+	atomic.StoreInt32(&f.dupPend, -2)
+	code, b = doReq(t, "POST", api.URL+"/v1/tasks/t1/duplicate", `{"name":"Copy"}`)
+	if json.Unmarshal([]byte(b), &eb) != nil || code != 502 || eb.Status != 502 {
+		t.Fatalf("failed: %d %s", code, b)
 	}
 }

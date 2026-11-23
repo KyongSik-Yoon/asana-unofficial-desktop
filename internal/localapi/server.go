@@ -63,6 +63,8 @@ type Server struct {
 	eventsEvery time.Duration
 	sigEvery    time.Duration
 	heartbeat   time.Duration
+	dupTimeout  time.Duration // max wait for a duplicate-task job
+	dupBackoff  time.Duration // first job poll interval (grows x1.5 up to dupBackoffMax)
 }
 
 type cachedImage struct {
@@ -88,6 +90,8 @@ func New(ac *asana.Client, workspaceGID string) *Server {
 		eventsEvery: 15 * time.Second,
 		sigEvery:    60 * time.Second,
 		heartbeat:   25 * time.Second,
+		dupTimeout:  10 * time.Second,
+		dupBackoff:  300 * time.Millisecond,
 	}
 	s.imgClient = &http.Client{
 		Timeout: 20 * time.Second,
@@ -127,6 +131,7 @@ func (s *Server) Handler() http.Handler {
 	v1("DELETE /v1/tasks/{gid}", s.handleDeleteTask)
 	v1("POST /v1/tasks", s.handleCreateTask)
 	v1("POST /v1/tasks/{gid}/move", s.handleMoveTask)
+	v1("POST /v1/tasks/{gid}/duplicate", s.handleDuplicateTask)
 	v1("POST /v1/tasks/{gid}/comments", s.handleComment)
 	v1("GET /v1/typeahead", s.handleTypeahead)
 	v1("GET /v1/inbox", s.handleInbox)
@@ -741,6 +746,104 @@ func (s *Server) handleMoveTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// duplicateInclude is the documented set of POST /tasks/{gid}/duplicate "include" values that the web
+// "Duplicate task" dialog copies by default (dependencies is left out).
+// 웹 "Duplicate task" 대화상자의 기본 체크(설명·담당자·하위작업·첨부·태그·프로젝트·종속성·상위작업; 협업자·마감일은 해제)
+var duplicateInclude = []string{"notes", "assignee", "subtasks", "attachments", "tags", "projects", "dependencies", "parent"}
+
+// Asana duplicate API 가 받는 include 값
+var duplicateAllowed = map[string]bool{"assignee": true, "attachments": true, "dates": true, "dependencies": true, "followers": true, "notes": true, "parent": true, "projects": true, "subtasks": true, "tags": true}
+
+const dupBackoffMax = time.Second
+
+// handleDuplicateTask duplicates a task (async Asana job), waits for the job and returns the new task row.
+func (s *Server) handleDuplicateTask(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	var body struct {
+		Name    string    `json:"name"`
+		Include *[]string `json:"include"`
+	}
+	if err := decodeBody(r, &body); err != nil || strings.TrimSpace(body.Name) == "" {
+		badRequest(w, "name is required")
+		return
+	}
+	include := duplicateInclude
+	if body.Include != nil {
+		include = *body.Include
+		for _, v := range include {
+			if !duplicateAllowed[v] {
+				badRequest(w, "unknown include value: "+v)
+				return
+			}
+		}
+	}
+	ctx := r.Context()
+	var job struct {
+		GID     string `json:"gid"`
+		Status  string `json:"status"`
+		NewTask *aRef  `json:"new_task"`
+	}
+	jobQ := url.Values{"opt_fields": {"status,new_task.gid"}}
+	err := s.ac.Post(ctx, "/tasks/"+url.PathEscape(gid)+"/duplicate", jobQ,
+		map[string]any{"name": body.Name, "include": include}, &job)
+	s.invalidateMutation("") // also on error: state is unknown
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	pctx, cancel := context.WithTimeout(ctx, s.dupTimeout)
+	defer cancel()
+	wait := s.dupBackoff
+	for job.Status != "succeeded" || job.NewTask == nil || job.NewTask.GID == "" {
+		if job.Status == "failed" {
+			writeJSON(w, http.StatusBadGateway, errBody{"duplicate job failed", http.StatusBadGateway})
+			return
+		}
+		select {
+		case <-time.After(wait):
+		case <-pctx.Done():
+			if ctx.Err() != nil {
+				writeErr(w, ctx.Err())
+			} else {
+				writeJSON(w, http.StatusGatewayTimeout, errBody{"duplicate job timed out", http.StatusGatewayTimeout})
+			}
+			return
+		}
+		if wait = wait * 3 / 2; wait > dupBackoffMax {
+			wait = dupBackoffMax
+		}
+		if job.GID == "" {
+			writeJSON(w, http.StatusBadGateway, errBody{"duplicate job has no gid", http.StatusBadGateway})
+			return
+		}
+		if err := s.ac.Get(pctx, "/jobs/"+url.PathEscape(job.GID), jobQ, &job); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				writeJSON(w, http.StatusGatewayTimeout, errBody{"duplicate job timed out", http.StatusGatewayTimeout})
+				return
+			}
+			writeErr(w, err)
+			return
+		}
+	}
+	var t aTask
+	if err := s.ac.Get(ctx, "/tasks/"+url.PathEscape(job.NewTask.GID), url.Values{"opt_fields": {taskRowFields}}, &t); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.invalidateMutation(t.GID)
+	sec := myTaskSection(t)
+	if sec == nil {
+		for _, m := range t.Memberships {
+			if m.Section != nil && m.Section.GID != "" {
+				g := m.Section.GID
+				sec = &g
+				break
+			}
+		}
+	}
+	writeJSON(w, 200, toRow(t, sec, s.customTypeOptions(ctx, []aTask{t})))
 }
 
 func (s *Server) handleComment(w http.ResponseWriter, r *http.Request) {

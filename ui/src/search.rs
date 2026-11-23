@@ -204,7 +204,7 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
     // 바깥 클릭 → 닫기(웹)
     iced::widget::stack![
         mouse_area(container(space()).width(Length::Fill).height(Length::Fill)).on_press(Message::CloseSearch),
-        container(mouse_area(panel)).padding(Padding { top: crate::shell::TAB_BAR_H, left: ((app.width - 540.0) / 2.0 - 16.0).max(0.0), ..Padding::ZERO }),
+        container(mouse_area(panel).on_press(Message::Noop)).padding(Padding { top: crate::shell::TAB_BAR_H, left: ((app.width - 540.0) / 2.0 - 16.0).max(0.0), ..Padding::ZERO }),
     ]
     .into()
 }

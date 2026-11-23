@@ -566,6 +566,11 @@ pub async fn move_task(gid: String, section_gid: String, insert_before: Option<S
     request("POST", &format!("/v1/tasks/{}/move", enc(&gid)), Some(&bytes)).await.map(|_| ())
 }
 
+pub async fn duplicate_task(gid: String, name: String, include: Vec<&'static str>) -> Result<TaskRow, String> {
+    let body = serde_json::to_vec(&serde_json::json!({ "name": name, "include": include })).map_err(|e| e.to_string())?;
+    json("POST", &format!("/v1/tasks/{}/duplicate", enc(&gid)), Some(&body)).await
+}
+
 pub async fn delete_task(gid: String) -> Result<(), String> {
     request("DELETE", &format!("/v1/tasks/{}", enc(&gid)), None).await.map(|_| ())
 }
