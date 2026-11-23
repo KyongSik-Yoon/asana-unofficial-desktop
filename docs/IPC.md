@@ -44,8 +44,9 @@ Notification { gid, created_at, is_read, created_by: UserRef|null, story_resourc
 | GET /v1/my-tasks?workspace= | `{list_gid, sections:[Ref], tasks:[TaskRow]}` (미완료 + 최근 완료) |
 | GET /v1/projects/{gid} | `{gid, name, color, icon, sections:[Ref], tasks:[TaskRow], permalink_url}` |
 | GET /v1/tasks/{gid} | TaskDetail |
-| PATCH /v1/tasks/{gid} | body `{completed?, name?, notes?, due_on?}` (due_on "" = 지움) → TaskDetail |
-| POST /v1/tasks | body `{workspace, name, section_gid?, project_gid?, assignee_me: bool}` → TaskRow |
+| PATCH /v1/tasks/{gid} | body `{completed?, name?, notes?, due_on?, due_at?, start_on?, assignee?, liked?}` (due_on/due_at/start_on "" = 지움; due_at 은 RFC3339, 아니면 400; assignee "me" \| "" = 해제 \| user gid; liked: bool — Asana `liked` 는 PUT /tasks 에서 쓰기 가능) → TaskDetail |
+| DELETE /v1/tasks/{gid} | → `{ok:true}` (캐시 무효화) |
+| POST /v1/tasks | body `{workspace, name, section_gid?, project_gid?, assignee_me: bool, insert_after?, insert_before?}` → TaskRow (insert_* 는 task gid, section_gid 필수·서로 배타, 위반 시 400; 생성 후 POST /sections/{section_gid}/addTask 로 위치 지정) |
 | POST /v1/tasks/{gid}/comments | body `{text}` → Story |
 | GET /v1/inbox?workspace= | `{notifications:[Notification]}` (최대 50) |
 | POST /v1/inbox/read | body `{gids:[...]}` → `{ok}` |

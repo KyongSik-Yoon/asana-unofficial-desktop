@@ -122,6 +122,7 @@ func (s *Server) Handler() http.Handler {
 	v1("GET /v1/projects/{gid}", s.handleProject)
 	v1("GET /v1/tasks/{gid}", s.handleTask)
 	v1("PATCH /v1/tasks/{gid}", s.handlePatchTask)
+	v1("DELETE /v1/tasks/{gid}", s.handleDeleteTask)
 	v1("POST /v1/tasks", s.handleCreateTask)
 	v1("POST /v1/tasks/{gid}/comments", s.handleComment)
 	v1("GET /v1/inbox", s.handleInbox)
@@ -541,12 +542,43 @@ func (s *Server) handlePatchTask(w http.ResponseWriter, r *http.Request) {
 		Name      *string `json:"name"`
 		Notes     *string `json:"notes"`
 		DueOn     *string `json:"due_on"`
+		DueAt     *string `json:"due_at"`
+		StartOn   *string `json:"start_on"`
+		Assignee  *string `json:"assignee"`
+		Liked     *bool   `json:"liked"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		badRequest(w, "invalid JSON body")
 		return
 	}
 	data := map[string]any{}
+	// "" clears the field (Asana null).
+	if body.DueAt != nil && *body.DueAt != "" {
+		if _, perr := time.Parse(time.RFC3339, *body.DueAt); perr != nil {
+			badRequest(w, "due_at must be RFC3339")
+			return
+		}
+	}
+	if body.Assignee != nil {
+		if *body.Assignee == "" {
+			data["assignee"] = nil
+		} else {
+			data["assignee"] = *body.Assignee
+		}
+	}
+	if body.Liked != nil {
+		data["liked"] = *body.Liked
+	}
+	for k, v := range map[string]*string{"due_at": body.DueAt, "start_on": body.StartOn} {
+		if v == nil {
+			continue
+		}
+		if *v == "" {
+			data[k] = nil
+		} else {
+			data[k] = *v
+		}
+	}
 	if body.Completed != nil {
 		data["completed"] = *body.Completed
 	}
@@ -581,6 +613,17 @@ func (s *Server) handlePatchTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, d)
 }
 
+func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	_, err := s.ac.Do(r.Context(), http.MethodDelete, "/tasks/"+url.PathEscape(gid), nil, nil)
+	s.invalidateMutation(gid) // also on error: state is unknown
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
 func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Workspace  string `json:"workspace"`
@@ -588,6 +631,9 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		SectionGID string `json:"section_gid"`
 		ProjectGID string `json:"project_gid"`
 		AssigneeMe bool   `json:"assignee_me"`
+		// InsertAfter/InsertBefore position the task inside section_gid (at most one, section_gid required).
+		InsertAfter  string `json:"insert_after"`
+		InsertBefore string `json:"insert_before"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		badRequest(w, "invalid JSON body")
@@ -595,6 +641,14 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(body.Name) == "" {
 		badRequest(w, "name is required")
+		return
+	}
+	if body.InsertAfter != "" && body.InsertBefore != "" {
+		badRequest(w, "insert_after and insert_before are mutually exclusive")
+		return
+	}
+	if (body.InsertAfter != "" || body.InsertBefore != "") && body.SectionGID == "" {
+		badRequest(w, "insert_after/insert_before require section_gid")
 		return
 	}
 	ctx := r.Context()
@@ -626,8 +680,14 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if myTasksSection {
-		err = s.ac.Post(ctx, "/sections/"+url.PathEscape(body.SectionGID)+"/addTask", nil, map[string]string{"task": t.GID}, nil)
+	if myTasksSection || body.InsertAfter != "" || body.InsertBefore != "" {
+		add := map[string]string{"task": t.GID}
+		if body.InsertAfter != "" {
+			add["insert_after"] = body.InsertAfter
+		} else if body.InsertBefore != "" {
+			add["insert_before"] = body.InsertBefore
+		}
+		err = s.ac.Post(ctx, "/sections/"+url.PathEscape(body.SectionGID)+"/addTask", nil, add, nil)
 	}
 	s.invalidateMutation(t.GID)
 	if err != nil {

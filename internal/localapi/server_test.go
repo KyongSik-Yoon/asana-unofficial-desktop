@@ -23,9 +23,10 @@ type fake struct {
 	hits     map[string]int
 	total    int32
 	puts     []string
-	modified string // my-tasks modified_at, mutable
-	events   int32  // GET /events call count
-	ctFail   int32  // GET /custom_types/{gid} answers 500 when set
+	posts    []string // "path body" for POST /tasks and POST /sections/*/addTask
+	modified string   // my-tasks modified_at, mutable
+	events   int32    // GET /events call count
+	ctFail   int32    // GET /custom_types/{gid} answers 500 when set
 }
 
 func (f *fake) count(k string) int {
@@ -95,6 +96,21 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 		f.puts = append(f.puts, string(b))
 		f.mu.Unlock()
 		data(w, `{"gid":"t1"}`)
+	})
+	mux.HandleFunc("DELETE /tasks/t1", func(w http.ResponseWriter, r *http.Request) { data(w, `{}`) })
+	mux.HandleFunc("POST /tasks", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.posts = append(f.posts, r.URL.Path+" "+string(b))
+		f.mu.Unlock()
+		data(w, `{"gid":"n1","name":"New"}`)
+	})
+	mux.HandleFunc("POST /sections/s2/addTask", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.posts = append(f.posts, r.URL.Path+" "+string(b))
+		f.mu.Unlock()
+		data(w, `{}`)
 	})
 	mux.HandleFunc("GET /projects/p1", func(w http.ResponseWriter, r *http.Request) {
 		data(w, `{"gid":"p1","name":"P","color":"dark-red","permalink_url":"u"}`)
@@ -536,5 +552,104 @@ func TestCustomTypeCached(t *testing.T) {
 	getJSON(t, api.URL+"/v1/tasks/t1", &d)
 	if n := f.count("GET /custom_types/ct1"); n != 1 {
 		t.Fatalf("custom_types fetched %d times", n)
+	}
+}
+
+func doReq(t *testing.T, method, url, body string) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequest(method, url, strings.NewReader(body))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func TestPatchExtendedFields(t *testing.T) {
+	f, _, api := newTestServer(t)
+	cases := []struct{ body, want string }{
+		{`{"assignee":"me"}`, `{"data":{"assignee":"me"}}`},
+		{`{"assignee":""}`, `{"data":{"assignee":null}}`},
+		{`{"assignee":"u9"}`, `{"data":{"assignee":"u9"}}`},
+		{`{"liked":true}`, `{"data":{"liked":true}}`},
+		{`{"liked":false}`, `{"data":{"liked":false}}`},
+		{`{"due_at":"2026-05-01T09:30:00Z"}`, `{"data":{"due_at":"2026-05-01T09:30:00Z"}}`},
+		{`{"due_at":""}`, `{"data":{"due_at":null}}`},
+		{`{"start_on":"2026-04-01"}`, `{"data":{"start_on":"2026-04-01"}}`},
+		{`{"start_on":""}`, `{"data":{"start_on":null}}`},
+	}
+	for i, c := range cases {
+		if code, b := doReq(t, "PATCH", api.URL+"/v1/tasks/t1", c.body); code != 200 {
+			t.Fatalf("%s: %d %s", c.body, code, b)
+		}
+		f.mu.Lock()
+		got := f.puts[len(f.puts)-1]
+		n := len(f.puts)
+		f.mu.Unlock()
+		if n != i+1 || got != c.want {
+			t.Fatalf("%s: upstream body %q want %q", c.body, got, c.want)
+		}
+	}
+	if code, _ := doReq(t, "PATCH", api.URL+"/v1/tasks/t1", `{"due_at":"tomorrow"}`); code != 400 {
+		t.Fatalf("bad due_at: %d", code)
+	}
+	f.mu.Lock()
+	n := len(f.puts)
+	f.mu.Unlock()
+	if n != len(cases) {
+		t.Fatalf("invalid due_at reached upstream")
+	}
+}
+
+func TestDeleteTaskInvalidates(t *testing.T) {
+	f, _, api := newTestServer(t)
+	getJSON(t, api.URL+"/v1/tasks/t1", nil)
+	getJSON(t, api.URL+"/v1/my-tasks", nil)
+	getJSON(t, api.URL+"/v1/projects/p1", nil)
+	code, b := doReq(t, "DELETE", api.URL+"/v1/tasks/t1", "")
+	if code != 200 || strings.TrimSpace(b) != `{"ok":true}` {
+		t.Fatalf("%d %s", code, b)
+	}
+	if f.count("DELETE /tasks/t1") != 1 {
+		t.Fatalf("delete not sent upstream")
+	}
+	getJSON(t, api.URL+"/v1/tasks/t1", nil)
+	getJSON(t, api.URL+"/v1/my-tasks", nil)
+	getJSON(t, api.URL+"/v1/projects/p1", nil)
+	if f.count("GET /tasks/t1") != 2 || f.count("GET /user_task_lists/L1/tasks") != 2 || f.count("GET /projects/p1") != 2 {
+		t.Fatalf("caches not invalidated")
+	}
+}
+
+func TestCreateTaskInsertPosition(t *testing.T) {
+	f, _, api := newTestServer(t)
+	post := func(body string) (int, string) { return doReq(t, "POST", api.URL+"/v1/tasks", body) }
+	if code, b := post(`{"workspace":"w1","name":"X","section_gid":"s2","insert_after":"t1"}`); code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b := post(`{"workspace":"w1","name":"X","section_gid":"s2","insert_before":"t1"}`); code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+	for _, b := range []string{
+		`{"workspace":"w1","name":"X","section_gid":"s2","insert_after":"a","insert_before":"b"}`,
+		`{"workspace":"w1","name":"X","insert_after":"a"}`,
+	} {
+		if code, _ := post(b); code != 400 {
+			t.Fatalf("%s: %d", b, code)
+		}
+	}
+	f.mu.Lock()
+	got := append([]string(nil), f.posts...)
+	f.mu.Unlock()
+	want := []string{
+		`/tasks {"data":{"name":"X","workspace":"w1"}}`,
+		`/sections/s2/addTask {"data":{"insert_after":"t1","task":"n1"}}`,
+		`/tasks {"data":{"name":"X","workspace":"w1"}}`,
+		`/sections/s2/addTask {"data":{"insert_before":"t1","task":"n1"}}`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got %q", got)
 	}
 }
