@@ -107,6 +107,7 @@ pub struct Draft {
     /// 서식 있는 설명은 평문 저장으로 서식이 지워지므로 편집을 막는다
     pub notes_locked: bool,
     pub title: String,
+    pub title_editor: text_editor::Content,
     pub title_dirty: bool,
     pub notes: text_editor::Content,
     pub notes_dirty: bool,
@@ -144,6 +145,7 @@ pub struct App {
     pub width: f32,
     pub zoom: f32,
     closed_tabs: Vec<Tab>,
+    last_created: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -165,6 +167,7 @@ pub enum Message {
     ToggleComplete(String, bool),
     Patched(String, Result<ipc::TaskDetail, String>),
     TitleEdited(String),
+    TitleAction(text_editor::Action),
     NotesAction(text_editor::Action),
     FlushDraft,
     CommentEdited(String),
@@ -242,6 +245,7 @@ impl App {
             width: 1280.0,
             zoom: 1.0,
             closed_tabs: Vec::new(),
+            last_created: None,
         };
         let boot = Task::batch([
             Task::perform(ipc::ensure_daemon(), Message::Booted),
@@ -330,6 +334,7 @@ impl App {
             orig_notes: d.notes.clone(),
             notes_locked: d.has_rich_notes(),
             title: d.row.name.clone(),
+            title_editor: text_editor::Content::with_text(&d.row.name),
             title_dirty: false,
             notes: text_editor::Content::with_text(&d.notes),
             notes_dirty: false,
@@ -574,6 +579,17 @@ impl App {
                 }
                 Task::none()
             }
+            Message::TitleAction(a) => {
+                if let Some(d) = self.draft.as_mut() {
+                    let edit = a.is_edit();
+                    d.title_editor.perform(a);
+                    if edit {
+                        d.title = d.title_editor.text().replace('\n', " ").trim_end().to_string();
+                        d.title_dirty = true;
+                    }
+                }
+                Task::none()
+            }
             Message::NotesAction(a) => {
                 if let Some(d) = self.draft.as_mut() {
                     let edit = a.is_edit();
@@ -673,6 +689,7 @@ impl App {
             }
             Message::Created(r) => match r {
                 Ok(row) => {
+                    self.last_created = Some(row.gid.clone());
                     let project = match &self.tab().page {
                         Page::Project { gid, .. } => Some(gid.clone()),
                         _ => None,
@@ -810,10 +827,60 @@ impl App {
             }
             Message::Noop => Task::none(),
             Message::ShotRun(i) => {
-                if i >= shots::STEPS.len() {
+                if i >= shots::steps().len() {
                     return iced::exit();
                 }
-                let setup = match shots::STEPS[i] {
+                let setup = match shots::steps()[i] {
+                    "w0-my-tasks" => self.navigate(Page::MyTasks),
+                    "v0-open" => match std::env::var("ASANA_UI_WATCH_TASK") {
+                        Ok(g) => self.update(Message::OpenTask(g)),
+                        Err(_) => Task::none(),
+                    },
+                    "w1-create" => {
+                        let open = self.update(Message::Create);
+                        let _ = self.update(Message::AddEdited("[asana-desktop 테스트] UI 에서 작성".into()));
+                        Task::batch([open, self.update(Message::AddSubmit)])
+                    }
+                    "w2-open" => {
+                        self.adding = None;
+                        match self.last_created.clone() {
+                            Some(g) => self.update(Message::OpenTask(g)),
+                            None => Task::none(),
+                        }
+                    }
+                    "w3-title" => {
+                        use iced::widget::text_editor::{Action, Edit, Motion};
+                        let _ = self.update(Message::TitleAction(Action::Move(Motion::DocumentEnd)));
+                        for ch in " (수정됨)".chars() {
+                            let _ = self.update(Message::TitleAction(Action::Edit(Edit::Insert(ch))));
+                        }
+                        self.update(Message::FlushDraft)
+                    }
+                    "w4-notes" => {
+                        use iced::widget::text_editor::{Action, Edit};
+                        for ch in "설명을 앱에서 작성했습니다.".chars() {
+                            let _ = self.update(Message::NotesAction(Action::Edit(Edit::Insert(ch))));
+                        }
+                        let _ = self.update(Message::NotesAction(Action::Edit(Edit::Enter)));
+                        for ch in "둘째 줄 & <특수문자>".chars() {
+                            let _ = self.update(Message::NotesAction(Action::Edit(Edit::Insert(ch))));
+                        }
+                        self.update(Message::FlushDraft)
+                    }
+                    "w5-comment" => {
+                        let _ = self.update(Message::CommentEdited("앱에서 단 댓글입니다 👍".into()));
+                        self.update(Message::CommentSubmit)
+                    }
+                    "w6-complete" => match self.tab().pane.clone() {
+                        Some(g) => self.update(Message::ToggleComplete(g, true)),
+                        None => Task::none(),
+                    },
+                    "w7-reload" => {
+                        // 서버 상태를 다시 읽어 화면이 서버 값으로 그려지는지 확인
+                        let pane = self.tab().pane.clone();
+                        self.details.clear();
+                        Task::batch([self.load_page(), pane.map(|g| self.load_task(g)).unwrap_or(Task::none())])
+                    }
                     "my-tasks" => self.navigate(Page::MyTasks),
                     "create-input" => self.update(Message::Create),
                     "task-pane" => match self.my_tasks.as_ref().and_then(|l| l.tasks.iter().find(|t| !t.projects.is_empty()).or(l.tasks.first())) {
@@ -845,9 +912,14 @@ impl App {
                 };
                 Task::batch([setup, Task::perform(tokio::time::sleep(Duration::from_millis(3500)), move |_| Message::ShotTake(i))])
             }
-            Message::ShotTake(i) => window::latest()
-                .and_then(window::screenshot)
-                .map(move |s| Message::ShotSaved(i, s)),
+            Message::ShotTake(i) => {
+                if let Some(cmd) = shots::external_cmd() {
+                    let name = format!("{:02}-{}", i, shots::steps()[i]);
+                    let _ = std::process::Command::new("sh").arg("-c").arg(format!("{cmd} {name}")).status();
+                    return self.update(Message::ShotRun(i + 1));
+                }
+                window::latest().and_then(window::screenshot).map(move |s| Message::ShotSaved(i, s))
+            }
             Message::ShotSaved(i, shot) => {
                 if let Some(dir) = shots::dir()
                     && let Err(e) = shots::save(&dir, i, &shot)

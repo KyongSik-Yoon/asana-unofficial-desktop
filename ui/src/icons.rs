@@ -68,6 +68,10 @@ pub enum Icon {
     Share,
     Customize,
     Comment2,
+    Emoji,
+    At,
+    ArrowUp,
+    Check,
 }
 
 impl Icon {
@@ -86,7 +90,7 @@ impl Icon {
         }
     }
 
-    pub const ALL: [Icon; 61] = [Icon::Menu, Icon::Plus, Icon::Search, Icon::Help, Icon::Home, Icon::CheckCircle, Icon::CheckCircleFilled, Icon::Bell, Icon::Chart, Icon::Portfolio, Icon::Goal, Icon::ChevronDown, Icon::ChevronRight, Icon::Close, Icon::More, Icon::Like, Icon::Attach, Icon::Subtask, Icon::Link, Icon::Expand, Icon::ClosePane, Icon::Calendar, Icon::Person, Icon::Filter, Icon::Sort, Icon::Group, Icon::Options, Icon::Lock, Icon::List, Icon::Board, Icon::Users, Icon::Milestone, Icon::Comment, Icon::Open, Icon::Square, Icon::Refresh, Icon::ModeWork, Icon::ModeAgents, Icon::ModeStrategy, Icon::ModeKnowledge, Icon::ModePeople, Icon::Folder, Icon::Clipboard, Icon::Triangle, Icon::TriangleRight, Icon::UserPlus, Icon::Question, Icon::PRocket, Icon::PList, Icon::PMountain, Icon::PBoard, Icon::PTimeline, Icon::PCalendar, Icon::PPeople, Icon::PMegaphone, Icon::PStar, Icon::DueEmpty, Icon::Building, Icon::Share, Icon::Customize, Icon::Comment2];
+    pub const ALL: [Icon; 65] = [Icon::Menu, Icon::Plus, Icon::Search, Icon::Help, Icon::Home, Icon::CheckCircle, Icon::CheckCircleFilled, Icon::Bell, Icon::Chart, Icon::Portfolio, Icon::Goal, Icon::ChevronDown, Icon::ChevronRight, Icon::Close, Icon::More, Icon::Like, Icon::Attach, Icon::Subtask, Icon::Link, Icon::Expand, Icon::ClosePane, Icon::Calendar, Icon::Person, Icon::Filter, Icon::Sort, Icon::Group, Icon::Options, Icon::Lock, Icon::List, Icon::Board, Icon::Users, Icon::Milestone, Icon::Comment, Icon::Open, Icon::Square, Icon::Refresh, Icon::ModeWork, Icon::ModeAgents, Icon::ModeStrategy, Icon::ModeKnowledge, Icon::ModePeople, Icon::Folder, Icon::Clipboard, Icon::Triangle, Icon::TriangleRight, Icon::UserPlus, Icon::Question, Icon::PRocket, Icon::PList, Icon::PMountain, Icon::PBoard, Icon::PTimeline, Icon::PCalendar, Icon::PPeople, Icon::PMegaphone, Icon::PStar, Icon::DueEmpty, Icon::Building, Icon::Share, Icon::Customize, Icon::Comment2, Icon::Emoji, Icon::At, Icon::ArrowUp, Icon::Check];
 
     fn body(self) -> &'static str {
         match self {
@@ -151,6 +155,10 @@ impl Icon {
             Icon::Share => r##"<rect x="5" y="10.5" width="14" height="10" rx="2" fill="currentColor" stroke="none"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" stroke-width="2"/>"##,
             Icon::Customize => r##"<rect x="3.5" y="3.5" width="7" height="7" rx="1.5" stroke-width="1.7"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5" stroke-width="1.7"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5" stroke-width="1.7"/><path d="M17 13.5v7M13.5 17h7" stroke-width="1.7"/>"##,
             Icon::Comment2 => r##"<path d="M12 4.5c4.6 0 8 2.9 8 6.6s-3.4 6.6-8 6.6c-.9 0-1.7-.1-2.5-.3L5.5 19.5l.9-3.6C4.9 14.7 4 13 4 11.1 4 7.4 7.4 4.5 12 4.5z" stroke-width="1.7"/>"##,
+            Icon::Emoji => r##"<circle cx="12" cy="12" r="8.5" stroke-width="1.7"/><circle cx="9" cy="10" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1.1" fill="currentColor" stroke="none"/><path d="M8.5 14a4 4 0 0 0 7 0" stroke-width="1.7"/>"##,
+            Icon::At => r##"<circle cx="12" cy="12" r="3.5" stroke-width="1.7"/><path d="M15.5 12v1.5a2.5 2.5 0 0 0 5 0V12a8.5 8.5 0 1 0-3.4 6.8" stroke-width="1.7"/>"##,
+            Icon::ArrowUp => r##"<path d="M12 19V5M6 11l6-6 6 6" stroke-width="2"/>"##,
+            Icon::Check => r##"<path d="M5 12.5l4.5 4.5L19 7.5" stroke-width="2"/>"##,
         }
     }
 

@@ -349,7 +349,7 @@ fn inbox_item<'a>(app: &'a App, n: &'a crate::ipc::Notification) -> Element<'a, 
     b.into()
 }
 
-// ---------- 홈 ----------
+// ---------- 홈 (웹 실측: 1200 폭 가운데, My tasks 위젯 전체 폭 400, 아래 2열 위젯) ----------
 
 fn greeting(app: &App) -> String {
     use chrono::Timelike;
@@ -360,12 +360,12 @@ fn greeting(app: &App) -> String {
     if app.lang == crate::i18n::Lang::Ko { format!("{g}, {name}님") } else { format!("{g}, {name}") }
 }
 
-fn home_card<'a>(app: &'a App, header: Element<'a, Message>, body: Element<'a, Message>) -> Element<'a, Message> {
+fn widget<'a>(app: &'a App, header: Element<'a, Message>, body: Element<'a, Message>, height: f32) -> Element<'a, Message> {
     let pal = app.pal;
-    container(column![header, body].spacing(12))
-        .padding(20)
+    container(column![header, body].spacing(8))
+        .padding(Padding { top: 24.0, left: 24.0, right: 24.0, bottom: 16.0 })
         .width(Length::Fill)
-        .height(Length::Fixed(420.0))
+        .height(Length::Fixed(height))
         .style(move |_| container::Style {
             background: Some(Background::Color(pal.card_bg)),
             border: Border { radius: 8.0.into(), width: 1.0, color: pal.border_strong },
@@ -374,24 +374,42 @@ fn home_card<'a>(app: &'a App, header: Element<'a, Message>, body: Element<'a, M
         .into()
 }
 
+fn pill_tabs<'a>(app: &'a App, labels: Vec<String>, active: usize) -> Element<'a, Message> {
+    let pal = app.pal;
+    let mut r = row![].spacing(4).align_y(Alignment::Center);
+    for (i, label) in labels.into_iter().enumerate() {
+        let on = i == active;
+        r = r.push(
+            container(t(label, (14.0, 20.0), if on { pal.selected_text } else { pal.text_weak }, theme::regular()))
+                .padding([4, 8])
+                .style(move |_| container::Style {
+                    background: on.then_some(Background::Color(pal.selected_bg)),
+                    border: Border { radius: 6.0.into(), ..Border::default() },
+                    ..Default::default()
+                }),
+        );
+    }
+    r.into()
+}
+
 fn mini_task<'a>(app: &'a App, task: &'a TaskRow) -> Element<'a, Message> {
     let pal = app.pal;
     let mut r = row![
-        Icon::CheckCircle.view(16.0, pal.icon),
-        t(ellipsize(&task.name, 48), ty::BODY, pal.text, theme::regular()),
+        list::status_mark(app, task, 16.0),
+        t(ellipsize(&task.name, 90), (14.0, 20.0), pal.text, theme::regular()),
         space::horizontal(),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
     if let Some(p) = task.projects.first() {
-        r = r.push(widgets::project_chip(pal, &p.name, p.color.as_deref()));
+        r = r.push(list::project_chip(app, &ellipsize(&p.name, 4), p.color.as_deref()));
     }
     r = r.push(list::due_text(app, task.due_on.as_deref()));
     column![
-        button(r.height(Length::Fixed(36.0)))
+        button(r.height(Length::Fixed(34.0)))
             .on_press(Message::OpenTask(task.gid.clone()))
             .width(Length::Fill)
-            .padding([0, 4])
+            .padding([0, 0])
             .style(row_style(pal.bg_hover, None)),
         widgets::divider(pal.border),
     ]
@@ -401,92 +419,156 @@ fn mini_task<'a>(app: &'a App, task: &'a TaskRow) -> Element<'a, Message> {
 pub fn home(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
     let s = app.s;
-    let head = column![
-        t(dates::home_date(app.lang, s), ty::BODY, pal.text, theme::medium()),
-        t(greeting(app), (32.0, 40.0), pal.text, theme::regular()),
-    ]
-    .spacing(4)
-    .align_x(Alignment::Center);
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let today = dates::today();
 
-    let me_head = row![
-        match app.me.as_ref() {
-            Some(m) => app.avatar(&m.gid, &m.name, m.photo.as_deref(), 40.0),
-            None => app.empty_avatar(40.0),
-        },
+    let stat = |icon: Icon, label: String| -> Element<'_, Message> {
+        row![icon.view(12.0, pal.text_weak), t(label, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center).into()
+    };
+    let completed_week = app.my_tasks.as_ref().map(|l| l.tasks.iter().filter(|t| t.completed).count()).unwrap_or(0);
+    let head = row![
         column![
-            button(row![t(s.my_tasks, ty::H5, pal.text, theme::semibold()), Icon::Lock.view(14.0, pal.icon)].spacing(6).align_y(Alignment::Center))
-                .on_press(Message::Navigate(Page::MyTasks))
-                .padding(0)
-                .style(row_style(Color::TRANSPARENT, None)),
-            row![
-                t(s.upcoming, ty::BODY, pal.text, theme::medium()),
-                t(s.overdue, ty::BODY, pal.text_weak, theme::regular()),
-                t(s.completed_tab, ty::BODY, pal.text_weak, theme::regular()),
-            ]
-            .spacing(16),
+            t(dates::home_date(app.lang, s), (14.0, 20.0), pal.text, theme::medium()),
+            t(greeting(app), (32.0, 40.0), pal.text, theme::regular()),
         ]
         .spacing(4),
+        space::horizontal(),
+        row![
+            stat(Icon::ChevronDown, if ko { "이번 주".into() } else { "My week".into() }),
+            stat(Icon::Check, if ko { format!("완료한 작업 {completed_week}개") } else { format!("{completed_week} tasks completed") }),
+            stat(Icon::Users, if ko { "협업자 1명".into() } else { "1 collaborator".into() }),
+            button(row![Icon::Plus.view(12.0, pal.text), t(if ko { "위젯 추가" } else { "Add widgets" }, ty::SMALL, pal.text, theme::medium())].spacing(4).align_y(Alignment::Center).height(Length::Fill))
+                .on_press(Message::Noop)
+                .height(Length::Fixed(28.0))
+                .padding([0, 8])
+                .style(widgets::secondary_style(pal)),
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center),
     ]
-    .spacing(12)
-    .align_y(Alignment::Center);
+    .align_y(Alignment::End);
 
-    let today = dates::today();
+    // My tasks 위젯
+    let me_head = column![
+        row![
+            match app.me.as_ref() {
+                Some(m) => app.avatar(&m.gid, &m.name, m.photo.as_deref(), 28.0),
+                None => app.empty_avatar(28.0),
+            },
+            button(t(s.my_tasks, ty::H5, pal.text, theme::medium())).on_press(Message::Navigate(Page::MyTasks)).padding(0).style(row_style(Color::TRANSPARENT, None)),
+            Icon::Lock.view(12.0, pal.icon),
+            space::horizontal(),
+            Icon::More.view(16.0, pal.icon),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        pill_tabs(app, vec![s.upcoming.into(), s.overdue.into(), s.completed_tab.into()], 0),
+        widgets::divider(pal.border),
+        container(row![Icon::Plus.view(12.0, pal.text_weak), t(if ko { "작업 생성" } else { "Create task" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(6).align_y(Alignment::Center))
+            .padding([10, 8]),
+    ]
+    .spacing(8);
     let tasks_body: Element<Message> = match &app.my_tasks {
         None => loading(app),
         Some(l) => {
-            let mut upcoming: Vec<&TaskRow> = l
+            let upcoming: Vec<&TaskRow> = l
                 .tasks
                 .iter()
                 .filter(|t| !t.completed)
                 .filter(|t| t.due_on.as_deref().and_then(dates::parse).is_none_or(|d| d >= today))
                 .collect();
-            upcoming.sort_by_key(|t| t.due_on.clone().unwrap_or_else(|| "9999".into()));
-            let mut col = column![];
-            for task in upcoming.into_iter().take(30) {
+            let mut col = column![widgets::divider(pal.border)];
+            for task in upcoming.into_iter().take(6) {
                 col = col.push(mini_task(app, task));
             }
-            scrollable(col).height(Length::Fill).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)).into()
+            col = col.push(
+                button(t(if ko { "더 보기" } else { "Show more" }, ty::SMALL, pal.text_weak, theme::regular()))
+                    .on_press(Message::Navigate(Page::MyTasks))
+                    .padding([8, 8])
+                    .style(row_style(Color::TRANSPARENT, None)),
+            );
+            col.into()
         }
     };
 
-    let proj_head = row![t(s.projects, ty::H5, pal.text, theme::semibold()), space::horizontal(), t(s.recents, ty::BODY, pal.text_weak, theme::regular())]
-        .align_y(Alignment::Center);
-    let mut grid = column![].spacing(8);
+    // Projects 위젯: 2열 타일(아이콘 40 r8)
+    let proj_head = row![
+        t(s.projects, ty::H5, pal.text, theme::medium()),
+        space().width(16),
+        row![t(s.recents, ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronDown.view(12.0, pal.text_weak)].spacing(4).align_y(Alignment::Center),
+        space().width(24),
+        row![Icon::List.view(12.0, pal.text_weak), t(if ko { "프로젝트 둘러보기" } else { "Browse projects" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center),
+        space::horizontal(),
+        Icon::More.view(16.0, pal.icon),
+    ]
+    .align_y(Alignment::Center);
+    let tile = |icon: Element<'static, Message>, label: String, msg: Message| -> Element<'static, Message> {
+        button(row![icon, t(ellipsize(&label, 24), (14.0, 20.0), pal.text, theme::regular())].spacing(20).align_y(Alignment::Center))
+            .on_press(msg)
+            .width(Length::Fill)
+            .padding([16, 12])
+            .style(widgets::ghost_style(pal, 8.0, pal.text))
+            .into()
+    };
+    let create_tile = container(Icon::Plus.view(16.0, pal.text_weak)).center(Length::Fixed(40.0)).style(move |_| container::Style {
+        border: Border { radius: 8.0.into(), width: 1.0, color: pal.border_hover },
+        ..Default::default()
+    });
+    let mut items: Vec<Element<Message>> = vec![tile(create_tile.into(), if ko { "프로젝트 생성".into() } else { "Create project".into() }, Message::OpenUrl("https://app.asana.com/0/projects/new".into()))];
     let mut seen = std::collections::HashSet::new();
     for p in app.sidebar.favorites.iter().chain(app.sidebar.projects.iter()) {
-        if !seen.insert(p.gid.clone()) || seen.len() > 8 {
+        if items.len() >= 8 || !seen.insert(p.gid.clone()) {
             continue;
         }
-        let tile = container(Icon::List.view(24.0, Color::from_rgb8(0x05, 0x05, 0x05)))
-            .center(Length::Fixed(48.0))
-            .style({
-                let c = theme::project_swatch(p.color.as_deref());
-                move |_| container::Style {
-                    background: Some(Background::Color(c)),
-                    border: Border { radius: 12.0.into(), ..Border::default() },
-                    ..Default::default()
-                }
-            });
-        grid = grid.push(
-            button(row![tile, t(ellipsize(&p.name, 40), ty::BODY, pal.text, theme::medium())].spacing(12).align_y(Alignment::Center))
-                .on_press(Message::Navigate(Page::Project { gid: p.gid.clone(), name: p.name.clone() }))
-                .width(Length::Fill)
-                .padding(6)
-                .style(widgets::ghost_style(pal, 8.0, pal.text)),
-        );
+        items.push(tile(
+            crate::shell::project_icon(p.color.as_deref(), p.icon.as_deref(), 40.0, 22.0, 8.0),
+            p.name.clone(),
+            Message::Navigate(Page::Project { gid: p.gid.clone(), name: p.name.clone() }),
+        ));
+    }
+    let mut grid = column![].spacing(0);
+    let mut it = items.into_iter();
+    while let Some(a) = it.next() {
+        let b: Element<Message> = it.next().unwrap_or_else(|| space().width(Length::Fill).into());
+        grid = grid.push(row![container(a).width(Length::FillPortion(1)), container(b).width(Length::FillPortion(1))].spacing(8));
     }
 
-    let cards = row![
-        home_card(app, me_head.into(), tasks_body),
-        home_card(app, proj_head.into(), scrollable(grid).height(Length::Fill).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)).into()),
+    // Tasks I've assigned 위젯 (공개 API 로는 내가 배정한 작업 목록을 가볍게 얻을 수 없어 빈 상태로 둔다)
+    let assigned_head = column![
+        row![t(if ko { "내가 배정한 작업" } else { "Tasks I've assigned" }, ty::H5, pal.text, theme::medium()), space::horizontal(), Icon::More.view(16.0, pal.icon)].align_y(Alignment::Center),
+        pill_tabs(app, if ko { vec!["이번 주".into(), "예정".into(), "기한 지남".into(), "완료됨".into()] } else { vec!["This week".into(), "Upcoming".into(), "Overdue".into(), "Completed".into()] }, 0),
+        widgets::divider(pal.border),
     ]
-    .spacing(16);
-
-    scrollable(
-        container(column![head, cards].spacing(32).max_width(1100).padding([32, 24]))
-            .center_x(Length::Fill),
+    .spacing(8);
+    let assigned_body = container(
+        column![
+            container(Icon::Check.view(28.0, pal.icon)).center(Length::Fixed(52.0)).style(move |_| container::Style {
+                border: Border { radius: 26.0.into(), width: 1.5, color: pal.border_hover },
+                ..Default::default()
+            }),
+            t(if ko { "이번 주 마감인 배정한 작업이 여기에 표시됩니다." } else { "Tasks you assign that are due this week will show up here." }, (14.0, 20.0), pal.text_weak, theme::regular()),
+            button(t(if ko { "작업 배정" } else { "Assign task" }, (14.0, 20.0), pal.text, theme::regular())).on_press(Message::Create).padding([6, 12]).style(widgets::secondary_style(pal)),
+        ]
+        .spacing(20)
+        .align_x(Alignment::Center),
     )
-    .height(Length::Fill)
-    .direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal))
-    .into()
+    .center(Length::Fill);
+
+    let page = column![
+        head,
+        widget(app, me_head.into(), tasks_body, 400.0),
+        row![
+            widget(app, proj_head.into(), scrollable(grid).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)).into(), 400.0),
+            widget(app, assigned_head.into(), assigned_body.into(), 400.0),
+        ]
+        .spacing(16),
+    ]
+    .spacing(16)
+    .max_width(1200);
+
+    scrollable(container(page).center_x(Length::Fill).padding(Padding { top: 34.0, bottom: 40.0, left: 24.0, right: 24.0 }))
+        .height(Length::Fill)
+        .direction(crate::shell::thin_scrollbar())
+        .style(crate::shell::scroll_style(app.pal))
+        .into()
 }

@@ -373,30 +373,36 @@ fn add_input<'a>(app: &'a App, value: &'a str) -> Element<'a, Message> {
         .into()
 }
 
-// ---------- 보드 ----------
+// ---------- 보드 (웹 실측: 열 304 + 간격 16, 머리글 상자 48, 본문 상자, 카드 r8 패딩 16) ----------
 
 fn board<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
     let pal = app.pal;
-    let mut cols = row![].spacing(16).padding([16, 24]);
+    let gray = move |_: &iced::Theme| container::Style {
+        background: Some(Background::Color(pal.bg_medium)),
+        border: Border { radius: 8.0.into(), ..Border::default() },
+        ..Default::default()
+    };
+    let mut cols = row![].spacing(16).padding(Padding { top: 16.0, left: 24.0, right: 24.0, bottom: 16.0 });
     for (section, rows) in grouped(app, list) {
         let title = if section.gid == NO_SECTION { String::new() } else { section.name.clone() };
-        let mut col = column![
-            row![
-                t(ellipsize(&title, 28), ty::BODY, pal.text, theme::semibold()),
-                t(rows.len().to_string(), ty::BODY, pal.text_weak, theme::regular()),
-            ]
-            .spacing(8)
-            .padding([4, 4]),
-        ]
-        .spacing(8)
-        .width(Length::Fixed(280.0));
+        let header = container(
+            row![t(ellipsize(&title, 26), (16.0, 24.0), pal.text, theme::medium()), t(rows.len().to_string(), (14.0, 20.0), pal.text_weak, theme::regular())]
+                .spacing(12)
+                .align_y(Alignment::Center),
+        )
+        .padding([0, 12])
+        .height(Length::Fixed(48.0))
+        .center_y(Length::Fixed(48.0))
+        .width(Length::Fill)
+        .style(gray);
+        let mut cards = column![].spacing(8);
         for task in rows {
-            col = col.push(card(app, task));
+            cards = cards.push(card(app, task));
         }
         let editing = app.adding.as_ref().filter(|(s, _)| *s == section.gid);
         let add: Element<Message> = match editing {
             Some((_, value)) => container(add_input(app, value))
-                .padding(12)
+                .padding(16)
                 .width(Length::Fill)
                 .style(move |_| container::Style {
                     background: Some(Background::Color(pal.card_bg)),
@@ -404,25 +410,24 @@ fn board<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
                     ..Default::default()
                 })
                 .into(),
-            None => button(row![Icon::Plus.view(14.0, pal.text_weak), t(app.s.add_task, ty::BODY, pal.text_weak, theme::regular())].spacing(6))
+            None => button(row![Icon::Plus.view(14.0, pal.text_weak), t(app.s.add_task, (14.0, 20.0), pal.text_weak, theme::regular())].spacing(6).align_y(Alignment::Center))
                 .on_press(Message::StartAdd(section.gid.clone()))
                 .width(Length::Fill)
-                .padding([6, 8])
+                .padding([8, 12])
                 .style(widgets::ghost_style(pal, 6.0, pal.text_weak))
                 .into(),
         };
-        col = col.push(add);
-        cols = cols.push(
-            container(scrollable(col).height(Length::Fill).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)))
-                .padding(8)
-                .height(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(pal.bg_medium)),
-                    border: Border { radius: 12.0.into(), ..Border::default() },
-                    ..Default::default()
-                }),
-        );
+        cards = cards.push(add);
+        let body = container(scrollable(cards).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)))
+            .padding(12)
+            .width(Length::Fill)
+            .style(gray);
+        cols = cols.push(column![header, body].spacing(10).width(Length::Fixed(304.0)).height(Length::Fill));
     }
+    cols = cols.push(
+        container(row![Icon::Plus.view(14.0, pal.text_weak), t(app.s.add_section, (14.0, 20.0), pal.text_weak, theme::regular())].spacing(6).align_y(Alignment::Center))
+            .padding([14, 8]),
+    );
     scrollable(cols)
         .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(6).scroller_width(6)))
         .style(crate::shell::scroll_style(app.pal))
@@ -433,31 +438,40 @@ fn board<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
 fn card<'a>(app: &'a App, task: &'a TaskRow) -> Element<'a, Message> {
     let pal = app.pal;
     let selected = app.tab().pane.as_deref() == Some(task.gid.as_str());
-    let mut meta = row![].spacing(8).align_y(Alignment::Center);
-    if let Some(a) = &task.assignee {
-        meta = meta.push(app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0));
-    }
-    meta = meta.push(due_text(app, task.due_on.as_deref().or(task.due_at.as_deref())));
     let mut body = column![
-        row![check(app, task, 16.0), t(ellipsize(&task.name, 60), ty::BODY, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word)]
-            .spacing(8),
+        row![
+            container(status_mark(app, task, 16.0)).padding(Padding { top: 2.0, ..Padding::ZERO }),
+            t(ellipsize(&task.name, 80), (14.0, 22.0), pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
+        ]
+        .spacing(8),
     ]
     .spacing(12);
     if let Some(p) = task.projects.first() {
-        body = body.push(widgets::project_chip(pal, &p.name, p.color.as_deref()));
+        body = body.push(project_chip(app, &p.name, p.color.as_deref()));
+    }
+    let mut meta = row![].spacing(8).align_y(Alignment::Center);
+    if let Some(due) = task.due_on.as_deref().or(task.due_at.as_deref()) {
+        meta = meta.push(due_text(app, Some(due)));
+    }
+    meta = meta.push(space::horizontal());
+    if task.num_likes > 0 {
+        meta = meta.push(count(app, task.num_likes, Icon::Like));
+    }
+    if task.num_subtasks > 0 {
+        meta = meta.push(count(app, task.num_subtasks, Icon::Subtask));
     }
     body = body.push(meta);
     button(body)
         .on_press(Message::OpenTask(task.gid.clone()))
         .width(Length::Fill)
-        .padding(12)
+        .padding(16)
         .style(move |_, status| button::Style {
             background: Some(Background::Color(if selected { pal.selected_bg } else { pal.card_bg })),
             text_color: pal.text,
             border: Border {
                 radius: 8.0.into(),
                 width: 1.0,
-                color: if matches!(status, button::Status::Hovered) { pal.border_hover } else { pal.border_strong },
+                color: if matches!(status, button::Status::Hovered) { pal.border_hover } else { pal.border },
             },
             shadow: Shadow::default(),
             snap: true,

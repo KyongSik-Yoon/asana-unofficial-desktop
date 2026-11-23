@@ -63,11 +63,11 @@ pub fn relative_time(ts: &str, lang: Lang) -> String {
         return if ko { "방금".into() } else { "Just now".into() };
     }
     if mins < 60 {
-        return if ko { format!("{mins}분 전") } else { format!("{mins} minutes ago") };
+        return if ko { format!("{mins}분 전") } else if mins == 1 { "1 minute ago".into() } else { format!("{mins} minutes ago") };
     }
     let hours = mins / 60;
     if t.date_naive() == now.date_naive() {
-        return if ko { format!("{hours}시간 전") } else { format!("{hours} hours ago") };
+        return if ko { format!("{hours}시간 전") } else if hours == 1 { "1 hour ago".into() } else { format!("{hours} hours ago") };
     }
     let clock = if ko {
         t.format("%p %-I:%M").to_string().replace("AM", "오전").replace("PM", "오후")

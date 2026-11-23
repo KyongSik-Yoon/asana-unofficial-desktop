@@ -31,7 +31,6 @@ pub mod ty {
     pub const BODY_LOOSE: (f32, f32) = (14.0, 22.0);
     pub const LARGE: (f32, f32) = (16.0, 24.0);
     pub const H5: (f32, f32) = (20.0, 28.0);
-    pub const H4: (f32, f32) = (24.0, 32.0);
 }
 
 const fn rgb(hex: u32) -> Color {

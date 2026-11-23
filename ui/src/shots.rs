@@ -1,16 +1,32 @@
-//! 개발용 화면 캡처 순회. ASANA_UI_SHOT=<dir> 이면 정해진 화면을 차례로 띄워 RGBA 로 저장하고 종료한다.
-//! 검수(웹 화면과 나란히 비교)와 회귀 확인에 쓴다. 일반 실행에는 영향이 없다.
+//! 개발용 화면 순회·시나리오. 일반 실행에는 영향이 없다.
+//! - ASANA_UI_SHOT=<dir>: 정해진 화면을 차례로 띄워 캡처하고 종료(검수용)
+//! - ASANA_UI_SCENARIO=write: 쓰기 시나리오(생성→열기→제목·설명 수정→댓글→완료)를 실제 계정에 실행
+//! - ASANA_UI_SHOT_CMD=<cmd>: 캡처를 iced 대신 외부 명령으로(인자: 단계 이름). text_editor 내용까지 찍으려면 grim 사용
 
 use std::path::PathBuf;
 
-pub const STEPS: &[&str] = &["my-tasks", "create-input", "task-pane", "board", "home", "inbox", "project", "dark-my-tasks"];
+pub const VIEW_STEPS: &[&str] = &["my-tasks", "create-input", "task-pane", "board", "home", "inbox", "project", "dark-my-tasks"];
+pub const WATCH_STEPS: &[&str] = &["v0-open", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12-end"];
+pub const WRITE_STEPS: &[&str] = &["w0-my-tasks", "w1-create", "w2-open", "w3-title", "w4-notes", "w5-comment", "w6-complete", "w7-reload"];
 
 pub fn dir() -> Option<PathBuf> {
     std::env::var("ASANA_UI_SHOT").ok().filter(|s| !s.is_empty()).map(PathBuf::from)
 }
 
+pub fn steps() -> &'static [&'static str] {
+    match std::env::var("ASANA_UI_SCENARIO").as_deref() {
+        Ok("write") => WRITE_STEPS,
+        Ok("watch") => WATCH_STEPS,
+        _ => VIEW_STEPS,
+    }
+}
+
+pub fn external_cmd() -> Option<String> {
+    std::env::var("ASANA_UI_SHOT_CMD").ok().filter(|s| !s.is_empty())
+}
+
 pub fn save(dir: &std::path::Path, step: usize, shot: &iced::window::Screenshot) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let name = format!("{:02}-{}_{}x{}.rgba", step, STEPS[step], shot.size.width, shot.size.height);
+    let name = format!("{:02}-{}_{}x{}.rgba", step, steps()[step], shot.size.width, shot.size.height);
     std::fs::write(dir.join(name), &shot.rgba[..])
 }
