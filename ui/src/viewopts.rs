@@ -93,6 +93,9 @@ pub struct ViewOpts {
     /// 보이는 열(순서대로). None 이면 목록 종류의 기본 열.
     #[serde(default)]
     pub cols: Option<Vec<ColId>>,
+    /// 섹션 ⋯ "Hide all empty groups"
+    #[serde(default)]
+    pub hide_empty: bool,
 }
 
 /// 그리드 열. 웹 "Show/hide columns" 가운데 앱이 데이터를 가진 것.
@@ -110,6 +113,30 @@ pub enum ColId {
 }
 
 impl ColId {
+    pub fn sort_key(self) -> Option<SortKey> {
+        match self {
+            ColId::Due => Some(SortKey::DueDate),
+            ColId::CreatedBy => Some(SortKey::CreatedBy),
+            ColId::CreatedOn => Some(SortKey::CreatedOn),
+            ColId::Modified => Some(SortKey::Modified),
+            ColId::CompletedOn => Some(SortKey::CompletedOn),
+            ColId::Projects => Some(SortKey::Project),
+            _ => None,
+        }
+    }
+
+    pub fn group_key(self) -> Option<GroupKey> {
+        match self {
+            ColId::Due => Some(GroupKey::DueDate),
+            ColId::CreatedBy => Some(GroupKey::CreatedBy),
+            ColId::CreatedOn => Some(GroupKey::CreatedOn),
+            ColId::Modified => Some(GroupKey::Modified),
+            ColId::CompletedOn => Some(GroupKey::CompletedOn),
+            ColId::Projects => Some(GroupKey::Project),
+            _ => None,
+        }
+    }
+
     pub fn defaults(my_tasks: bool) -> Vec<ColId> {
         if my_tasks { vec![ColId::Due, ColId::Collab, ColId::Projects, ColId::Visibility] } else { vec![ColId::Assignee, ColId::Due] }
     }
@@ -131,7 +158,7 @@ fn yes() -> bool {
 
 impl Default for ViewOpts {
     fn default() -> Self {
-        Self { completion: Completion::Incomplete, due: None, sort: None, sort_asc: true, group: GroupKey::Sections, group_asc: true, cols: None }
+        Self { completion: Completion::Incomplete, due: None, sort: None, sort_asc: true, group: GroupKey::Sections, group_asc: true, cols: None, hide_empty: false }
     }
 }
 
@@ -168,6 +195,8 @@ pub enum Menu {
     OptionsColumns,
     /// 그리드 머리글 "+" 에서 연 열 목록
     AddColumn,
+    /// 열 머리글 ▾ 메뉴(None = 이름 열)
+    Column(Option<ColId>),
     AddTask,
 }
 
@@ -178,10 +207,15 @@ pub enum Change {
     ClearFilters,
     Sort(Option<SortKey>),
     SortAsc(bool),
+    /// 열 머리글 메뉴: 그 열로 오름/내림 정렬
+    SortBy(SortKey, bool),
     Group(GroupKey),
     GroupAsc(bool),
     /// 열 보이기/숨기기(내 작업이면 true)
     ToggleCol(ColId, bool),
+    /// 열을 왼쪽(-1)·오른쪽(+1)으로
+    MoveCol(ColId, i32, bool),
+    HideEmpty(bool),
 }
 
 impl ViewOpts {
@@ -198,11 +232,26 @@ impl ViewOpts {
                 self.sort_asc = true;
             }
             Change::SortAsc(v) => self.sort_asc = v,
+            Change::SortBy(k, asc) => {
+                self.sort = Some(k);
+                self.sort_asc = asc;
+            }
             Change::Group(v) => {
                 self.group = v;
                 self.group_asc = true;
             }
             Change::GroupAsc(v) => self.group_asc = v,
+            Change::HideEmpty(v) => self.hide_empty = v,
+            Change::MoveCol(c, dir, my) => {
+                let mut cols = self.columns(my);
+                if let Some(i) = cols.iter().position(|x| *x == c) {
+                    let j = i as i32 + dir;
+                    if j >= 0 && (j as usize) < cols.len() {
+                        cols.swap(i, j as usize);
+                    }
+                }
+                self.cols = Some(cols);
+            }
             Change::ToggleCol(c, my) => {
                 let mut cols = self.columns(my);
                 match cols.iter().position(|x| *x == c) {
@@ -476,6 +525,9 @@ pub fn arrange<'a>(o: &ViewOpts, list: &'a TaskList, keep: &dyn Fn(&TaskRow) -> 
         for (_, rows) in out.iter_mut() {
             sort_rows(rows, k, o.sort_asc);
         }
+    }
+    if o.hide_empty {
+        out.retain(|(_, rows)| !rows.is_empty());
     }
     out
 }

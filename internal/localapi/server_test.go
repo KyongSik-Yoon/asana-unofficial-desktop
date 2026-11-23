@@ -126,6 +126,14 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 		f.mu.Unlock()
 		data(w, `{"gid":"s9","name":"New section"}`)
 	})
+	mux.HandleFunc("PUT /sections/s2", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.puts = append(f.puts, r.URL.Path+" "+string(b))
+		f.mu.Unlock()
+		data(w, `{"gid":"s2"}`)
+	})
+	mux.HandleFunc("DELETE /sections/s2", func(w http.ResponseWriter, r *http.Request) { data(w, `{}`) })
 	mux.HandleFunc("POST /sections/s2/addTask", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -749,6 +757,30 @@ func TestCreateSubtypeAndSection(t *testing.T) {
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestRenameDeleteSection(t *testing.T) {
+	f, _, api := newTestServer(t)
+	getJSON(t, api.URL+"/v1/my-tasks", nil)
+	if code, b := doReq(t, "PATCH", api.URL+"/v1/sections/s2", `{"name":"Renamed"}`); code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, _ := doReq(t, "PATCH", api.URL+"/v1/sections/s2", `{"name":""}`); code != 400 {
+		t.Fatalf("empty name must be 400")
+	}
+	if code, b := doReq(t, "DELETE", api.URL+"/v1/sections/s2", ""); code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+	f.mu.Lock()
+	puts := append([]string(nil), f.puts...)
+	f.mu.Unlock()
+	if len(puts) != 1 || puts[0] != `/sections/s2 {"data":{"name":"Renamed"}}` {
+		t.Fatalf("puts %q", puts)
+	}
+	getJSON(t, api.URL+"/v1/my-tasks", nil)
+	if f.count("GET /user_task_lists/L1/tasks") != 2 {
+		t.Fatalf("my-tasks cache not invalidated after rename+delete")
 	}
 }
 

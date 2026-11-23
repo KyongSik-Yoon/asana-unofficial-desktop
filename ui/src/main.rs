@@ -163,6 +163,15 @@ impl Fmt {
     }
 }
 
+/// 새 섹션을 넣을 자리(웹 Add task ▾ Section = 맨 위, 목록 끝 "+ Add section" = 맨 끝, 섹션 ⋯ 위·아래)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecPos {
+    Top,
+    Bottom,
+    Before(String),
+    After(String),
+}
+
 /// 커서 줄의 글 스타일(웹: "Normal text" 버튼 이름과 메뉴 체크가 이것을 따른다)
 pub fn line_style(text: &str, line: usize) -> Fmt {
     let lines: Vec<&str> = text.split('\n').collect();
@@ -234,8 +243,14 @@ pub struct App {
     pub adding_top: bool,
     /// 새로 만들 작업 종류("approval"|"milestone", 웹 Add task ▾), 없으면 일반 작업
     pub add_subtype: Option<&'static str>,
-    /// 섹션 추가 입력(맨 위면 true, 이름)
-    pub adding_section: Option<(bool, String)>,
+    /// 섹션 추가 입력(위치, 이름)
+    pub adding_section: Option<(SecPos, String)>,
+    /// 섹션 머리글: 마우스가 올라간 섹션, ⋯ 메뉴가 열린 섹션, 이름 바꾸는 중(gid, 이름)
+    pub section_hover: Option<String>,
+    pub section_menu: Option<String>,
+    pub renaming_section: Option<(String, String)>,
+    /// 열 머리글에 마우스가 올라간 열(Some(None) = 이름 열)
+    pub header_hover: Option<Option<viewopts::ColId>>,
     /// 이 작업 바로 아래에 새 작업 입력 줄(웹: 이름 편집 중 Enter)
     pub adding_after: Option<String>,
     /// 목록에서 이름을 바로 편집 중인 작업 (gid, 값)
@@ -372,7 +387,18 @@ pub enum Message {
     AddCancel,
     /// 웹 "Add task ▾": 작업 종류를 고르고 입력 시작
     CreateKind(Option<&'static str>),
-    StartAddSection(bool),
+    StartAddSection(SecPos),
+    StartAddTop(String),
+    SectionHover(Option<String>),
+    SectionMenu(Option<String>),
+    StartRenameSection(String),
+    SectionRenameEdited(String),
+    SectionRenameSubmit,
+    DeleteSection(String),
+    SectionDone(Result<(), String>),
+    /// 섹션 ⋯ "Expand / Collapse all groups"
+    CollapseAll(bool),
+    HeaderHover(Option<Option<viewopts::ColId>>),
     SectionEdited(String),
     SectionSubmit,
     SectionCancel,
@@ -441,6 +467,10 @@ impl App {
             adding_top: false,
             add_subtype: None,
             adding_section: None,
+            section_hover: None,
+            section_menu: None,
+            renaming_section: None,
+            header_hover: None,
             adding_after: None,
             renaming: None,
             hovered: None,
@@ -978,6 +1008,7 @@ impl App {
                     Some(Menu::FilterCompletion | Menu::FilterDue | Menu::FilterAdd) => Some(Menu::Filter),
                     Some(Menu::SortField | Menu::SortDir) => Some(Menu::Sort),
                     Some(Menu::GroupField | Menu::GroupDir) => Some(Menu::Group),
+                    Some(Menu::Column(_)) => None,
                     // 정렬이 없을 때의 Sort 메뉴는 고르면 닫힌다
                     Some(Menu::Sort) if matches!(c, viewopts::Change::Sort(_)) && self.view_opts().sort.is_none() => None,
                     m => m,
@@ -1082,6 +1113,14 @@ impl App {
                     Task::none()
                 }
             },
+            Message::StartAddTop(section) => {
+                // 웹 섹션 머리글 "+": 그 섹션 맨 위에 입력 줄
+                self.add_subtype = None;
+                self.adding_top = true;
+                self.adding_after = None;
+                self.adding = Some((section, String::new()));
+                iced::widget::operation::focus(list::ADD_INPUT_ID)
+            }
             Message::StartAdd(section) => {
                 self.adding_top = false;
                 self.adding_after = None;
@@ -1564,10 +1603,11 @@ impl App {
                 self.add_subtype = kind;
                 self.update(Message::Create)
             }
-            Message::StartAddSection(top) => {
+            Message::StartAddSection(pos) => {
                 self.view_menu = None;
+                self.section_menu = None;
                 self.adding = None;
-                self.adding_section = Some((top, String::new()));
+                self.adding_section = Some((pos, String::new()));
                 iced::widget::operation::focus(list::SECTION_INPUT_ID)
             }
             Message::SectionEdited(v) => {
@@ -1578,16 +1618,22 @@ impl App {
             }
             Message::SectionCancel => {
                 self.adding_section = None;
+                self.renaming_section = None;
                 Task::none()
             }
             Message::SectionSubmit => {
-                let Some((top, name)) = self.adding_section.take() else { return Task::none() };
+                let Some((pos, name)) = self.adding_section.take() else { return Task::none() };
                 let name = name.trim().to_string();
                 let Some(list) = self.current_list() else { return Task::none() };
                 if name.is_empty() || list.gid.is_empty() {
                     return Task::none();
                 }
-                let (before, after) = if top { (list.sections.first().map(|s| s.gid.clone()), None) } else { (None, list.sections.last().map(|s| s.gid.clone())) };
+                let (before, after) = match pos {
+                    SecPos::Top => (list.sections.first().map(|s| s.gid.clone()), None),
+                    SecPos::Bottom => (None, list.sections.last().map(|s| s.gid.clone())),
+                    SecPos::Before(g) => (Some(g), None),
+                    SecPos::After(g) => (None, Some(g)),
+                };
                 Task::perform(ipc::create_section(list.gid.clone(), name, before, after), Message::SectionCreated)
             }
             Message::SectionCreated(r) => match r {
@@ -1597,6 +1643,66 @@ impl App {
                     Task::none()
                 }
             },
+            Message::SectionHover(g) => {
+                self.section_hover = g;
+                Task::none()
+            }
+            Message::SectionMenu(g) => {
+                self.section_menu = g;
+                Task::none()
+            }
+            Message::StartRenameSection(gid) => {
+                self.section_menu = None;
+                let name = self.current_list().and_then(|l| l.sections.iter().find(|s| s.gid == gid)).map(|s| s.name.clone()).unwrap_or_default();
+                self.renaming_section = Some((gid, name));
+                iced::widget::operation::focus(list::SECTION_RENAME_ID)
+            }
+            Message::SectionRenameEdited(v) => {
+                if let Some(r) = self.renaming_section.as_mut() {
+                    r.1 = v;
+                }
+                Task::none()
+            }
+            Message::SectionRenameSubmit => {
+                let Some((gid, name)) = self.renaming_section.take() else { return Task::none() };
+                let name = name.trim().to_string();
+                if name.is_empty() {
+                    return Task::none();
+                }
+                // 화면은 바로 바꾸고 서버에 반영(실패하면 다시 읽는다)
+                let key = self.list_key();
+                let list = if key == "my" { self.my_tasks.as_mut() } else { self.projects.get_mut(&key) };
+                if let Some(s) = list.and_then(|l| l.sections.iter_mut().find(|s| s.gid == gid)) {
+                    s.name = name.clone();
+                }
+                Task::perform(ipc::rename_section(gid, name), Message::SectionDone)
+            }
+            Message::DeleteSection(gid) => {
+                self.section_menu = None;
+                Task::perform(ipc::delete_section(gid), Message::SectionDone)
+            }
+            Message::SectionDone(r) => {
+                if let Err(e) = r {
+                    self.toast = Some(e);
+                }
+                self.load_page()
+            }
+            Message::CollapseAll(collapse) => {
+                self.section_menu = None;
+                let gids: Vec<String> = self.current_list().map(|l| list::grouped(self, l).into_iter().map(|(s, _)| s.gid.clone()).collect()).unwrap_or_default();
+                for g in gids {
+                    if collapse {
+                        self.collapsed.insert(g);
+                    } else {
+                        self.collapsed.remove(&g);
+                    }
+                }
+                Task::none()
+            }
+            Message::HeaderHover(h) => {
+                self.header_hover = h;
+                Task::none()
+            }
             Message::AddCancel => {
                 self.add_subtype = None;
                 self.adding = None;
@@ -1849,7 +1955,7 @@ impl App {
                         let _ = self.update(Message::ViewSet(viewopts::Change::ToggleCol(viewopts::ColId::CreatedBy, true)));
                         self.update(Message::ViewSet(viewopts::Change::ToggleCol(viewopts::ColId::CreatedOn, true)))
                     }
-                    "t11-add-section" => self.update(Message::StartAddSection(true)),
+                    "t11-add-section" => self.update(Message::StartAddSection(SecPos::Top)),
                     "t12-milestone" => {
                         let _ = self.update(Message::SectionCancel);
                         let open = self.update(Message::CreateKind(Some("milestone")));
@@ -1862,6 +1968,29 @@ impl App {
                         let _ = self.update(Message::AddEdited("[asana-desktop 테스트] 승인".into()));
                         Task::batch([open, self.update(Message::AddSubmit)])
                     }
+                    "m0-my-tasks" => self.navigate(Page::MyTasks),
+                    "m1-section-menu" => match self.my_tasks.as_ref().and_then(|l| l.sections.first()).map(|s| s.gid.clone()) {
+                        Some(g) => {
+                            let _ = self.update(Message::SectionHover(Some(g.clone())));
+                            self.update(Message::SectionMenu(Some(g)))
+                        }
+                        None => Task::none(),
+                    },
+                    "m2-column-menu" => {
+                        self.section_menu = None;
+                        self.section_hover = None;
+                        let _ = self.update(Message::HeaderHover(Some(Some(viewopts::ColId::Due))));
+                        self.update(Message::ViewMenu(Some(viewopts::Menu::Column(Some(viewopts::ColId::Due)))))
+                    }
+                    "m3-rename-section" => {
+                        let _ = self.update(Message::ViewMenu(None));
+                        let _ = self.update(Message::HeaderHover(None));
+                        match self.my_tasks.as_ref().and_then(|l| l.sections.first()).map(|s| s.gid.clone()) {
+                            Some(g) => self.update(Message::StartRenameSection(g)),
+                            None => Task::none(),
+                        }
+                    }
+                    "m4-liked-rows" => self.update(Message::SectionCancel),
                     "k0-open" => {
                         // 탭 2개(Ctrl+숫자가 탭을 바꾸면 드러나게) + 내 작업 첫 작업 패널
                         let new = self.update(Message::NewTab);
@@ -2141,7 +2270,7 @@ impl App {
                     // 웹: Shift+Tab+M 마일스톤 추가, Tab+M 나에게 할당, Tab+N 섹션 추가
                     "m" if m.shift() => Some(Message::CreateKind(Some("milestone"))),
                     "m" => Some(Message::AssignMe),
-                    "n" => Some(Message::StartAddSection(true)),
+                    "n" => Some(Message::StartAddSection(SecPos::Top)),
                     "k" => Some(Message::ToggleLike),
                     "c" => Some(Message::FocusComment),
                     "r" => Some(Message::FocusDescription),
@@ -2253,7 +2382,10 @@ impl App {
                 } else if self.renaming.is_some() {
                     self.renaming = None;
                     Task::none()
-                } else if self.adding_section.is_some() {
+                } else if self.section_menu.is_some() {
+                    self.section_menu = None;
+                    Task::none()
+                } else if self.adding_section.is_some() || self.renaming_section.is_some() {
                     self.update(Message::SectionCancel)
                 } else if self.adding.is_some() {
                     self.update(Message::AddCancel)

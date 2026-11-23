@@ -573,6 +573,15 @@ pub async fn create_section(project_gid: String, name: String, insert_before: Op
     json("POST", "/v1/sections", Some(&bytes)).await
 }
 
+pub async fn rename_section(gid: String, name: String) -> Result<(), String> {
+    let bytes = serde_json::to_vec(&serde_json::json!({ "name": name })).map_err(|e| e.to_string())?;
+    request("PATCH", &format!("/v1/sections/{}", enc(&gid)), Some(&bytes)).await.map(|_| ())
+}
+
+pub async fn delete_section(gid: String) -> Result<(), String> {
+    request("DELETE", &format!("/v1/sections/{}", enc(&gid)), None).await.map(|_| ())
+}
+
 pub async fn move_task(gid: String, section_gid: String, insert_before: Option<String>, insert_after: Option<String>) -> Result<(), String> {
     let mut body = serde_json::json!({ "section_gid": section_gid });
     if let Some(b) = insert_before {

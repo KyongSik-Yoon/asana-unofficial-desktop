@@ -132,6 +132,8 @@ func (s *Server) Handler() http.Handler {
 	v1("POST /v1/tasks", s.handleCreateTask)
 	v1("POST /v1/tasks/{gid}/move", s.handleMoveTask)
 	v1("POST /v1/sections", s.handleCreateSection)
+	v1("PATCH /v1/sections/{gid}", s.handleRenameSection)
+	v1("DELETE /v1/sections/{gid}", s.handleDeleteSection)
 	v1("POST /v1/tasks/{gid}/duplicate", s.handleDuplicateTask)
 	v1("POST /v1/tasks/{gid}/comments", s.handleComment)
 	v1("GET /v1/typeahead", s.handleTypeahead)
@@ -759,6 +761,37 @@ func (s *Server) handleCreateSection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, Ref{GID: sec.GID, Name: sec.Name})
+}
+
+// handleRenameSection renames a section: PUT /sections/{gid} {"data":{"name":...}}.
+func (s *Server) handleRenameSection(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := decodeBody(r, &body); err != nil || strings.TrimSpace(body.Name) == "" {
+		badRequest(w, "name is required")
+		return
+	}
+	err := s.ac.Put(r.Context(), "/sections/"+url.PathEscape(gid), url.Values{"opt_fields": {"gid"}}, map[string]any{"name": body.Name}, nil)
+	s.invalidateMutation("")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleDeleteSection deletes a section. Asana only deletes empty sections (and never the last one); its 4xx is passed on.
+func (s *Server) handleDeleteSection(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	_, err := s.ac.Do(r.Context(), http.MethodDelete, "/sections/"+url.PathEscape(gid), nil, nil)
+	s.invalidateMutation("")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 // handleMoveTask moves a task into a section (my-tasks or project) via POST /sections/{gid}/addTask.

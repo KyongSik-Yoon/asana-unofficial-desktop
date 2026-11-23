@@ -12,6 +12,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 pub const ADD_INPUT_ID: &str = "add-task-input";
 pub const RENAME_ID: &str = "rename-task-input";
 pub const SECTION_INPUT_ID: &str = "add-section-input";
+pub const SECTION_RENAME_ID: &str = "rename-section-input";
 pub const NO_SECTION: &str = "__none__";
 const ROW_H: f32 = 36.0;
 const COL_DUE: f32 = 119.0;
@@ -85,13 +86,32 @@ pub fn view<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Mes
     }
 }
 
-fn header_cell<'a>(app: &'a App, label: &'a str, width: Length, pad: f32) -> Element<'a, Message> {
-    container(t(label, ty::SMALL, app.pal.text_weak, theme::regular()))
-        .width(width)
-        .height(Length::Fill)
-        .padding(Padding { left: pad, right: 8.0, ..Padding::ZERO })
-        .center_y(Length::Fill)
-        .into()
+fn header_cell<'a>(app: &'a App, label: &'a str, width: Length, pad: f32, key: Option<Col>, my: bool) -> Element<'a, Message> {
+    let pal = app.pal;
+    let open = app.view_menu == Some(crate::viewopts::Menu::Column(key));
+    let hovered = app.header_hover == Some(key);
+    // 웹: 머리글에 마우스를 올리면 ▾(열 옵션)
+    let caret: Element<Message> = if hovered || open {
+        let b = button(container(Icon::ChevronDown.view(12.0, pal.icon)).center(Length::Fill))
+            .on_press(Message::ViewMenu(if open { None } else { Some(crate::viewopts::Menu::Column(key)) }))
+            .width(Length::Fixed(22.0))
+            .height(Length::Fixed(22.0))
+            .padding(0)
+            .style(widgets::ghost_style(pal, 4.0, pal.icon));
+        crate::popover::popover(b, open.then(|| crate::toolbar::column_menu(app, key, my)), Message::ViewMenu(None)).into()
+    } else {
+        space().width(0).into()
+    };
+    mouse_area(
+        container(row![t(label, ty::SMALL, pal.text_weak, theme::regular()), space::horizontal(), caret].align_y(Alignment::Center))
+            .width(width)
+            .height(Length::Fill)
+            .padding(Padding { left: pad, right: 6.0, ..Padding::ZERO })
+            .center_y(Length::Fill),
+    )
+    .on_enter(Message::HeaderHover(Some(key)))
+    .on_exit(Message::HeaderHover(None))
+    .into()
 }
 
 /// 웹 실측(그리드 왼쪽 기준): 머리글 36, 행 36, 이름 셀 = 펼침 +34 · 배지 +48 · 이름 +72.
@@ -104,10 +124,11 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
     let pal = app.pal;
     let s = app.s;
     let narrow = app.tab().pane.is_some();
-    let mut head = row![space().width(GUTTER), header_cell(app, s.col_name, Length::Fill, 4.0)];
+    let my = kind == Kind::MyTasks;
+    let mut head = row![space().width(GUTTER), header_cell(app, s.col_name, Length::Fill, 4.0, None, my)];
     for (c, w) in columns(app, kind) {
         head = head.push(widgets::vline(pal.border, ROW_H));
-        head = head.push(header_cell(app, col_label(app, c), Length::Fixed(w), 8.0));
+        head = head.push(header_cell(app, col_label(app, c), Length::Fixed(w), 8.0, Some(c), my));
     }
     head = head.push(widgets::vline(pal.border, ROW_H));
     // 웹: 머리글 "+" → 열 추가(앱은 보이기/숨기기 목록)
@@ -122,13 +143,25 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
     ];
 
     let mut body = column![];
-    if let Some((true, name)) = &app.adding_section {
+    let new_section = |pos: &crate::SecPos| -> Option<&'a str> { app.adding_section.as_ref().filter(|(p, _)| p == pos).map(|(_, n)| n.as_str()) };
+    if let Some(name) = new_section(&crate::SecPos::Top) {
         body = body.push(section_input(app, name));
     }
+    let real_sections = list.sections.len();
     for (section, rows) in grouped(app, list) {
         let collapsed = app.collapsed.contains(&section.gid);
+        if let Some(name) = new_section(&crate::SecPos::Before(section.gid.clone())) {
+            body = body.push(section_input(app, name));
+        }
         if section.gid != NO_SECTION {
-            body = body.push(section_header(app, section.gid.clone(), section.name.clone(), collapsed));
+            let deletable = real_sections > 1 && list.tasks.iter().all(|t| t.section_gid.as_deref() != Some(section.gid.as_str()));
+            // 웹 링크가 없으면(내 작업) 목록 gid 로 만든다
+            let url = if list.permalink_url.is_empty() { format!("https://app.asana.com/0/{}/list", list.gid) } else { list.permalink_url.clone() };
+            body = body.push(section_header(app, section.gid.clone(), section.name.clone(), collapsed, deletable, url));
+        }
+        if collapsed && let Some(name) = new_section(&crate::SecPos::After(section.gid.clone())) {
+            body = body.push(section_input(app, name));
+            continue;
         }
         if collapsed {
             continue;
@@ -152,13 +185,16 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
         if !section.gid.starts_with(crate::viewopts::GROUP_PREFIX) {
             body = body.push(add_row(app, &section.gid, bottom_input, app.s.add_task_row));
         }
+        if !collapsed && let Some(name) = new_section(&crate::SecPos::After(section.gid.clone())) {
+            body = body.push(section_input(app, name));
+        }
     }
     // 웹: 목록 끝 "+ Add section"(섹션 그룹일 때만)
     if app.view_opts().group == crate::viewopts::GroupKey::Sections {
         body = body.push(match &app.adding_section {
-            Some((false, name)) => section_input(app, name),
+            Some((crate::SecPos::Bottom, name)) => section_input(app, name),
             _ => button(row![Icon::Plus.view(14.0, pal.text_weak), t(s.add_section, ty::BODY, pal.text_weak, theme::medium())].spacing(6).align_y(Alignment::Center))
-                .on_press(Message::StartAddSection(false))
+                .on_press(Message::StartAddSection(crate::SecPos::Bottom))
                 .padding(Padding { left: 8.0 + GUTTER, top: 16.0, bottom: 16.0, right: 8.0 })
                 .style(row_style(Color::TRANSPARENT, None))
                 .into(),
@@ -203,21 +239,55 @@ fn section_input<'a>(app: &'a App, value: &'a str) -> Element<'a, Message> {
     .into()
 }
 
-fn section_header<'a>(app: &'a App, gid: String, name: String, collapsed: bool) -> Element<'a, Message> {
+fn section_header<'a>(app: &'a App, gid: String, name: String, collapsed: bool, deletable: bool, url: String) -> Element<'a, Message> {
     let pal = app.pal;
-    button(
-        row![
-            container((if collapsed { Icon::TriangleRight } else { Icon::Triangle }).view(16.0, pal.text_weak)).width(Length::Fixed(18.0)),
-            t(name, (16.0, 24.0), pal.text, theme::medium()),
-        ]
-        .align_y(Alignment::Center)
-        .height(Length::Fill),
-    )
-    .on_press(Message::ToggleSection(gid))
-    .height(Length::Fixed(ROW_H + 17.0))
-    .padding(Padding { left: 8.0 + GUTTER, top: 9.0, bottom: 8.0, ..Padding::ZERO })
-    .style(row_style(Color::TRANSPARENT, None))
-    .into()
+    let real = !gid.starts_with(crate::viewopts::GROUP_PREFIX);
+    let toggle = button(container((if collapsed { Icon::TriangleRight } else { Icon::Triangle }).view(16.0, pal.text_weak)).center(Length::Fill))
+        .on_press(Message::ToggleSection(gid.clone()))
+        .width(Length::Fixed(24.0))
+        .height(Length::Fixed(24.0))
+        .padding(0)
+        .style(widgets::ghost_style(pal, 4.0, pal.text_weak));
+    let renaming = app.renaming_section.as_ref().filter(|(g, _)| *g == gid);
+    // 웹: 섹션 이름을 누르면 그 자리에서 이름 바꾸기(묶음 이름은 바꿀 수 없음)
+    let title: Element<Message> = match renaming {
+        Some((_, value)) => text_input("", value)
+            .id(SECTION_RENAME_ID)
+            .on_input(Message::SectionRenameEdited)
+            .on_submit(Message::SectionRenameSubmit)
+            .size(16)
+            .padding([2, 6])
+            .font(theme::medium())
+            .width(Length::Fixed(360.0))
+            .style(move |_, _| text_input::Style {
+                background: Background::Color(pal.bg),
+                border: Border { radius: 6.0.into(), width: 1.0, color: pal.primary_bg },
+                icon: pal.icon,
+                placeholder: pal.text_disabled,
+                value: pal.text,
+                selection: pal.selected_bg,
+            })
+            .into(),
+        None if real => button(t(name, (16.0, 24.0), pal.text, theme::medium()))
+            .on_press(Message::StartRenameSection(gid.clone()))
+            .padding([0, 4])
+            .style(widgets::ghost_style(pal, 4.0, pal.text))
+            .into(),
+        None => button(t(name, (16.0, 24.0), pal.text, theme::medium())).on_press(Message::ToggleSection(gid.clone())).padding([0, 4]).style(row_style(Color::TRANSPARENT, None)).into(),
+    };
+    let mut r = row![toggle, title].spacing(2).align_y(Alignment::Center);
+    let menu_open = app.section_menu.as_deref() == Some(gid.as_str());
+    if real && (app.section_hover.as_deref() == Some(gid.as_str()) || menu_open) {
+        r = r.push(widgets::icon_button(pal, Icon::Plus, 14.0, 24.0, Message::StartAddTop(gid.clone())));
+        let empty = deletable;
+        let more = widgets::icon_button(pal, Icon::More, 14.0, 24.0, Message::SectionMenu(if menu_open { None } else { Some(gid.clone()) }));
+        let menu = menu_open.then(|| crate::toolbar::section_menu(app, &gid, empty, deletable, Some(url).filter(|u| !u.is_empty())));
+        r = r.push(crate::popover::popover(more, menu, Message::SectionMenu(None)));
+    }
+    mouse_area(container(r).height(Length::Fixed(ROW_H + 17.0)).padding(Padding { left: 4.0 + GUTTER, top: 4.0, ..Padding::ZERO }).center_y(Length::Fixed(ROW_H + 17.0)))
+        .on_enter(Message::SectionHover(Some(gid.clone())))
+        .on_exit(Message::SectionHover(None))
+        .into()
 }
 
 /// 커스텀 작업 유형 상태 배지(웹: 16×16, 상태 이름 첫 글자, 상태 색 배경). 상태가 없으면 체크 원.
@@ -290,6 +360,15 @@ fn cell<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
         .center_y(Length::Fill)
         .clip(true)
         .into()
+}
+
+/// 좋아요 수(내가 눌렀으면 웹처럼 파란 꽉 찬 엄지)
+fn like_count<'a>(app: &'a App, task: &TaskRow) -> Element<'a, Message> {
+    if !task.liked {
+        return count(app, task.num_likes, Icon::Like);
+    }
+    let c = app.pal.primary_text;
+    row![t(task.num_likes.to_string(), ty::SMALL, c, theme::regular()), Icon::LikeFilled.view(12.0, c)].spacing(2).align_y(Alignment::Center).into()
 }
 
 fn count<'a>(app: &'a App, n: u32, icon: Icon) -> Element<'a, Message> {
@@ -374,7 +453,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> El
     }
     let mut counts = row![].spacing(8).align_y(Alignment::Center);
     if task.num_likes > 0 {
-        counts = counts.push(count(app, task.num_likes, Icon::Like));
+        counts = counts.push(like_count(app, task));
     }
     if task.num_subtasks > 0 {
         counts = counts.push(count(app, task.num_subtasks, Icon::Subtask));
@@ -658,9 +737,9 @@ fn board<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
     }
     if app.view_opts().group == crate::viewopts::GroupKey::Sections {
         cols = cols.push(match &app.adding_section {
-            Some((false, name)) => section_input(app, name),
+            Some((crate::SecPos::Bottom, name)) => section_input(app, name),
             _ => button(row![Icon::Plus.view(14.0, pal.text_weak), t(app.s.add_section, (14.0, 20.0), pal.text_weak, theme::regular())].spacing(6).align_y(Alignment::Center))
-                .on_press(Message::StartAddSection(false))
+                .on_press(Message::StartAddSection(crate::SecPos::Bottom))
                 .padding([14, 8])
                 .style(widgets::ghost_style(pal, 6.0, pal.text_weak))
                 .into(),
@@ -693,7 +772,7 @@ fn card<'a>(app: &'a App, task: &'a TaskRow) -> Element<'a, Message> {
     }
     meta = meta.push(space::horizontal());
     if task.num_likes > 0 {
-        meta = meta.push(count(app, task.num_likes, Icon::Like));
+        meta = meta.push(like_count(app, task));
     }
     if task.num_subtasks > 0 {
         meta = meta.push(count(app, task.num_subtasks, Icon::Subtask));

@@ -480,8 +480,80 @@ pub fn add_task_menu(app: &App) -> Option<Element<'_, Message>> {
             entry(Icon::CheckCircle, l(ko, "Task", "작업"), vec![l(ko, "Default", "기본")], Message::CreateKind(None)),
             entry(Icon::Approval, l(ko, "Approval", "승인"), vec![], Message::CreateKind(Some("approval"))),
             entry(Icon::Milestone, l(ko, "Milestone", "마일스톤"), vec!["Shift", "Tab", "M"], Message::CreateKind(Some("milestone"))),
-            entry(Icon::Group, l(ko, "Section", "섹션"), vec!["Tab", "N"], Message::StartAddSection(true)),
+            entry(Icon::Group, l(ko, "Section", "섹션"), vec!["Tab", "N"], Message::StartAddSection(crate::SecPos::Top)),
         ],
         260.0,
     ))
+}
+
+/// 열 머리글 ▾ 메뉴(웹: Sort › · Filter · Group › · Add column · Move column › · Hide column; 이름 열은 정렬만)
+pub fn column_menu(app: &App, col: Option<crate::viewopts::ColId>, my: bool) -> Element<'_, Message> {
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let set = |c: Change| Message::ViewSet(c);
+    let mut items: Vec<Element<Message>> = Vec::new();
+    let sort = match col {
+        None => Some(SortKey::Alphabetical),
+        Some(c) => c.sort_key(),
+    };
+    if let Some(k) = sort {
+        items.push(item(app, Some(Icon::Sort), l(ko, "Sort ascending", "오름차순 정렬"), None, set(Change::SortBy(k, true))));
+        items.push(item(app, Some(Icon::Sort), l(ko, "Sort descending", "내림차순 정렬"), None, set(Change::SortBy(k, false))));
+    }
+    let Some(c) = col else { return menu(app, items, 220.0) };
+    items.push(item(app, Some(Icon::Filter), l(ko, "Filter", "필터"), None, Message::ViewMenu(Some(Menu::Filter))));
+    if let Some(g) = c.group_key() {
+        items.push(item(app, Some(Icon::Group), l(ko, "Group by this column", "이 열로 그룹"), None, set(Change::Group(g))));
+    }
+    items.push(item(app, Some(Icon::Plus), l(ko, "Add column", "열 추가"), None, Message::ViewMenu(Some(Menu::AddColumn))));
+    let cols = app.view_opts().columns(my);
+    let i = cols.iter().position(|x| *x == c).unwrap_or(0);
+    if i > 0 {
+        items.push(item(app, Some(Icon::ChevronLeft), l(ko, "Move column left", "열을 왼쪽으로"), None, set(Change::MoveCol(c, -1, my))));
+    }
+    if i + 1 < cols.len() {
+        items.push(item(app, Some(Icon::ChevronRight), l(ko, "Move column right", "열을 오른쪽으로"), None, set(Change::MoveCol(c, 1, my))));
+    }
+    items.push(item(app, Some(Icon::Close), l(ko, "Hide column", "열 숨기기"), None, set(Change::ToggleCol(c, my))));
+    menu(app, items, 230.0)
+}
+
+/// 섹션 ⋯ 메뉴(웹: 자동화 추가 › · Rename section · Add section › · Duplicate section · Expand or collapse groups › ·
+/// Hide all empty groups · Delete section). 자동화·복제는 공개 API 가 없어 브라우저로 연다.
+pub fn section_menu<'a>(app: &'a App, gid: &str, empty: bool, deletable: bool, url: Option<String>) -> Element<'a, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let o = app.view_opts();
+    let mut items: Vec<Element<Message>> = Vec::new();
+    if let Some(u) = url.clone() {
+        items.push(item(app, Some(Icon::Open), l(ko, "Add automation to section", "섹션에 자동화 추가"), None, Message::OpenUrl(u)));
+    }
+    items.push(item(app, Some(Icon::TextStyle), l(ko, "Rename section", "섹션 이름 바꾸기"), None, Message::StartRenameSection(gid.to_string())));
+    items.push(item(app, Some(Icon::Plus), l(ko, "Add section above", "위에 섹션 추가"), None, Message::StartAddSection(crate::SecPos::Before(gid.to_string()))));
+    items.push(item(app, Some(Icon::Plus), l(ko, "Add section below", "아래에 섹션 추가"), None, Message::StartAddSection(crate::SecPos::After(gid.to_string()))));
+    if let Some(u) = url {
+        items.push(item(app, Some(Icon::Copy), l(ko, "Duplicate section", "섹션 복제"), None, Message::OpenUrl(u)));
+    }
+    items.push(widgets::divider(pal.border));
+    items.push(item(app, Some(Icon::ChevronDown), l(ko, "Expand all groups", "모든 묶음 펼치기"), None, Message::CollapseAll(false)));
+    items.push(item(app, Some(Icon::ChevronRight), l(ko, "Collapse all groups", "모든 묶음 접기"), None, Message::CollapseAll(true)));
+    items.push(item(
+        app,
+        Some(Icon::Filter),
+        if o.hide_empty { l(ko, "Show all empty groups", "빈 묶음 보이기") } else { l(ko, "Hide all empty groups", "빈 묶음 숨기기") },
+        None,
+        Message::ViewSet(Change::HideEmpty(!o.hide_empty)),
+    ));
+    items.push(widgets::divider(pal.border));
+    // Asana 는 빈 섹션만 지운다(웹도 기본 섹션은 비활성)
+    let del: Element<Message> = if empty && deletable {
+        item(app, Some(Icon::Trash), l(ko, "Delete section", "섹션 삭제"), None, Message::DeleteSection(gid.to_string()))
+    } else {
+        container(row![Icon::Trash.view(16.0, pal.text_disabled), t(l(ko, "Delete section", "섹션 삭제"), ty::BODY, pal.text_disabled, theme::regular())].spacing(8).align_y(Alignment::Center))
+            .height(Length::Fixed(36.0))
+            .padding([0, 12])
+            .center_y(Length::Fixed(36.0))
+            .into()
+    };
+    items.push(del);
+    menu(app, items, 260.0)
 }

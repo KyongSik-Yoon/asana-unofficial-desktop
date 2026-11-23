@@ -64,6 +64,7 @@ pub enum Icon {
     PMegaphone,
     PStar,
     Appreciate,
+    LikeFilled,
     Approval,
     DueEmpty,
     Building,
@@ -110,7 +111,7 @@ impl Icon {
         }
     }
 
-    pub const ALL: [Icon; 85] = [Icon::Menu, Icon::Plus, Icon::Search, Icon::Help, Icon::Home, Icon::CheckCircle, Icon::CheckCircleFilled, Icon::Bell, Icon::Chart, Icon::Portfolio, Icon::Goal, Icon::ChevronDown, Icon::ChevronRight, Icon::Close, Icon::More, Icon::Like, Icon::Attach, Icon::Subtask, Icon::Link, Icon::Expand, Icon::ClosePane, Icon::Calendar, Icon::Person, Icon::Filter, Icon::Sort, Icon::Group, Icon::Options, Icon::Lock, Icon::List, Icon::Board, Icon::Users, Icon::Milestone, Icon::Comment, Icon::Open, Icon::Square, Icon::Refresh, Icon::ModeWork, Icon::ModeAgents, Icon::ModeStrategy, Icon::ModeKnowledge, Icon::ModePeople, Icon::Folder, Icon::Clipboard, Icon::Triangle, Icon::TriangleRight, Icon::UserPlus, Icon::Question, Icon::PRocket, Icon::PList, Icon::PMountain, Icon::PBoard, Icon::PTimeline, Icon::PCalendar, Icon::PPeople, Icon::PMegaphone, Icon::PStar, Icon::Appreciate, Icon::Approval, Icon::DueEmpty, Icon::Building, Icon::Share, Icon::Customize, Icon::Comment2, Icon::Emoji, Icon::At, Icon::ArrowUp, Icon::Check, Icon::ChevronLeft, Icon::Clock, Icon::Trash, Icon::Copy, Icon::Grip, Icon::TextStyle, Icon::Bold, Icon::Italic, Icon::Strike, Icon::Underline, Icon::Highlight, Icon::Code, Icon::Quote, Icon::NumList, Icon::CodeBlock, Icon::H1, Icon::H2, Icon::H3];
+    pub const ALL: [Icon; 86] = [Icon::Menu, Icon::Plus, Icon::Search, Icon::Help, Icon::Home, Icon::CheckCircle, Icon::CheckCircleFilled, Icon::Bell, Icon::Chart, Icon::Portfolio, Icon::Goal, Icon::ChevronDown, Icon::ChevronRight, Icon::Close, Icon::More, Icon::Like, Icon::Attach, Icon::Subtask, Icon::Link, Icon::Expand, Icon::ClosePane, Icon::Calendar, Icon::Person, Icon::Filter, Icon::Sort, Icon::Group, Icon::Options, Icon::Lock, Icon::List, Icon::Board, Icon::Users, Icon::Milestone, Icon::Comment, Icon::Open, Icon::Square, Icon::Refresh, Icon::ModeWork, Icon::ModeAgents, Icon::ModeStrategy, Icon::ModeKnowledge, Icon::ModePeople, Icon::Folder, Icon::Clipboard, Icon::Triangle, Icon::TriangleRight, Icon::UserPlus, Icon::Question, Icon::PRocket, Icon::PList, Icon::PMountain, Icon::PBoard, Icon::PTimeline, Icon::PCalendar, Icon::PPeople, Icon::PMegaphone, Icon::PStar, Icon::Appreciate, Icon::LikeFilled, Icon::Approval, Icon::DueEmpty, Icon::Building, Icon::Share, Icon::Customize, Icon::Comment2, Icon::Emoji, Icon::At, Icon::ArrowUp, Icon::Check, Icon::ChevronLeft, Icon::Clock, Icon::Trash, Icon::Copy, Icon::Grip, Icon::TextStyle, Icon::Bold, Icon::Italic, Icon::Strike, Icon::Underline, Icon::Highlight, Icon::Code, Icon::Quote, Icon::NumList, Icon::CodeBlock, Icon::H1, Icon::H2, Icon::H3];
 
     fn body(self) -> &'static str {
         match self {
@@ -172,6 +173,8 @@ impl Icon {
             Icon::PStar => r##"<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z" fill="currentColor" stroke="none"/>"##,
             // 웹 댓글 칸 "Appreciations": 원 안의 빈 별
             Icon::Appreciate => r##"<circle cx="12" cy="12" r="9" stroke-width="1.6"/><path d="M12 6.8l1.6 3.3 3.6.5-2.6 2.5.6 3.6L12 15l-3.2 1.7.6-3.6-2.6-2.5 3.6-.5z" stroke-width="1.4" stroke-linejoin="round"/>"##,
+            // 내가 좋아요한 작업(웹: 파란 꽉 찬 엄지)
+            Icon::LikeFilled => r##"<path d="M7.5 10.5V20H4.5a1 1 0 0 1-1-1v-7.5a1 1 0 0 1 1-1zM7.5 10.5L11 3.5a2 2 0 0 1 2.2 2.3L12.6 9.5h5.6a2 2 0 0 1 2 2.4l-1.3 6.5A2 2 0 0 1 16.9 20H7.5" fill="currentColor" stroke-width="1.2"/>"##,
             // 웹 승인 작업: 도장
             Icon::Approval => r##"<path d="M9.5 4.5a2.5 2.5 0 0 1 5 0c0 1.6-1 2.6-1 4.5v1.5h4.5a1.5 1.5 0 0 1 1.5 1.5v2.5H5V12a1.5 1.5 0 0 1 1.5-1.5H11V9c0-1.9-1.5-2.9-1.5-4.5zM6 18.5h12" stroke-width="1.6" stroke-linejoin="round"/>"##,
             Icon::DueEmpty => r##"<circle cx="12" cy="12" r="10" stroke-width="1.3" stroke-dasharray="2.2 2.2"/><rect x="7.5" y="8" width="9" height="8.5" rx="1.3" stroke-width="1.4"/><path d="M7.5 11h9M10 6.8v2.4M14 6.8v2.4" stroke-width="1.4"/>"##,

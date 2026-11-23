@@ -638,10 +638,54 @@ fn add_task_dropdown_milestone_and_section() {
     let _ = app.update(Message::AddCancel);
     assert_eq!(app.add_subtype, None);
     click(&mut app, "Add section");
-    assert_eq!(app.adding_section, Some((false, String::new())));
+    assert_eq!(app.adding_section, Some((crate::SecPos::Bottom, String::new())));
     // Tab+N: 맨 위 섹션 입력
     let _ = app.update(Message::SectionCancel);
     let _ = app.update(Message::TabKey(true));
     key(&mut app, Key::Character("n".into()), keyboard::Modifiers::empty());
-    assert_eq!(app.adding_section, Some((true, String::new())));
+    assert_eq!(app.adding_section, Some((crate::SecPos::Top, String::new())));
+}
+
+#[test]
+fn section_header_hover_menu_and_rename() {
+    let mut app = fixture();
+    // 마우스를 올리면 + · ⋯
+    let _ = app.update(Message::SectionHover(Some("s1".into())));
+    let _ = app.update(Message::SectionMenu(Some("s1".into())));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Rename section").is_ok());
+        assert!(ui.find("Hide all empty groups").is_ok());
+    }
+    click(&mut app, "Add section above");
+    assert_eq!(app.adding_section, Some((crate::SecPos::Before("s1".into()), String::new())));
+    let _ = app.update(Message::SectionCancel);
+    // 섹션 이름을 누르면 그 자리에서 이름 바꾸기
+    click(&mut app, "Recently assigned");
+    assert_eq!(app.renaming_section, Some(("s1".into(), "Recently assigned".into())));
+    let _ = app.update(Message::SectionRenameEdited("Inbox zero".into()));
+    let _ = app.update(Message::SectionRenameSubmit);
+    assert_eq!(app.my_tasks.as_ref().unwrap().sections[0].name, "Inbox zero", "optimistic rename");
+    // 접기·펼치기 전부
+    let _ = app.update(Message::CollapseAll(true));
+    assert!(app.collapsed.contains("s1"));
+    let _ = app.update(Message::CollapseAll(false));
+    assert!(app.collapsed.is_empty());
+}
+
+#[test]
+fn column_header_menu_sorts_moves_and_hides() {
+    let mut app = fixture();
+    let _ = app.update(Message::HeaderHover(Some(Some(crate::viewopts::ColId::Projects))));
+    let _ = app.update(Message::ViewMenu(Some(crate::viewopts::Menu::Column(Some(crate::viewopts::ColId::Projects)))));
+    click(&mut app, "Move column left");
+    assert_eq!(app.view_opts().columns(true)[1], crate::viewopts::ColId::Projects);
+    assert_eq!(app.view_menu, None);
+    let _ = app.update(Message::ViewMenu(Some(crate::viewopts::Menu::Column(Some(crate::viewopts::ColId::Projects)))));
+    click(&mut app, "Hide column");
+    assert!(!app.view_opts().columns(true).contains(&crate::viewopts::ColId::Projects));
+    // 이름 열: 가나다 내림차순
+    let _ = app.update(Message::ViewMenu(Some(crate::viewopts::Menu::Column(None))));
+    click(&mut app, "Sort descending");
+    assert_eq!(visible(&app), ["t1", "t3", "t2"]);
 }
