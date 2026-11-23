@@ -456,10 +456,8 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         .spacing(16),
     ]
     .spacing(16);
-    if let Some(c) = &d.created_by {
-        activity = activity.push(system_line(app, &c.name, if app.lang == crate::i18n::Lang::Ko { "님이 이 작업을 생성했습니다" } else { "created this task" }, &d.created_at));
-    }
-    for st in &d.stories {
+    // 웹 기본 정렬 "Newest": 최신 활동이 위
+    for st in d.stories.iter().rev() {
         let who = st.created_by.as_ref();
         let name = who.map(|u| u.name.as_str()).unwrap_or("");
         if st.kind == "comment" {
@@ -484,6 +482,9 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         }
     }
 
+    if let Some(c) = &d.created_by {
+        activity = activity.push(system_line(app, &c.name, if app.lang == crate::i18n::Lang::Ko { "님이 이 작업을 생성했습니다" } else { "created this task" }, &d.created_at));
+    }
     let mut content = column![];
     if let Some(p) = parent {
         content = content.push(p);

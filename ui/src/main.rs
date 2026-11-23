@@ -145,6 +145,8 @@ pub struct App {
     pub inbox: Option<Vec<ipc::Notification>>,
     pub details: HashMap<String, ipc::TaskDetail>,
     pub collapsed: HashSet<String>,
+    /// 목록에서 하위 작업을 펼친 작업
+    pub expanded: HashSet<String>,
     /// 이번 세션에 완료 처리한 태스크: 새로고침 전까지 목록에 체크된 채로 남긴다(Asana 동작).
     pub session_completed: HashSet<String>,
     pub images: HashMap<String, image::Handle>,
@@ -228,6 +230,7 @@ pub enum Message {
     SearchPickProject(String, String),
     /// Ctrl+↑/↓ (같은 섹션 안), Ctrl+Shift+↑/↓ (이웃 섹션)
     MoveSelected { dir: i32, across: bool },
+    ToggleSubtasks(String),
     /// Tab+1..9: 내 작업 N 번째 섹션으로
     MoveToSection(usize),
     Moved(Result<(), String>),
@@ -298,6 +301,7 @@ impl App {
             inbox: None,
             details: HashMap::new(),
             collapsed: HashSet::new(),
+            expanded: HashSet::new(),
             session_completed: HashSet::new(),
             images: HashMap::new(),
             pending_images: HashSet::new(),
@@ -972,6 +976,15 @@ impl App {
                 };
                 self.move_task(gid, section, before, after)
             }
+            Message::ToggleSubtasks(gid) => {
+                if !self.expanded.remove(&gid) {
+                    self.expanded.insert(gid.clone());
+                    if !self.details.contains_key(&gid) {
+                        return self.load_task(gid);
+                    }
+                }
+                Task::none()
+            }
             Message::MoveToSection(n) => {
                 let Some(gid) = self.tab().selected.clone() else { return Task::none() };
                 let Some(list) = self.my_tasks.as_ref() else { return Task::none() };
@@ -1342,6 +1355,10 @@ impl App {
                     }
                     "my-tasks" => self.navigate(Page::MyTasks),
                     "create-input" => self.update(Message::Create),
+                    "expand-subtasks" => match self.my_tasks.as_ref().and_then(|l| l.tasks.iter().find(|t| t.num_subtasks > 0)).map(|t| t.gid.clone()) {
+                        Some(g) => self.update(Message::ToggleSubtasks(g)),
+                        None => Task::none(),
+                    },
                     "due-picker" => match self.my_tasks.as_ref().and_then(|l| l.tasks.first()).map(|t| t.gid.clone()) {
                         Some(g) => self.update(Message::OpenDuePicker(g, picker::Anchor::Row)),
                         None => Task::none(),

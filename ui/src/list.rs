@@ -79,7 +79,7 @@ fn header_cell<'a>(app: &'a App, label: &'a str, width: Length, pad: f32) -> Ele
 
 /// 웹 실측(그리드 왼쪽 기준): 머리글 36, 행 36, 이름 셀 = 펼침 +34 · 배지 +48 · 이름 +72.
 const PLUS_COL: f32 = 42.0;
-const TRAIL_COL: f32 = 127.0;
+const TRAIL_COL: f32 = 137.0;
 
 fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message> {
     let pal = app.pal;
@@ -125,6 +125,9 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
         }
         for task in rows {
             body = body.push(task_row(app, task, kind, narrow));
+            if app.expanded.contains(&task.gid) {
+                body = body.push(subtask_rows(app, task, kind, narrow));
+            }
             if after.as_deref() == Some(task.gid.as_str()) {
                 body = body.push(add_row(app, &section.gid, true, app.s.write_task_name));
             }
@@ -265,13 +268,20 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> El
     let name_color = if task.completed { pal.text_weak } else { pal.text };
     let renaming = app.renaming.as_ref().filter(|(g, _)| *g == task.gid).map(|(_, v)| v.as_str());
     let hovered = app.hovered.as_deref() == Some(task.gid.as_str());
+    let open = app.expanded.contains(&task.gid);
     let expander: Element<Message> = if task.num_subtasks > 0 {
-        Icon::TriangleRight.view(14.0, pal.text_weak).into()
+        button(container((if open { Icon::Triangle } else { Icon::TriangleRight }).view(14.0, pal.text_weak)).center(Length::Fill))
+            .on_press(Message::ToggleSubtasks(task.gid.clone()))
+            .width(Length::Fixed(20.0))
+            .height(Length::Fixed(20.0))
+            .padding(0)
+            .style(widgets::ghost_style(pal, 4.0, pal.text_weak))
+            .into()
     } else {
-        space().width(14).into()
+        space().width(20).into()
     };
     let mut name = row![
-        space().width(34),
+        space().width(28),
         expander,
         status_mark(app, task, 16.0),
         space().width(8),
@@ -387,6 +397,62 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> El
     .on_enter(Message::Hover(Some(gid)))
     .on_exit(Message::Hover(None))
     .into()
+}
+
+/// 펼친 하위 작업(웹: 30px 들여쓰기, 이름 칸 끝에 담당자 아바타, 마지막에 "Add subtask")
+fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, kind: Kind, narrow: bool) -> Element<'a, Message> {
+    let pal = app.pal;
+    let mut col = column![];
+    let Some(d) = app.details.get(&parent.gid) else {
+        return container(t(app.s.loading, ty::SMALL, pal.text_weak, theme::regular())).padding(Padding { left: 102.0, top: 8.0, bottom: 8.0, ..Padding::ZERO }).into();
+    };
+    // 웹(내 작업 기본 필터: 미완료)처럼 완료된 하위 작업은 숨긴다(이번 세션에 완료한 것은 남김)
+    for st in d.subtasks.iter().filter(|s| !s.completed || app.session_completed.contains(&s.gid)) {
+        let selected = app.tab().pane.as_deref() == Some(st.gid.as_str()) || app.tab().selected.as_deref() == Some(st.gid.as_str());
+        let mut name = row![
+            space().width(78),
+            status_mark(app, st, 16.0),
+            space().width(8),
+            t(ellipsize(&st.name, if narrow { 36 } else { 80 }), (14.0, 20.0), if st.completed { pal.text_weak } else { pal.text }, theme::regular()),
+            space::horizontal(),
+        ]
+        .align_y(Alignment::Center);
+        if let Some(a) = &st.assignee {
+            name = name.push(app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0));
+            name = name.push(space().width(12));
+        }
+        let mut r = row![container(name).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).clip(true)];
+        for (c, w) in columns(kind) {
+            let content: Element<Message> = match c {
+                Col::Due => due_text(app, st.due_on.as_deref()),
+                _ => space().into(),
+            };
+            r = r.push(widgets::vline(pal.border, ROW_H));
+            r = r.push(cell(content, *w));
+        }
+        r = r.push(widgets::vline(pal.border, ROW_H));
+        r = r.push(space().width(PLUS_COL));
+        if !narrow {
+            r = r.push(space().width(TRAIL_COL));
+        }
+        col = col.push(column![
+            button(r.height(Length::Fixed(ROW_H - 1.0)).align_y(Alignment::Center))
+                .on_press(Message::OpenTask(st.gid.clone()))
+                .padding(0)
+                .width(Length::Fill)
+                .style(row_style(pal.bg_hover, selected.then_some(pal.selected_bg))),
+            widgets::divider(pal.border),
+        ]);
+    }
+    col = col.push(column![
+        button(container(t(app.s.add_subtask, (14.0, 20.0), pal.text_weak, theme::regular())).height(Length::Fixed(ROW_H - 1.0)).center_y(Length::Fixed(ROW_H - 1.0)))
+            .on_press(Message::OpenTask(parent.gid.clone()))
+            .padding(Padding { left: 84.0, ..Padding::ZERO })
+            .width(Length::Fill)
+            .style(row_style(pal.bg_hover, None)),
+        widgets::divider(pal.border),
+    ]);
+    col.into()
 }
 
 fn add_row<'a>(app: &'a App, section: &str, as_input: bool, placeholder: &'a str) -> Element<'a, Message> {

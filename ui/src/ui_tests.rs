@@ -344,3 +344,25 @@ fn tab_number_moves_to_section() {
     assert_eq!(app.find_row("t1").unwrap().section_gid.as_deref(), Some("s1"));
     assert_eq!(order(&app)[0], "t1");
 }
+
+#[test]
+fn expand_subtasks_shows_rows_and_add_subtask() {
+    let mut app = fixture();
+    if let Some(l) = app.my_tasks.as_mut() {
+        l.tasks[1].num_subtasks = 1;
+    }
+    let mut d = TaskDetail { row: row("t2", "Review PR"), ..Default::default() };
+    d.subtasks = vec![TaskRow { gid: "c1".into(), name: "Check tests".into(), ..Default::default() }];
+    app.details.insert("t2".into(), d);
+    let _ = app.update(Message::ToggleSubtasks("t2".into()));
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        assert!(ui.find(app.s.add_subtask).is_ok());
+        ui.click("Check tests").expect("subtask row");
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenTask(g) if g == "c1")), "{msgs:?}");
+    let _ = app.update(Message::ToggleSubtasks("t2".into()));
+    let mut ui = sim(&app);
+    assert!(ui.find("Check tests").is_err(), "collapsed again");
+}
