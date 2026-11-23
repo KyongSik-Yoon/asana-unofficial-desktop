@@ -226,6 +226,11 @@ pub enum Message {
     SearchResults(u64, Result<ipc::Typeahead, String>),
     SearchPickTask(String),
     SearchPickProject(String, String),
+    /// Ctrl+↑/↓ (같은 섹션 안), Ctrl+Shift+↑/↓ (이웃 섹션)
+    MoveSelected { dir: i32, across: bool },
+    /// Tab+1..9: 내 작업 N 번째 섹션으로
+    MoveToSection(usize),
+    Moved(Result<(), String>),
     OpenAssigneePicker(String),
     AssigneeQuery(String),
     AssigneeResults(u64, Result<ipc::Typeahead, String>),
@@ -478,6 +483,41 @@ impl App {
     /// 단축키 대상: 열린 패널의 작업, 없으면 선택된 행
     fn target_task(&self) -> Option<String> {
         self.tab().pane.clone().or_else(|| self.tab().selected.clone())
+    }
+
+    fn current_list(&self) -> Option<&ipc::TaskList> {
+        match &self.tab().page {
+            Page::MyTasks | Page::Home => self.my_tasks.as_ref(),
+            Page::Project { gid, .. } => self.projects.get(gid),
+            Page::Inbox => None,
+        }
+    }
+
+    /// 목록에서 바로 옮기고(낙관적) 서버에 반영
+    fn move_task(&mut self, gid: String, section: String, before: Option<String>, after: Option<String>) -> Task<Message> {
+        let page = self.tab().page.clone();
+        let list = match &page {
+            Page::Project { gid: p, .. } => self.projects.get_mut(p),
+            _ => self.my_tasks.as_mut(),
+        };
+        if let Some(l) = list
+            && let Some(i) = l.tasks.iter().position(|t| t.gid == gid)
+        {
+            let mut row = l.tasks.remove(i);
+            row.section_gid = Some(section.clone()).filter(|s| s != list::NO_SECTION);
+            let at = if let Some(b) = &before {
+                l.tasks.iter().position(|t| &t.gid == b).unwrap_or(l.tasks.len())
+            } else if let Some(a) = &after {
+                l.tasks.iter().position(|t| &t.gid == a).map(|p| p + 1).unwrap_or(l.tasks.len())
+            } else {
+                l.tasks.len()
+            };
+            l.tasks.insert(at, row);
+        }
+        if section == list::NO_SECTION {
+            return Task::none();
+        }
+        Task::perform(ipc::move_task(gid, section, before, after), Message::Moved)
     }
 
     fn fetch_assignees(&mut self) -> Task<Message> {
@@ -905,6 +945,47 @@ impl App {
                 Task::none()
             }
             Message::Minimize => window::latest().and_then(|id| window::minimize(id, true)),
+            Message::MoveSelected { dir, across } => {
+                let Some(gid) = self.tab().selected.clone() else { return Task::none() };
+                let Some(list) = self.current_list() else { return Task::none() };
+                let groups: Vec<(String, Vec<String>)> = list::grouped(self, list).into_iter().map(|(s, rows)| (s.gid.clone(), rows.into_iter().map(|t| t.gid.clone()).collect())).collect();
+                let Some(si) = groups.iter().position(|(_, rows)| rows.contains(&gid)) else { return Task::none() };
+                let rows = &groups[si].1;
+                let ri = rows.iter().position(|g| *g == gid).unwrap_or(0);
+                let (section, before, after) = if across {
+                    let ti = si as i32 + dir;
+                    if ti < 0 || ti as usize >= groups.len() {
+                        return Task::none();
+                    }
+                    let target = &groups[ti as usize];
+                    (target.0.clone(), target.1.first().cloned(), None)
+                } else if dir < 0 {
+                    if ri == 0 {
+                        return Task::none();
+                    }
+                    (groups[si].0.clone(), Some(rows[ri - 1].clone()), None)
+                } else {
+                    if ri + 1 >= rows.len() {
+                        return Task::none();
+                    }
+                    (groups[si].0.clone(), None, Some(rows[ri + 1].clone()))
+                };
+                self.move_task(gid, section, before, after)
+            }
+            Message::MoveToSection(n) => {
+                let Some(gid) = self.tab().selected.clone() else { return Task::none() };
+                let Some(list) = self.my_tasks.as_ref() else { return Task::none() };
+                let Some(section) = list.sections.get(n).map(|s| s.gid.clone()) else { return Task::none() };
+                let first = list.tasks.iter().find(|t| t.section_gid.as_deref() == Some(section.as_str()) && t.gid != gid).map(|t| t.gid.clone());
+                self.move_task(gid, section, first, None)
+            }
+            Message::Moved(r) => {
+                if let Err(e) = r {
+                    self.error = Some(e);
+                }
+                // 서버 순서와 맞추기
+                self.load_page()
+            }
             Message::OpenAssigneePicker(gid) => {
                 if self.tab().pane.as_deref() != Some(gid.as_str()) {
                     let open = self.update(Message::OpenTask(gid.clone()));
@@ -1396,6 +1477,7 @@ impl App {
                 keyboard::Key::Character(c) => match c.to_ascii_lowercase().as_str() {
                     "q" => Some(Message::Create),
                     "a" => self.target_task().map(Message::OpenAssigneePicker),
+                    d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() && d != "0" => Some(Message::MoveToSection((d.as_bytes()[0] - b'1') as usize)),
                     "d" => self.target_task().map(|g| Message::OpenDuePicker(g, if self.tab().pane.is_some() { picker::Anchor::Pane } else { picker::Anchor::Row })),
                     "m" => Some(Message::AssignMe),
                     "k" => Some(Message::ToggleLike),
@@ -1442,6 +1524,8 @@ impl App {
             return self.update(Message::ToggleComplete(g, !done));
         }
         match key.as_ref() {
+            keyboard::Key::Named(Named::ArrowUp) if m.control() && !captured => self.update(Message::MoveSelected { dir: -1, across: m.shift() }),
+            keyboard::Key::Named(Named::ArrowDown) if m.control() && !captured => self.update(Message::MoveSelected { dir: 1, across: m.shift() }),
             keyboard::Key::Named(Named::ArrowLeft) if m.control() && m.alt() => self.update(Message::CycleTab(-1)),
             keyboard::Key::Named(Named::ArrowRight) if m.control() && m.alt() => self.update(Message::CycleTab(1)),
             keyboard::Key::Named(Named::ArrowLeft) if m.control() && !captured => self.update(Message::Back),

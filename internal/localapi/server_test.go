@@ -674,6 +674,58 @@ func TestCreateTaskInsertPosition(t *testing.T) {
 	}
 }
 
+func TestMoveTask(t *testing.T) {
+	f, _, api := newTestServer(t)
+	reset := func() {
+		f.mu.Lock()
+		f.posts = nil
+		f.mu.Unlock()
+	}
+	posts := func() []string {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return append([]string(nil), f.posts...)
+	}
+	cases := []struct{ name, body, want string }{
+		{"before", `{"section_gid":"s2","insert_before":"t9"}`, `/sections/s2/addTask {"data":{"insert_before":"t9","task":"t1"}}`},
+		{"after", `{"section_gid":"s2","insert_after":"t9"}`, `/sections/s2/addTask {"data":{"insert_after":"t9","task":"t1"}}`},
+		{"neither", `{"section_gid":"s2"}`, `/sections/s2/addTask {"data":{"task":"t1"}}`},
+	}
+	for _, c := range cases {
+		reset()
+		getJSON(t, api.URL+"/v1/tasks/t1", nil)
+		getJSON(t, api.URL+"/v1/my-tasks", nil)
+		getJSON(t, api.URL+"/v1/projects/p1", nil)
+		code, b := doReq(t, "POST", api.URL+"/v1/tasks/t1/move", c.body)
+		if code != 200 || strings.TrimSpace(b) != `{"ok":true}` {
+			t.Fatalf("%s: %d %s", c.name, code, b)
+		}
+		if got := posts(); len(got) != 1 || got[0] != c.want {
+			t.Fatalf("%s: got %q want %q", c.name, got, c.want)
+		}
+	}
+	// caches were invalidated after each of the 3 moves
+	getJSON(t, api.URL+"/v1/tasks/t1", nil)
+	getJSON(t, api.URL+"/v1/my-tasks", nil)
+	getJSON(t, api.URL+"/v1/projects/p1", nil)
+	if f.count("GET /tasks/t1") != 4 || f.count("GET /user_task_lists/L1/tasks") != 4 || f.count("GET /projects/p1") != 4 {
+		t.Fatalf("caches not invalidated")
+	}
+	reset()
+	for _, body := range []string{
+		`{"section_gid":"s2","insert_before":"a","insert_after":"b"}`,
+		`{"insert_before":"a"}`,
+		`not json`,
+	} {
+		if code, b := doReq(t, "POST", api.URL+"/v1/tasks/t1/move", body); code != 400 {
+			t.Fatalf("%s: %d %s", body, code, b)
+		}
+	}
+	if got := posts(); len(got) != 0 {
+		t.Fatalf("invalid move reached upstream: %q", got)
+	}
+}
+
 func TestTypeaheadAllFanOutAndMapping(t *testing.T) {
 	f, _, api := newTestServer(t)
 	var ta Typeahead

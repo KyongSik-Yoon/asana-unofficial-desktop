@@ -313,3 +313,34 @@ fn tab_a_opens_assignee_picker() {
     assert!(app.assignee_picker.is_none());
     assert!(app.tab().pane.is_some(), "first Esc closes only the picker");
 }
+
+fn order(app: &App) -> Vec<String> {
+    app.my_tasks.as_ref().unwrap().tasks.iter().map(|t| t.gid.clone()).collect()
+}
+
+#[test]
+fn ctrl_arrows_reorder_within_section() {
+    let mut app = fixture();
+    key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::empty());
+    key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::empty()); // t2 선택
+    key(&mut app, Key::Named(Named::ArrowUp), keyboard::Modifiers::CTRL);
+    assert_eq!(order(&app), vec!["t2", "t1", "t3"]);
+    key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::CTRL);
+    key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::CTRL);
+    assert_eq!(order(&app), vec!["t1", "t3", "t2"]);
+}
+
+#[test]
+fn tab_number_moves_to_section() {
+    let mut app = fixture();
+    app.my_tasks.as_mut().unwrap().sections.push(Ref { gid: "s2".into(), name: "Do today".into() });
+    key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::empty()); // t1
+    let _ = app.update(Message::TabKey(true));
+    key(&mut app, Key::Character("2".into()), keyboard::Modifiers::empty());
+    let _ = app.update(Message::TabKey(false));
+    assert_eq!(app.find_row("t1").unwrap().section_gid.as_deref(), Some("s2"));
+    // Ctrl+Shift+↑ 로 첫 섹션 맨 위로 되돌림
+    key(&mut app, Key::Named(Named::ArrowUp), keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT);
+    assert_eq!(app.find_row("t1").unwrap().section_gid.as_deref(), Some("s1"));
+    assert_eq!(order(&app)[0], "t1");
+}

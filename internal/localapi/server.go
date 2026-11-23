@@ -126,6 +126,7 @@ func (s *Server) Handler() http.Handler {
 	v1("PATCH /v1/tasks/{gid}", s.handlePatchTask)
 	v1("DELETE /v1/tasks/{gid}", s.handleDeleteTask)
 	v1("POST /v1/tasks", s.handleCreateTask)
+	v1("POST /v1/tasks/{gid}/move", s.handleMoveTask)
 	v1("POST /v1/tasks/{gid}/comments", s.handleComment)
 	v1("GET /v1/typeahead", s.handleTypeahead)
 	v1("GET /v1/inbox", s.handleInbox)
@@ -704,6 +705,42 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		sec = myTaskSection(t)
 	}
 	writeJSON(w, 200, toRow(t, sec, s.customTypeOptions(ctx, []aTask{t})))
+}
+
+// handleMoveTask moves a task into a section (my-tasks or project) via POST /sections/{gid}/addTask.
+// Without insert_before/insert_after Asana puts the task at the top of the section.
+func (s *Server) handleMoveTask(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	var body struct {
+		SectionGID   string `json:"section_gid"`
+		InsertBefore string `json:"insert_before"`
+		InsertAfter  string `json:"insert_after"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		badRequest(w, "invalid JSON body")
+		return
+	}
+	if body.SectionGID == "" {
+		badRequest(w, "section_gid is required")
+		return
+	}
+	if body.InsertAfter != "" && body.InsertBefore != "" {
+		badRequest(w, "insert_after and insert_before are mutually exclusive")
+		return
+	}
+	add := map[string]string{"task": gid}
+	if body.InsertAfter != "" {
+		add["insert_after"] = body.InsertAfter
+	} else if body.InsertBefore != "" {
+		add["insert_before"] = body.InsertBefore
+	}
+	err := s.ac.Post(r.Context(), "/sections/"+url.PathEscape(body.SectionGID)+"/addTask", nil, add, nil)
+	s.invalidateMutation(gid) // also on error: state is unknown
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleComment(w http.ResponseWriter, r *http.Request) {

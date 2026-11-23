@@ -554,6 +554,18 @@ pub async fn create_task(new: NewTask) -> Result<TaskRow, String> {
     json("POST", "/v1/tasks", Some(&body)).await
 }
 
+pub async fn move_task(gid: String, section_gid: String, insert_before: Option<String>, insert_after: Option<String>) -> Result<(), String> {
+    let mut body = serde_json::json!({ "section_gid": section_gid });
+    if let Some(b) = insert_before {
+        body["insert_before"] = b.into();
+    }
+    if let Some(a) = insert_after {
+        body["insert_after"] = a.into();
+    }
+    let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
+    request("POST", &format!("/v1/tasks/{}/move", enc(&gid)), Some(&bytes)).await.map(|_| ())
+}
+
 pub async fn delete_task(gid: String) -> Result<(), String> {
     request("DELETE", &format!("/v1/tasks/{}", enc(&gid)), None).await.map(|_| ())
 }
