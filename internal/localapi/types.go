@@ -83,6 +83,17 @@ type CustomField struct {
 	EnumColor    *string `json:"enum_color"`
 }
 
+// Attachment is a file on a task (GET /attachments?parent=). download_url is short-lived; view_url opens it in Asana.
+type Attachment struct {
+	GID         string `json:"gid"`
+	Name        string `json:"name"`
+	Host        string `json:"host"`
+	ViewURL     string `json:"view_url"`
+	DownloadURL string `json:"download_url"`
+	CreatedAt   string `json:"created_at"`
+	Size        int64  `json:"size"`
+}
+
 type TaskDetail struct {
 	TaskRow
 	Notes     string `json:"notes"`
@@ -96,6 +107,7 @@ type TaskDetail struct {
 	Tags           []Ref         `json:"tags"`
 	CustomFields   []CustomField `json:"custom_fields"`
 	Dependencies   []Ref         `json:"dependencies"`
+	Attachments    []Attachment  `json:"attachments"`
 	Subtasks       []TaskRow     `json:"subtasks"`
 	Stories        []Story       `json:"stories"`
 }
@@ -341,7 +353,7 @@ func toDetail(a aTask, subs []aTask, stories []aStory, ab typeOptions) *TaskDeta
 	d := &TaskDetail{
 		TaskRow: toRow(a, nil, ab), Notes: a.Notes, HTMLNotes: a.HTMLNotes, PermalinkURL: a.PermalinkURL, ApprovalStatus: a.ApprovalStatus,
 		Followers: []UserRef{}, Memberships: []Membership{}, Tags: []Ref{}, CustomFields: []CustomField{},
-		Dependencies: []Ref{}, Subtasks: []TaskRow{}, Stories: toStories(stories),
+		Dependencies: []Ref{}, Subtasks: []TaskRow{}, Stories: toStories(stories), Attachments: []Attachment{},
 	}
 	if a.CustomType != nil && a.CustomType.Name != "" {
 		d.CustomType = &CustomType{Name: a.CustomType.Name}

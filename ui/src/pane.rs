@@ -111,6 +111,69 @@ fn picker_popup<'a>(app: &'a App, d: &'a TaskDetail) -> Option<Element<'a, Messa
     Some(container(column![input, list].spacing(6).padding(8)).width(Length::Fixed(360.0)).style(widgets::menu_style(pal)).into())
 }
 
+/// 웹 "Attachments +": 파일 카드(누르면 Asana 에서 열기, × 지우기). 패널에 파일을 끌어 놓아도 첨부된다.
+fn attachments_section<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let mut head = row![t(if ko { "첨부 파일" } else { "Attachments" }, (14.0, 20.0), pal.text, theme::medium())].spacing(4).align_y(Alignment::Center);
+    if !d.attachments.is_empty() {
+        head = head.push(
+            container(t(d.attachments.len().to_string(), ty::SMALL, pal.text_weak, theme::regular()))
+                .padding([0, 5])
+                .style(move |_| container::Style { background: Some(Background::Color(pal.bg_medium)), border: Border { radius: 4.0.into(), ..Border::default() }, ..Default::default() }),
+        );
+    }
+    head = head.push(icon_button(pal, Icon::Plus, 14.0, 24.0, Message::AttachFiles));
+    // 웹 카드: 회색 칸의 파일 아이콘 · 이름 · "Text File · Download", 끝에 점선 "+" 카드
+    let mut cards = iced::widget::Row::new().spacing(8);
+    for a in &d.attachments {
+        let ext = a.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        let kind = match (ext.as_str(), ko) {
+            ("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg", false) => "Image",
+            ("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg", true) => "이미지",
+            ("pdf", _) => "PDF",
+            ("txt" | "md" | "log" | "csv", false) => "Text File",
+            ("txt" | "md" | "log" | "csv", true) => "텍스트 파일",
+            (_, false) => "File",
+            (_, true) => "파일",
+        };
+        let card = button(
+            row![
+                container(Icon::Attach.view(16.0, pal.icon)).center(Length::Fixed(36.0)).style(move |_| container::Style { background: Some(Background::Color(pal.bg_medium)), border: Border { radius: 6.0.into(), ..Border::default() }, ..Default::default() }),
+                column![t(ellipsize(&a.name, 18), ty::BODY, pal.text, theme::regular()), t(format!("{kind} · {}", if ko { "다운로드" } else { "Download" }), ty::SMALL, pal.text_weak, theme::regular())].spacing(2),
+                space::horizontal(),
+                icon_button(pal, Icon::Close, 12.0, 22.0, Message::DeleteAttachment(d.row.gid.clone(), a.gid.clone())),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::OpenUrl(a.view_url.clone()))
+        .width(Length::Fixed(240.0))
+        .padding(10)
+        .style(move |_, st| button::Style {
+            background: Some(Background::Color(if matches!(st, button::Status::Hovered) { pal.bg_hover } else { pal.bg })),
+            border: Border { radius: 8.0.into(), width: 1.0, color: pal.border },
+            ..Default::default()
+        });
+        cards = cards.push(card);
+    }
+    if !d.attachments.is_empty() {
+        cards = cards.push(
+            button(container(Icon::Plus.view(20.0, pal.icon)).center(Length::Fill))
+                .on_press(Message::AttachFiles)
+                .width(Length::Fixed(68.0))
+                .height(Length::Fixed(58.0))
+                .padding(0)
+                .style(move |_, st| button::Style {
+                    background: Some(Background::Color(if matches!(st, button::Status::Hovered) { pal.bg_hover } else { pal.bg })),
+                    border: Border { radius: 8.0.into(), width: 1.0, color: pal.border_strong },
+                    ..Default::default()
+                }),
+        );
+    }
+    column![head, cards.wrap()].spacing(8).into()
+}
+
 /// 프로젝트 줄 섹션 ▾ 목록(그 프로젝트의 섹션, 고르면 옮김)
 fn section_dropdown<'a>(app: &'a App, task: &str, project: &str, current: Option<&str>) -> Element<'a, Message> {
     let pal = app.pal;
@@ -136,7 +199,7 @@ fn section_dropdown<'a>(app: &'a App, task: &str, project: &str, current: Option
     container(col).width(Length::Fixed(260.0)).style(widgets::menu_style(pal)).into()
 }
 
-/// 웹 태스크 ⋯ 메뉴(2026-11-24 실측). 공개 API 가 없는 항목(후속 작업·중복 병합·AI·인쇄·공개 전환·첨부)은
+/// 웹 태스크 ⋯ 메뉴(2026-11-24 실측). 공개 API 가 없는 항목(후속 작업·중복 병합·AI·인쇄·공개 전환)은
 /// 브라우저로 연다.
 fn task_menu<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     let pal = app.pal;
@@ -163,7 +226,7 @@ fn task_menu<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         item(Icon::Clipboard, "Add to projects", "프로젝트에 추가", &["Tab", "P"], Message::OpenPanePicker(crate::PickKind::Projects), false),
         item(Icon::Subtask, "Add subtask", "하위 작업 추가", &["Tab", "S"], Message::StartSubtask, false),
         item(Icon::Customize, "Add tags", "태그 추가", &["Tab", "T"], Message::OpenPanePicker(crate::PickKind::Tags), false),
-        item(Icon::Attach, "Attach files", "파일 첨부", &[], web.clone(), false),
+        item(Icon::Attach, "Attach files", "파일 첨부", &[], Message::AttachFiles, false),
         item(Icon::CheckCircle, "Create follow-up task", "후속 작업 만들기", &["Shift", "Tab", "F"], web.clone(), false),
         item(Icon::Copy, "Merge duplicate tasks", "중복 작업 병합", &["Shift", "Tab", "D"], web.clone(), false),
         sep(),
@@ -845,7 +908,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
             .align_y(Alignment::Center),
     ]
     .spacing(16);
-    let key_event = |st: &crate::ipc::Story| st.kind == "comment" || matches!(st.resource_subtype.as_str(), "marked_complete" | "marked_incomplete") || st.resource_subtype.contains("approv");
+    let key_event = |st: &crate::ipc::Story| st.kind == "comment" || matches!(st.resource_subtype.as_str(), "marked_complete" | "marked_incomplete") || st.resource_subtype.contains("approv") || st.resource_subtype == "attachment_added";
     let shown: Vec<&crate::ipc::Story> = d.stories.iter().filter(|st| app.activity_all || key_event(st)).collect();
     let shown: Vec<&crate::ipc::Story> = if app.activity_oldest { shown } else { shown.into_iter().rev().collect() };
     let created = d.row.created_by.as_ref().map(|c| system_line(app, &c.name, if ko { "님이 이 작업을 생성했습니다" } else { "created this task" }, &d.row.created_at));
@@ -901,6 +964,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         fields.spacing(0),
         column![t(s.description, (14.0, 20.0), pal.text, theme::medium()), notes].spacing(8),
         subtasks,
+        attachments_section(app, d),
         widgets::divider(pal.border),
         activity,
     ]
@@ -990,7 +1054,7 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
         _ => space().width(0).into(),
     };
     let tools = row![
-        Icon::Plus.view(16.0, pal.icon),
+        icon_button(pal, Icon::Plus, 16.0, 24.0, Message::AttachFiles),
         Icon::Emoji.view(16.0, pal.icon),
         Icon::At.view(16.0, pal.icon),
         Icon::Appreciate.view(16.0, pal.icon),

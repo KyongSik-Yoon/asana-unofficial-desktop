@@ -444,6 +444,13 @@ pub enum Message {
     StartAddTop(String),
     PaneMenu(bool),
     ActivityTab(bool),
+    /// 첨부: 파일 선택기 열기, 고른/끌어 놓은 파일 올리기, 지우기
+    AttachFiles,
+    FilesPicked(String, Vec<String>),
+    FileDropped(std::path::PathBuf),
+    Uploaded(String, Result<ipc::Attachment, String>),
+    DeleteAttachment(String, String),
+    AttachmentDeleted(String, Result<(), String>),
     ActivityOrder(bool),
     OpenPanePicker(PickKind),
     PanePickerQuery(String),
@@ -1215,6 +1222,52 @@ impl App {
                 self.pane_menu = open;
                 Task::none()
             }
+            Message::AttachFiles => {
+                self.pane_menu = false;
+                let Some(gid) = self.tab().pane.clone() else { return Task::none() };
+                Task::perform(ipc::pick_files(), move |paths| Message::FilesPicked(gid.clone(), paths))
+            }
+            Message::FilesPicked(gid, paths) => {
+                if !paths.is_empty() {
+                    let ko = self.lang == i18n::Lang::Ko;
+                    self.toast = Some(if ko { format!("파일 {}개 올리는 중…", paths.len()) } else { format!("Uploading {} file(s)…", paths.len()) });
+                }
+                Task::batch(paths.into_iter().map(|p| {
+                    let g = gid.clone();
+                    Task::perform(ipc::upload(gid.clone(), p), move |r| Message::Uploaded(g.clone(), r))
+                }))
+            }
+            Message::FileDropped(path) => match self.tab().pane.clone() {
+                // 웹: 패널에 파일을 끌어 놓으면 첨부
+                Some(gid) => self.update(Message::FilesPicked(gid, vec![path.to_string_lossy().into_owned()])),
+                None => Task::none(),
+            },
+            Message::Uploaded(gid, r) => {
+                match r {
+                    Ok(a) => {
+                        self.toast = None;
+                        if let Some(d) = self.details.get_mut(&gid) {
+                            d.attachments.push(a);
+                        }
+                    }
+                    Err(e) => self.toast = Some(e),
+                }
+                Task::none()
+            }
+            Message::DeleteAttachment(task, att) => {
+                if let Some(d) = self.details.get_mut(&task) {
+                    d.attachments.retain(|a| a.gid != att);
+                }
+                let t = task.clone();
+                Task::perform(ipc::delete_attachment(att, task), move |r| Message::AttachmentDeleted(t.clone(), r))
+            }
+            Message::AttachmentDeleted(task, r) => match r {
+                Ok(()) => Task::none(),
+                Err(e) => {
+                    self.toast = Some(e);
+                    self.load_task(task)
+                }
+            },
             Message::ActivityTab(all) => {
                 self.activity_all = all;
                 Task::none()
@@ -2694,6 +2747,7 @@ impl App {
             iced::system::theme_changes().map(Message::SystemTheme),
             event::listen_with(|ev, status, _| match ev {
                 Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
+                Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
                 Event::Keyboard(keyboard::Event::KeyReleased { key: keyboard::Key::Named(keyboard::key::Named::Tab), .. }) => Some(Message::TabKey(false)),
                 Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
                 Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -71,13 +72,47 @@ func (c *Client) Do(ctx context.Context, method, path string, q url.Values, body
 		u += "?" + q.Encode()
 	}
 	var payload []byte
+	ctype := ""
 	if body != nil {
 		b, err := json.Marshal(map[string]any{"data": body})
 		if err != nil {
 			return nil, err
 		}
-		payload = b
+		payload, ctype = b, "application/json"
 	}
+	return c.do(ctx, method, u, payload, ctype)
+}
+
+// Upload posts a multipart/form-data request (POST /attachments: parent + file) and decodes data into out.
+func (c *Client) Upload(ctx context.Context, path string, fields map[string]string, fileName string, file []byte, out any) error {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if err := mw.WriteField(k, v); err != nil {
+			return err
+		}
+	}
+	fw, err := mw.CreateFormFile("file", fileName)
+	if err != nil {
+		return err
+	}
+	if _, err := fw.Write(file); err != nil {
+		return err
+	}
+	if err := mw.Close(); err != nil {
+		return err
+	}
+	env, err := c.do(ctx, http.MethodPost, c.base+path, buf.Bytes(), mw.FormDataContentType())
+	if err != nil {
+		return err
+	}
+	if out != nil && len(env.Data) > 0 {
+		return json.Unmarshal(env.Data, out)
+	}
+	return nil
+}
+
+func (c *Client) do(ctx context.Context, method, u string, payload []byte, ctype string) (*Envelope, error) {
 	for attempt := 0; ; attempt++ {
 		var rd io.Reader
 		if payload != nil {
@@ -90,8 +125,8 @@ func (c *Client) Do(ctx context.Context, method, path string, q url.Values, body
 		req.Header.Set("Authorization", "Bearer "+c.token)
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("User-Agent", "asanad")
-		if payload != nil {
-			req.Header.Set("Content-Type", "application/json")
+		if ctype != "" {
+			req.Header.Set("Content-Type", ctype)
 		}
 		resp, err := c.hc.Do(req)
 		if err != nil {

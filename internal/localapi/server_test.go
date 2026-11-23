@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -150,6 +152,30 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 			data(w, `{}`)
 		})
 	}
+	mux.HandleFunc("GET /attachments", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("parent") == "t1" {
+			data(w, `[{"gid":"a1","name":"spec.pdf","host":"asana","view_url":"https://app.asana.com/app/asana/-/get_asset?asset_id=a1","size":12}]`)
+			return
+		}
+		data(w, `[]`)
+	})
+	mux.HandleFunc("POST /attachments", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		file, h, err := r.FormFile("file")
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		b, _ := io.ReadAll(file)
+		f.mu.Lock()
+		f.posts = append(f.posts, "/attachments parent="+r.FormValue("parent")+" "+h.Filename+" "+string(b))
+		f.mu.Unlock()
+		data(w, `{"gid":"a2","name":"`+h.Filename+`","host":"asana"}`)
+	})
+	mux.HandleFunc("DELETE /attachments/a1", func(w http.ResponseWriter, r *http.Request) { data(w, `{}`) })
 	mux.HandleFunc("POST /sections/s2/addTask", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -865,6 +891,36 @@ func TestTaskRelations(t *testing.T) {
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestAttachments(t *testing.T) {
+	f, _, api := newTestServer(t)
+	var d TaskDetail
+	getJSON(t, api.URL+"/v1/tasks/t1", &d)
+	if len(d.Attachments) != 1 || d.Attachments[0].Name != "spec.pdf" {
+		t.Fatalf("attachments %+v", d.Attachments)
+	}
+	p := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(p, []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, b := doReq(t, "POST", api.URL+"/v1/tasks/t1/attachments", `{"path":"`+p+`"}`)
+	if code != 200 || !strings.Contains(b, `"name":"note.txt"`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	for _, body := range []string{`{}`, `{"path":"/nonexistent/x"}`, `{"path":"` + filepath.Dir(p) + `"}`} {
+		if code, _ := doReq(t, "POST", api.URL+"/v1/tasks/t1/attachments", body); code != 400 {
+			t.Fatalf("%s must be 400", body)
+		}
+	}
+	if code, b := doReq(t, "DELETE", api.URL+"/v1/attachments/a1?task=t1", ""); code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.posts) != 1 || f.posts[0] != "/attachments parent=t1 note.txt hi" {
+		t.Fatalf("posts %q", f.posts)
 	}
 }
 

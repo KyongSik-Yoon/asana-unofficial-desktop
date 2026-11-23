@@ -118,6 +118,21 @@ pub struct Story {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct Attachment {
+    pub gid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub view_url: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct Membership {
     pub project: ProjectRef,
     #[serde(default)]
@@ -147,6 +162,8 @@ pub struct TaskDetail {
     pub html_notes: String,
     #[serde(default)]
     pub approval_status: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
     #[serde(default)]
     pub custom_type: Option<Ref>,
     #[serde(default)]
@@ -591,6 +608,21 @@ pub async fn task_rel_add(gid: String, rel: &'static str, other: String) -> Resu
 
 pub async fn task_rel_remove(gid: String, rel: &'static str, other: String) -> Result<TaskDetail, String> {
     json("DELETE", &format!("/v1/tasks/{}/rel/{rel}/{}", enc(&gid), enc(&other)), None).await
+}
+
+/// 로컬 파일을 작업에 첨부(데몬이 파일을 읽어 올린다)
+pub async fn upload(gid: String, path: String) -> Result<Attachment, String> {
+    let bytes = serde_json::to_vec(&serde_json::json!({ "path": path })).map_err(|e| e.to_string())?;
+    json("POST", &format!("/v1/tasks/{}/attachments", enc(&gid)), Some(&bytes)).await
+}
+
+pub async fn delete_attachment(gid: String, task: String) -> Result<(), String> {
+    request("DELETE", &format!("/v1/attachments/{}?task={}", enc(&gid), enc(&task)), None).await.map(|_| ())
+}
+
+/// xdg 데스크톱 포털 파일 선택기(여러 개)
+pub async fn pick_files() -> Vec<String> {
+    rfd::AsyncFileDialog::new().pick_files().await.unwrap_or_default().into_iter().map(|f| f.path().to_string_lossy().into_owned()).collect()
 }
 
 pub async fn create_subtask(parent: String, name: String) -> Result<TaskRow, String> {

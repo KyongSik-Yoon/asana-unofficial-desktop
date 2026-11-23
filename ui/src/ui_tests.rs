@@ -818,3 +818,20 @@ fn pane_activity_tabs_and_my_tasks_section_menu() {
     click(&mut app, "Later");
     assert_eq!(app.pane_section_menu.as_deref(), Some("my"));
 }
+
+#[test]
+fn pane_attachments_open_delete_and_add() {
+    let mut app = with_pane("default_task");
+    if let Some(d) = app.details.get_mut("t1") {
+        d.attachments = vec![crate::ipc::Attachment { gid: "a1".into(), name: "spec.pdf".into(), view_url: "https://app.asana.com/x".into(), size: 2048, ..Default::default() }];
+    }
+    let msgs = press(&app, "spec.pdf");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenUrl(u) if u == "https://app.asana.com/x")), "{msgs:?}");
+    // 끌어 놓기 = 첨부
+    let t = app.update(Message::FileDropped("/tmp/x.txt".into()));
+    drop(t);
+    let _ = app.update(Message::Uploaded("t1".into(), Ok(crate::ipc::Attachment { gid: "a2".into(), name: "x.txt".into(), ..Default::default() })));
+    assert_eq!(app.details["t1"].attachments.len(), 2);
+    let _ = app.update(Message::DeleteAttachment("t1".into(), "a1".into()));
+    assert_eq!(app.details["t1"].attachments.len(), 1, "optimistic delete");
+}

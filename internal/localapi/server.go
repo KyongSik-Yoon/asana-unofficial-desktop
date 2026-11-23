@@ -39,6 +39,9 @@ const (
 
 	maxListItems    = 500
 	recentCompleted = 7 * 24 * time.Hour
+
+	attachmentFields = "name,host,view_url,download_url,created_at,size"
+	maxUploadBytes   = 100 << 20 // Asana: 100MB per file
 )
 
 // Server implements the IPC contract.
@@ -132,6 +135,8 @@ func (s *Server) Handler() http.Handler {
 	v1("POST /v1/tasks", s.handleCreateTask)
 	v1("POST /v1/tasks/{gid}/move", s.handleMoveTask)
 	v1("POST /v1/tasks/{gid}/subtasks", s.handleCreateSubtask)
+	v1("POST /v1/tasks/{gid}/attachments", s.handleUpload)
+	v1("DELETE /v1/attachments/{gid}", s.handleDeleteAttachment)
 	v1("POST /v1/tasks/{gid}/rel/{rel}", s.handleTaskRelation)
 	v1("DELETE /v1/tasks/{gid}/rel/{rel}/{other}", s.handleTaskRelation)
 	v1("POST /v1/sections", s.handleCreateSection)
@@ -413,8 +418,13 @@ func (s *Server) getTask(ctx context.Context, gid string) (*TaskDetail, error) {
 		var t aTask
 		var subs []aTask
 		var stories []aStory
+		var atts []Attachment
 		p := "/tasks/" + url.PathEscape(gid)
 		err := par(
+			func() (err error) {
+				atts, err = asana.GetAll[Attachment](ctx, s.ac, "/attachments", url.Values{"parent": {gid}, "opt_fields": {attachmentFields}}, maxListItems)
+				return
+			},
 			func() error { return s.ac.Get(ctx, p, url.Values{"opt_fields": {taskDetailFields}}, &t) },
 			func() (err error) {
 				subs, err = asana.GetAll[aTask](ctx, s.ac, p+"/subtasks", url.Values{"opt_fields": {taskRowFields}}, maxListItems)
@@ -444,7 +454,11 @@ func (s *Server) getTask(ctx context.Context, gid string) (*TaskDetail, error) {
 			})
 		}
 		_ = par(fns...)
-		return toDetail(t, subs, stories, s.customTypeOptions(ctx, []aTask{t}, subs)), nil
+		d := toDetail(t, subs, stories, s.customTypeOptions(ctx, []aTask{t}, subs))
+		if atts != nil {
+			d.Attachments = atts
+		}
+		return d, nil
 	})
 }
 
@@ -821,6 +835,52 @@ func (s *Server) handleTaskRelation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, d)
+}
+
+// handleUpload attaches a local file (body {path}) to a task: POST /attachments multipart {parent, file}.
+// The UI and daemon run as the same user, so the daemon reads the path itself.
+func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := decodeBody(r, &body); err != nil || body.Path == "" {
+		badRequest(w, "path is required")
+		return
+	}
+	st, err := os.Stat(body.Path)
+	if err != nil || !st.Mode().IsRegular() {
+		badRequest(w, "path must be a regular file")
+		return
+	}
+	if st.Size() > maxUploadBytes {
+		badRequest(w, "file is larger than 100MB")
+		return
+	}
+	data, err := os.ReadFile(body.Path)
+	if err != nil {
+		badRequest(w, "cannot read file")
+		return
+	}
+	var a Attachment
+	err = s.ac.Upload(r.Context(), "/attachments?opt_fields="+url.QueryEscape(attachmentFields), map[string]string{"parent": gid}, filepath.Base(body.Path), data, &a)
+	s.invalidateMutation(gid)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, a)
+}
+
+// handleDeleteAttachment deletes an attachment; ?task= is the parent whose cache to drop.
+func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) {
+	_, err := s.ac.Do(r.Context(), http.MethodDelete, "/attachments/"+url.PathEscape(r.PathValue("gid")), nil, nil)
+	s.invalidateMutation(r.URL.Query().Get("task"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 // handleCreateSubtask adds a subtask at the end: POST /tasks/{gid}/subtasks {"data":{name}} → TaskRow.
