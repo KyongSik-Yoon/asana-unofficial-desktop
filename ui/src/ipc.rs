@@ -276,6 +276,40 @@ pub struct NewTask {
     pub insert_after: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct TypeaheadUser {
+    pub gid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub photo: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct TypeaheadTask {
+    pub gid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub completed: bool,
+    #[serde(default)]
+    pub projects: Vec<ProjectRef>,
+    #[serde(default)]
+    pub assignee: Option<UserRef>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct Typeahead {
+    #[serde(default)]
+    pub users: Vec<TypeaheadUser>,
+    #[serde(default)]
+    pub projects: Vec<ProjectRef>,
+    #[serde(default)]
+    pub tasks: Vec<TypeaheadTask>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Changed {
     pub resource: String,
@@ -533,6 +567,10 @@ pub async fn inbox(ws: String) -> Result<Vec<Notification>, String> {
     json::<InboxResponse>("GET", &format!("/v1/inbox?workspace={}", enc(&ws)), None)
         .await
         .map(|r| r.notifications)
+}
+
+pub async fn typeahead(ws: String, kind: &'static str, query: String) -> Result<Typeahead, String> {
+    json("GET", &format!("/v1/typeahead?workspace={}&type={}&query={}&count=6", enc(&ws), kind, enc(&query)), None).await
 }
 
 pub async fn image(url: String) -> Result<Vec<u8>, String> {

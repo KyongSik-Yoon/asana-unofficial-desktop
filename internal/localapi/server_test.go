@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,10 +24,12 @@ type fake struct {
 	hits     map[string]int
 	total    int32
 	puts     []string
-	posts    []string // "path body" for POST /tasks and POST /sections/*/addTask
-	modified string   // my-tasks modified_at, mutable
-	events   int32    // GET /events call count
-	ctFail   int32    // GET /custom_types/{gid} answers 500 when set
+	posts    []string     // "path body" for POST /tasks and POST /sections/*/addTask
+	modified string       // my-tasks modified_at, mutable
+	events   int32        // GET /events call count
+	ctFail   int32        // GET /custom_types/{gid} answers 500 when set
+	ta       []url.Values // GET /workspaces/*/typeahead queries (raw-decoded), in arrival order
+	taRaw    []string
 }
 
 func (f *fake) count(k string) int {
@@ -122,6 +125,23 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 	mux.HandleFunc("GET /users/me/notifications", func(w http.ResponseWriter, r *http.Request) {
 		data(w, `[{"gid":"n1","created_at":"c","is_read":false,"story":{"gid":"sg","text":"hello"},"story_resource_subtype":"comment_added","work_objects":[{"gid":"t1","name":"A","resource_type":"task","projects":[{"gid":"p1","name":"P","color":"dark-red","icon":"list"}]}]},
 		{"gid":"n2","created_at":"c","is_read":true,"story_resource_subtype":"assigned","work_objects":[{"gid":"t2","name":"B","resource_type":"task"}]}]`)
+	})
+	mux.HandleFunc("GET /workspaces/{ws}/typeahead", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.ta = append(f.ta, r.URL.Query())
+		f.taRaw = append(f.taRaw, r.URL.RawQuery)
+		f.mu.Unlock()
+		switch r.URL.Query().Get("resource_type") {
+		case "user":
+			data(w, `[{"gid":"u1","name":"Ann","email":"ann@x","photo":{"image_60x60":"https://s3.amazonaws.com/a.png"}},{"gid":"u2","name":"Bob"}]`)
+		case "project":
+			data(w, `[{"gid":"p1","name":"P","color":"dark-red","icon":"rocket"}]`)
+		case "task":
+			data(w, `[{"gid":"t1","name":"T","completed":true,"projects":[{"gid":"p1","name":"P","color":"dark-red"}],"assignee":{"gid":"u1","name":"Ann"}},{"gid":"t2","name":"U"}]`)
+		default:
+			t.Errorf("bad resource_type %q", r.URL.RawQuery)
+			w.WriteHeader(400)
+		}
 	})
 	mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&f.events, 1)
@@ -651,5 +671,84 @@ func TestCreateTaskInsertPosition(t *testing.T) {
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestTypeaheadAllFanOutAndMapping(t *testing.T) {
+	f, _, api := newTestServer(t)
+	var ta Typeahead
+	if getJSON(t, api.URL+"/v1/typeahead?workspace=w1&type=all&query=a%20%26b%2Bc%3Fd%C3%A9", &ta) != 200 {
+		t.Fatal("status")
+	}
+	if len(ta.Users) != 2 || ta.Users[0].Email != "ann@x" || ta.Users[0].Photo == nil || ta.Users[1].Email != "" || ta.Users[1].Photo != nil ||
+		len(ta.Projects) != 1 || ta.Projects[0].Icon == nil || *ta.Projects[0].Icon != "rocket" ||
+		len(ta.Tasks) != 2 || !ta.Tasks[0].Completed || ta.Tasks[0].Assignee == nil || ta.Tasks[0].Assignee.Name != "Ann" ||
+		len(ta.Tasks[0].Projects) != 1 || ta.Tasks[1].Assignee != nil || ta.Tasks[1].Projects == nil {
+		t.Fatalf("%+v", ta)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.ta) != 3 {
+		t.Fatalf("expected 3 upstream calls, got %d", len(f.ta))
+	}
+	seen := map[string]bool{}
+	for i, q := range f.ta {
+		seen[q.Get("resource_type")] = true
+		if q.Get("query") != "a &b+c?dé" || q.Get("count") != "10" || q.Get("opt_fields") == "" {
+			t.Errorf("upstream query %q", f.taRaw[i])
+		}
+		if !strings.Contains(f.taRaw[i], "query=a+%26b%2Bc%3Fd%C3%A9") {
+			t.Errorf("query not URL-encoded: %s", f.taRaw[i])
+		}
+	}
+	if !seen["user"] || !seen["project"] || !seen["task"] {
+		t.Fatalf("fan-out: %v", seen)
+	}
+}
+
+func TestTypeaheadSingleTypeEmptyArraysEmptyQueryAndCache(t *testing.T) {
+	f, _, api := newTestServer(t)
+	resp, err := http.Get(api.URL + "/v1/typeahead?workspace=w1&type=project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"users":[]`) || !strings.Contains(string(raw), `"tasks":[]`) || strings.Contains(string(raw), `"projects":[]`) {
+		t.Fatalf("%d %s", resp.StatusCode, raw)
+	}
+	getJSON(t, api.URL+"/v1/typeahead?workspace=w1&type=project", nil) // cached
+	getJSON(t, api.URL+"/v1/typeahead?workspace=w1&type=project&query=x", nil)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.ta) != 2 {
+		t.Fatalf("expected 2 upstream calls (cache hit on repeat), got %d", len(f.ta))
+	}
+	if q, ok := f.ta[0]["query"]; !ok || q[0] != "" || f.ta[0].Get("resource_type") != "project" {
+		t.Fatalf("empty query passthrough: %q", f.taRaw[0])
+	}
+}
+
+func TestTypeaheadCountClampAndValidation(t *testing.T) {
+	f, _, api := newTestServer(t)
+	for _, c := range []string{"100", "0", "-5", "7"} {
+		if getJSON(t, api.URL+"/v1/typeahead?workspace=w1&type=user&query=q&count="+c, nil) != 200 {
+			t.Fatalf("count=%s", c)
+		}
+	}
+	for _, bad := range []string{"type=bogus", "type=user&count=abc"} {
+		var eb errBody
+		if getJSON(t, api.URL+"/v1/typeahead?workspace=w1&"+bad, &eb) != 400 || eb.Error == "" {
+			t.Fatalf("%s: %+v", bad, eb)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var got []string
+	for _, q := range f.ta {
+		got = append(got, q.Get("count"))
+	}
+	if strings.Join(got, ",") != "20,1,7" { // 0 and -5 both clamp to 1 and share one cache entry {
+		t.Fatalf("clamped counts: %v", got)
 	}
 }

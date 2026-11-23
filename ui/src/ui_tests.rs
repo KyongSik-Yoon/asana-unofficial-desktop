@@ -221,3 +221,51 @@ fn tab_d_opens_picker_and_escape_closes() {
     key(&mut app, Key::Named(Named::Escape), keyboard::Modifiers::empty());
     assert!(app.due_picker.is_none());
 }
+
+#[test]
+fn search_opens_from_topbar_and_picks_results() {
+    let mut app = fixture();
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click("Search Acme").expect("topbar search");
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenSearch)), "{msgs:?}");
+    apply(&mut app, msgs);
+    app.search = "spec".into();
+    app.search_results = Some(crate::ipc::Typeahead {
+        tasks: vec![crate::ipc::TypeaheadTask { gid: "t1".into(), name: "Write spec".into(), ..Default::default() }],
+        projects: vec![crate::ipc::ProjectRef { gid: "p1".into(), name: "Spec project".into(), ..Default::default() }],
+        ..Default::default()
+    });
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click("Show more tasks").expect("show more");
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::SearchSubmit)), "{msgs:?}");
+    // 검색어가 비면 Recents(일반 텍스트). 목록에 없는 작업을 골라 패널이 열리는지 본다
+    app.search.clear();
+    app.search_results = Some(crate::ipc::Typeahead {
+        tasks: vec![crate::ipc::TypeaheadTask { gid: "t9".into(), name: "Draft plan".into(), ..Default::default() }],
+        ..Default::default()
+    });
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click("Draft plan").expect("recent task");
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::SearchPickTask(g) if g == "t9")), "{msgs:?}");
+    apply(&mut app, msgs);
+    assert!(!app.search_open);
+    assert_eq!(app.tab().pane.as_deref(), Some("t9"));
+}
+
+#[test]
+fn search_escape_closes() {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenSearch);
+    assert!(app.search_open);
+    key(&mut app, Key::Named(Named::Escape), keyboard::Modifiers::empty());
+    assert!(!app.search_open);
+}

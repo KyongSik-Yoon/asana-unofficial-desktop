@@ -51,6 +51,7 @@ type Server struct {
 	project     *ttlMap[*ProjectView]
 	task        *ttlMap[*TaskDetail]
 	inbox       *ttlMap[[]Notification]
+	typeahead   *ttlMap[*Typeahead]
 	listGIDs    *ttlMap[string]
 	customTypes *ttlMap[[]string]
 	images      *imageCache
@@ -79,6 +80,7 @@ func New(ac *asana.Client, workspaceGID string) *Server {
 		project:     newTTLMap[*ProjectView](30 * time.Second),
 		task:        newTTLMap[*TaskDetail](15 * time.Second),
 		inbox:       newTTLMap[[]Notification](30 * time.Second),
+		typeahead:   newTTLMap[*Typeahead](typeaheadTTL),
 		listGIDs:    newTTLMap[string](10 * time.Minute),
 		customTypes: newTTLMap[[]string](customTypeTTL),
 		images:      newImageCache(32 << 20),
@@ -125,6 +127,7 @@ func (s *Server) Handler() http.Handler {
 	v1("DELETE /v1/tasks/{gid}", s.handleDeleteTask)
 	v1("POST /v1/tasks", s.handleCreateTask)
 	v1("POST /v1/tasks/{gid}/comments", s.handleComment)
+	v1("GET /v1/typeahead", s.handleTypeahead)
 	v1("GET /v1/inbox", s.handleInbox)
 	v1("POST /v1/inbox/read", s.handleInboxRead)
 	v1("GET /v1/image", s.handleImage)

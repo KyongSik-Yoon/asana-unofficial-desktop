@@ -10,6 +10,7 @@ mod pages;
 mod pane;
 mod picker;
 mod popover;
+mod search;
 mod shell;
 mod session;
 mod shots;
@@ -151,6 +152,10 @@ pub struct App {
     pub renaming: Option<(String, String)>,
     /// 마우스가 올라간 행(상세 열기 버튼 표시)
     pub hovered: Option<String>,
+    pub search_open: bool,
+    pub search_kind: search::Kind,
+    pub search_results: Option<ipc::Typeahead>,
+    search_seq: u64,
     /// 열린 마감일 선택 팝오버
     pub due_picker: Option<picker::DuePicker>,
     /// Tab 을 누르고 있는 동안(Tab 조합 단축키)
@@ -204,6 +209,13 @@ pub enum Message {
     FocusDescription,
     TabKey(bool),
     Minimize,
+    OpenSearch,
+    CloseSearch,
+    SearchKind(search::Kind),
+    SearchSubmit,
+    SearchResults(u64, Result<ipc::Typeahead, String>),
+    SearchPickTask(String),
+    SearchPickProject(String, String),
     OpenDuePicker(String, picker::Anchor),
     DuePickerMonth(i32),
     CloseDuePicker,
@@ -278,6 +290,10 @@ impl App {
             hovered: None,
             tab_down: false,
             due_picker: None,
+            search_open: false,
+            search_kind: search::Kind::All,
+            search_results: None,
+            search_seq: 0,
             search: String::new(),
             toast: None,
             error: None,
@@ -446,6 +462,16 @@ impl App {
     /// 단축키 대상: 열린 패널의 작업, 없으면 선택된 행
     fn target_task(&self) -> Option<String> {
         self.tab().pane.clone().or_else(|| self.tab().selected.clone())
+    }
+
+    fn fetch_search(&mut self) -> Task<Message> {
+        self.search_seq += 1;
+        let seq = self.search_seq;
+        let ws = self.workspace();
+        if ws.is_empty() {
+            return Task::none();
+        }
+        Task::perform(ipc::typeahead(ws, self.search_kind.api(), self.search.clone()), move |r| Message::SearchResults(seq, r))
     }
 
     fn set_due_everywhere(&mut self, gid: &str, due: Option<String>) {
@@ -936,7 +962,48 @@ impl App {
             },
             Message::SearchEdited(v) => {
                 self.search = v;
+                self.search_open = true;
+                self.fetch_search()
+            }
+            Message::OpenSearch => {
+                self.search_open = true;
+                Task::batch([iced::widget::operation::focus(shell::SEARCH_ID), self.fetch_search()])
+            }
+            Message::CloseSearch => {
+                self.search_open = false;
                 Task::none()
+            }
+            Message::SearchKind(k) => {
+                self.search_kind = k;
+                self.fetch_search()
+            }
+            Message::SearchResults(seq, r) => {
+                // 늦게 도착한 이전 입력의 결과는 버린다
+                if seq == self.search_seq {
+                    match r {
+                        Ok(t) => {
+                            let photos: Vec<Option<String>> = t.users.iter().map(|u| u.photo.clone()).chain(t.tasks.iter().map(|x| x.assignee.as_ref().and_then(|a| a.photo.clone()))).collect();
+                            self.search_results = Some(t);
+                            return self.want_images(photos.iter().map(|p| p.as_deref()));
+                        }
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+                Task::none()
+            }
+            Message::SearchSubmit => {
+                // 전체 검색은 유료 플랜 API 라 웹 검색 결과 화면을 연다
+                self.search_open = false;
+                let q = self.search.trim().to_string();
+                self.update(Message::OpenUrl(format!("https://app.asana.com/0/search?q={}", q.replace(' ', "%20"))))
+            }
+            Message::SearchPickTask(g) => {
+                self.search_open = false;
+                self.update(Message::OpenTask(g))
+            }
+            Message::SearchPickProject(gid, name) => {
+                self.search_open = false;
+                self.navigate(Page::Project { gid, name })
             }
             Message::NewTab => {
                 let flush = self.flush_draft();
@@ -1035,7 +1102,7 @@ impl App {
                     Task::perform(tokio::time::sleep(Duration::from_secs(3)), |_| Message::DismissToast),
                 ])
             }
-            Message::Find => iced::widget::operation::focus(shell::SEARCH_ID),
+            Message::Find => self.update(Message::OpenSearch),
             Message::NewWindow => {
                 if let Ok(exe) = std::env::current_exe() {
                     let _ = std::process::Command::new(exe).spawn();
@@ -1116,8 +1183,14 @@ impl App {
                         Some(g) => self.update(Message::OpenDuePicker(g, picker::Anchor::Row)),
                         None => Task::none(),
                     },
-                    "task-pane" if self.due_picker.is_some() => {
+                    "search-empty" => {
                         self.due_picker = None;
+                        self.update(Message::OpenSearch)
+                    }
+                    "search-typed" => self.update(Message::SearchEdited("design".into())),
+                    "task-pane" if self.due_picker.is_some() || self.search_open => {
+                        self.due_picker = None;
+                        self.search_open = false;
                         match self.my_tasks.as_ref().and_then(|l| l.tasks.iter().find(|t| !t.projects.is_empty()).or(l.tasks.first())) {
                             Some(t) => {
                                 let g = t.gid.clone();
@@ -1283,7 +1356,10 @@ impl App {
             keyboard::Key::Named(Named::PageDown) if m.control() && m.shift() => self.update(Message::MoveTab(1)),
             keyboard::Key::Named(Named::PageUp) if m.control() && m.shift() => self.update(Message::MoveTab(-1)),
             keyboard::Key::Named(Named::Escape) => {
-                if self.due_picker.is_some() {
+                if self.search_open {
+                    self.search_open = false;
+                    Task::none()
+                } else if self.due_picker.is_some() {
                     self.due_picker = None;
                     Task::none()
                 } else if self.renaming.is_some() {

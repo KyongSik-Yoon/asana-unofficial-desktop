@@ -4,7 +4,7 @@ use crate::icons::Icon;
 use crate::theme::{self, ty};
 use crate::widgets::{self, ellipsize, ghost_style, t};
 use crate::{App, Conn, Message, Page};
-use iced::widget::{button, column, container, mouse_area, row, scrollable, space, stack, text_input};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, space, stack};
 #[allow(unused_imports)]
 use iced::widget::text;
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Vector};
@@ -37,6 +37,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .style(move |_| container::Style { background: Some(Background::Color(pal.nav_bg)), ..Default::default() });
 
     let mut layers: Vec<Element<Message>> = vec![base.into()];
+    if app.search_open && app.conn == Conn::Ready {
+        layers.push(crate::search::view(app));
+    }
     if let Some(msg) = app.toast.as_deref().or(app.error.as_deref()) {
         layers.push(toast(app, msg, app.error.is_some() && app.toast.is_none()));
     }
@@ -211,35 +214,23 @@ fn topbar(app: &App) -> Element<'_, Message> {
 
     let ws_name = app.me.as_ref().map(|m| m.workspace.name.clone()).unwrap_or_default();
     let placeholder = s.search_in.replace("{}", &ws_name);
-    let search = container(
-        row![
-            Icon::Search.view(16.0, pal.nav_icon),
-            text_input(&placeholder, &app.search)
-                .id(SEARCH_ID)
-                .on_input(Message::SearchEdited)
-                .size(14)
-                .padding(0)
-                .font(theme::regular())
-                .style(move |_, _| text_input::Style {
-                    background: Background::Color(Color::TRANSPARENT),
-                    border: Border::default(),
-                    icon: pal.nav_icon,
-                    placeholder: pal.nav_text_weak,
-                    value: pal.nav_text,
-                    selection: pal.selected_bg,
-                }),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
+    // 웹: 누르면 같은 자리에서 검색 드롭다운이 펼쳐진다(search.rs)
+    let search = button(
+        row![Icon::Search.view(16.0, pal.nav_icon), t(placeholder, (14.0, 22.0), pal.nav_text_weak, theme::regular())]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .height(Length::Fill),
     )
+    .on_press(Message::OpenSearch)
     .padding([0, 12])
     .width(Length::Fixed(540.0))
     .height(Length::Fixed(32.0))
-    .center_y(Length::Fixed(32.0))
-    .style(move |_| container::Style {
+    .style(move |_, st| iced::widget::button::Style {
         background: Some(Background::Color(pal.nav_search_bg)),
-        border: Border { radius: 16.0.into(), width: 1.0, color: pal.nav_border_strong },
-        ..Default::default()
+        text_color: pal.nav_text,
+        border: Border { radius: 16.0.into(), width: 1.0, color: if matches!(st, iced::widget::button::Status::Hovered) { pal.border_hover } else { pal.nav_border_strong } },
+        shadow: Shadow::default(),
+        snap: true,
     });
 
     let hamburger = button(container(Icon::Menu.view(16.0, pal.text_weak)).center(Length::Fill))

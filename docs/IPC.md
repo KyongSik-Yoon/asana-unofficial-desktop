@@ -48,6 +48,7 @@ Notification { gid, created_at, is_read, created_by: UserRef|null, story_resourc
 | DELETE /v1/tasks/{gid} | → `{ok:true}` (캐시 무효화) |
 | POST /v1/tasks | body `{workspace, name, section_gid?, project_gid?, assignee_me: bool, insert_after?, insert_before?}` → TaskRow (insert_* 는 task gid, section_gid 필수·서로 배타, 위반 시 400; 생성 후 POST /sections/{section_gid}/addTask 로 위치 지정) |
 | POST /v1/tasks/{gid}/comments | body `{text}` → Story |
+| GET /v1/typeahead?workspace=&type=&query=&count= | type = `user`\|`task`\|`project`\|`all`(기본 all, 그 외 400); query 비어 있어도 됨(관련도/최근 순); count 기본 10, 1..20 으로 clamp(정수 아님 → 400). → `{users:[UserRef + email?], projects:[ProjectRef], tasks:[{gid,name,completed,projects:[ProjectRef],assignee:UserRef\|null}]}` — 세 키 항상 존재, 요청하지 않은 type 은 `[]`. email 은 Asana 가 주지 않으면 생략. 업스트림 `GET /workspaces/{ws}/typeahead?resource_type=` (all 은 3개 병렬). 20초 캐시 + singleflight, 백그라운드 작업 없음 |
 | GET /v1/inbox?workspace= | `{notifications:[Notification]}` (최대 50) |
 | POST /v1/inbox/read | body `{gids:[...]}` → `{ok}` |
 | GET /v1/image?url= | 원격 이미지 바이트 프록시(LRU 캐시). 허용 호스트: *.asana.com, s3.amazonaws.com 계열 |

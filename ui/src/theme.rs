@@ -20,6 +20,9 @@ pub fn regular() -> Font {
 pub fn medium() -> Font {
     font(Weight::Medium)
 }
+pub fn bold_font() -> Font {
+    font(Weight::Bold)
+}
 pub fn semibold() -> Font {
     font(Weight::Semibold)
 }
