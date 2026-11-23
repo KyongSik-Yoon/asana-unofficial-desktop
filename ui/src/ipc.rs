@@ -146,6 +146,8 @@ pub struct TaskDetail {
     #[serde(default)]
     pub html_notes: String,
     #[serde(default)]
+    pub approval_status: String,
+    #[serde(default)]
     pub custom_type: Option<Ref>,
     #[serde(default)]
     pub permalink_url: String,
@@ -265,6 +267,12 @@ pub struct TaskPatch {
     pub assignee: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub liked: Option<bool>,
+    /// 웹 "Convert to": default_task | milestone | approval
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_subtype: Option<String>,
+    /// 승인 작업: pending | approved | rejected | changes_requested
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -571,6 +579,11 @@ pub async fn create_section(project_gid: String, name: String, insert_before: Op
     }
     let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
     json("POST", "/v1/sections", Some(&bytes)).await
+}
+
+pub async fn create_subtask(parent: String, name: String) -> Result<TaskRow, String> {
+    let bytes = serde_json::to_vec(&serde_json::json!({ "name": name })).map_err(|e| e.to_string())?;
+    json("POST", &format!("/v1/tasks/{}/subtasks", enc(&parent)), Some(&bytes)).await
 }
 
 pub async fn rename_section(gid: String, name: String) -> Result<(), String> {

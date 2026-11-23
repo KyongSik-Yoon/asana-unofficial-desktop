@@ -26,7 +26,7 @@ const (
 		"memberships.project.gid,memberships.section.gid," +
 		"custom_type.gid,custom_type_status_option.name,custom_type_status_option.color,followers.gid,followers.name,followers.photo.image_60x60," +
 		"created_at,modified_at,created_by.gid,created_by.name,created_by.photo.image_60x60"
-	taskDetailFields = taskRowFields + ",notes,html_notes," +
+	taskDetailFields = taskRowFields + ",notes,html_notes,approval_status," +
 		"permalink_url,custom_type.name," +
 		"memberships.project.name,memberships.project.color,memberships.project.icon,memberships.section.name," +
 		"tags.gid,tags.name,custom_fields.gid,custom_fields.name,custom_fields.type,custom_fields.display_value," +
@@ -131,6 +131,7 @@ func (s *Server) Handler() http.Handler {
 	v1("DELETE /v1/tasks/{gid}", s.handleDeleteTask)
 	v1("POST /v1/tasks", s.handleCreateTask)
 	v1("POST /v1/tasks/{gid}/move", s.handleMoveTask)
+	v1("POST /v1/tasks/{gid}/subtasks", s.handleCreateSubtask)
 	v1("POST /v1/sections", s.handleCreateSection)
 	v1("PATCH /v1/sections/{gid}", s.handleRenameSection)
 	v1("DELETE /v1/sections/{gid}", s.handleDeleteSection)
@@ -558,12 +559,34 @@ func (s *Server) handlePatchTask(w http.ResponseWriter, r *http.Request) {
 		StartOn   *string `json:"start_on"`
 		Assignee  *string `json:"assignee"`
 		Liked     *bool   `json:"liked"`
+		// ResourceSubtype converts the task (web "Convert to"): default_task | milestone | approval
+		ResourceSubtype *string `json:"resource_subtype"`
+		// ApprovalStatus for approval tasks: pending | approved | rejected | changes_requested
+		ApprovalStatus *string `json:"approval_status"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		badRequest(w, "invalid JSON body")
 		return
 	}
 	data := map[string]any{}
+	if v := body.ResourceSubtype; v != nil {
+		switch *v {
+		case "default_task", "milestone", "approval":
+			data["resource_subtype"] = *v
+		default:
+			badRequest(w, "resource_subtype must be default_task, milestone or approval")
+			return
+		}
+	}
+	if v := body.ApprovalStatus; v != nil {
+		switch *v {
+		case "pending", "approved", "rejected", "changes_requested":
+			data["approval_status"] = *v
+		default:
+			badRequest(w, "approval_status must be pending, approved, rejected or changes_requested")
+			return
+		}
+	}
 	// "" clears the field (Asana null).
 	if body.DueAt != nil && *body.DueAt != "" {
 		if _, perr := time.Parse(time.RFC3339, *body.DueAt); perr != nil {
@@ -724,6 +747,26 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		sec = myTaskSection(t)
 	}
 	writeJSON(w, 200, toRow(t, sec, s.customTypeOptions(ctx, []aTask{t})))
+}
+
+// handleCreateSubtask adds a subtask at the end: POST /tasks/{gid}/subtasks {"data":{name}} → TaskRow.
+func (s *Server) handleCreateSubtask(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := decodeBody(r, &body); err != nil || strings.TrimSpace(body.Name) == "" {
+		badRequest(w, "name is required")
+		return
+	}
+	var t aTask
+	err := s.ac.Post(r.Context(), "/tasks/"+url.PathEscape(gid)+"/subtasks", url.Values{"opt_fields": {taskRowFields}}, map[string]any{"name": body.Name}, &t)
+	s.invalidateMutation(gid)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, toRow(t, nil, s.customTypeOptions(r.Context(), []aTask{t})))
 }
 
 // handleCreateSection adds a section to a project (my-tasks list gid works too: it is a project).

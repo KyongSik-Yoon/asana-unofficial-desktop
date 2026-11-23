@@ -24,7 +24,7 @@ TaskRow    { gid, name, completed, completed_at|null, due_on|null, due_at|null, 
              followers: [UserRef],                       // 목록용: 최대 8명 (TaskDetail.followers 는 전체)
              created_at, modified_at, created_by: UserRef|null }   // 목록 정렬·그룹(만든 날짜·수정 날짜·만든 사람)용
 Story      { gid, type, resource_subtype, text, html_text, created_at, created_by: UserRef|null, num_likes, liked }
-TaskDetail = TaskRow + { notes, html_notes,
+TaskDetail = TaskRow + { notes, html_notes, approval_status,       // approval_status: 승인 작업만, 아니면 ""
              followers: [UserRef],                       // TaskRow.followers 를 덮어씀(상한 없음)
              custom_type: {name}|null, permalink_url, memberships: [{project: ProjectRef, section: Ref|null}],
              tags: [Ref], custom_fields: [{gid, name, type, display_value|null, enum_color|null}],
@@ -45,12 +45,13 @@ Notification { gid, created_at, is_read, created_by: UserRef|null, story_resourc
 | GET /v1/my-tasks?workspace= | `{list_gid, sections:[Ref], tasks:[TaskRow]}` (미완료 + 최근 완료) |
 | GET /v1/projects/{gid} | `{gid, name, color, icon, sections:[Ref], tasks:[TaskRow], permalink_url}` |
 | GET /v1/tasks/{gid} | TaskDetail |
-| PATCH /v1/tasks/{gid} | body `{completed?, name?, notes?, due_on?, due_at?, start_on?, assignee?, liked?}` (due_on/due_at/start_on "" = 지움; due_at 은 RFC3339, 아니면 400; assignee "me" \| "" = 해제 \| user gid; liked: bool — Asana `liked` 는 PUT /tasks 에서 쓰기 가능) → TaskDetail |
+| PATCH /v1/tasks/{gid} | body `{completed?, name?, notes?, due_on?, due_at?, start_on?, assignee?, liked?, resource_subtype?, approval_status?}` (resource_subtype: default_task\|milestone\|approval — 웹 "Convert to"; approval_status: pending\|approved\|rejected\|changes_requested — 그 밖은 400) (due_on/due_at/start_on "" = 지움; due_at 은 RFC3339, 아니면 400; assignee "me" \| "" = 해제 \| user gid; liked: bool — Asana `liked` 는 PUT /tasks 에서 쓰기 가능) → TaskDetail |
 | DELETE /v1/tasks/{gid} | → `{ok:true}` (캐시 무효화) |
 | POST /v1/tasks | body `{workspace, name, section_gid?, project_gid?, assignee_me: bool, insert_after?, insert_before?, resource_subtype?}` → TaskRow (resource_subtype: "default_task"\|"approval"\|"milestone", 그 밖은 400; insert_* 는 task gid, section_gid 필수·서로 배타, 위반 시 400; 생성 후 POST /sections/{section_gid}/addTask 로 위치 지정) |
 | POST /v1/sections | body `{project_gid, name, insert_before?, insert_after?}`(섹션 gid, 서로 배타) → Ref. 업스트림 `POST /projects/{project_gid}/sections`. 내 작업 목록 gid 도 프로젝트라 같이 쓴다. my-tasks/project 캐시 무효화 |
 | PATCH /v1/sections/{gid} | body `{name}`(비면 400) → `{ok}`. 업스트림 `PUT /sections/{gid}`. 캐시 무효화 |
 | DELETE /v1/sections/{gid} | → `{ok}`. Asana 는 빈 섹션만 지운다(마지막 섹션도 불가) — 업스트림 4xx 를 그대로 전달. 캐시 무효화 |
+| POST /v1/tasks/{gid}/subtasks | body `{name}`(비면 400) → TaskRow(맨 끝에 추가). 업스트림 `POST /tasks/{gid}/subtasks`. 캐시 무효화 |
 | POST /v1/tasks/{gid}/move | body `{section_gid, insert_before?, insert_after?}` → `{ok:true}` (my-tasks 섹션·프로젝트 섹션 모두 가능; section_gid 필수, insert_* 는 task gid 이며 서로 배타 — 위반 시 400. 업스트림 `POST /sections/{section_gid}/addTask` `{"data":{"task":gid,"insert_before"\|"insert_after":...}}`. **기본 위치**: insert_* 를 생략하면 Asana 문서상 섹션의 **맨 위**에 삽입(끝 아님). 프로젝트의 다른 섹션에서는 제거됨. 구분선(resource_subtype=section)은 이동 불가. my-tasks/project/task 캐시 무효화) |
 | POST /v1/tasks/{gid}/duplicate | body `{name}` (필수, 비면 400) → TaskRow. 업스트림 `POST /tasks/{gid}/duplicate` `{"data":{"name":...,"include":["notes","assignee","subtasks","attachments","tags","followers","projects","dates","parent"]}}` 는 Job 을 돌려주고, `GET /jobs/{gid}`(opt_fields=status,new_task.gid) 를 300ms→1s 백오프로 최대 ~10초 폴링해 succeeded 가 되면 새 태스크를 일반 TaskRow 필드로 조회해 반환(section_gid: my-tasks 섹션, 없으면 첫 프로젝트 membership 섹션). job failed → 502, 시간 초과 → 504 (오류 봉투). my-tasks/project/task 캐시 무효화 |
 | POST /v1/tasks/{gid}/comments | body `{text}` 또는 `{html_text}`(`<body>…</body>` 로 감싼 Asana HTML, 아니면 400) → Story |

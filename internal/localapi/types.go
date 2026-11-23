@@ -87,6 +87,8 @@ type TaskDetail struct {
 	TaskRow
 	Notes        string        `json:"notes"`
 	HTMLNotes    string        `json:"html_notes"`
+	// ApprovalStatus: approval tasks only (pending | approved | rejected | changes_requested), else ""
+	ApprovalStatus string `json:"approval_status"`
 	Followers    []UserRef     `json:"followers"` // uncapped; shadows TaskRow.Followers
 	CustomType   *CustomType   `json:"custom_type"`
 	PermalinkURL string        `json:"permalink_url"`
@@ -222,6 +224,7 @@ type aTask struct {
 	Memberships     []aMembership  `json:"memberships"`
 	Notes           string         `json:"notes"`
 	HTMLNotes       string         `json:"html_notes"`
+	ApprovalStatus  string         `json:"approval_status"`
 	CreatedAt       string         `json:"created_at"`
 	ModifiedAt      string         `json:"modified_at"`
 	CreatedBy       *aUser         `json:"created_by"`
@@ -336,7 +339,7 @@ func toStories(in []aStory) []Story {
 
 func toDetail(a aTask, subs []aTask, stories []aStory, ab typeOptions) *TaskDetail {
 	d := &TaskDetail{
-		TaskRow: toRow(a, nil, ab), Notes: a.Notes, HTMLNotes: a.HTMLNotes, PermalinkURL: a.PermalinkURL,
+		TaskRow: toRow(a, nil, ab), Notes: a.Notes, HTMLNotes: a.HTMLNotes, PermalinkURL: a.PermalinkURL, ApprovalStatus: a.ApprovalStatus,
 		Followers: []UserRef{}, Memberships: []Membership{}, Tags: []Ref{}, CustomFields: []CustomField{},
 		Dependencies: []Ref{}, Subtasks: []TaskRow{}, Stories: toStories(stories),
 	}

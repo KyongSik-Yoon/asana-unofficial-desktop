@@ -134,6 +134,13 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 		data(w, `{"gid":"s2"}`)
 	})
 	mux.HandleFunc("DELETE /sections/s2", func(w http.ResponseWriter, r *http.Request) { data(w, `{}`) })
+	mux.HandleFunc("POST /tasks/t1/subtasks", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.posts = append(f.posts, r.URL.Path+" "+string(b))
+		f.mu.Unlock()
+		data(w, `{"gid":"st9","name":"Sub","parent":{"gid":"t1","name":"A"}}`)
+	})
 	mux.HandleFunc("POST /sections/s2/addTask", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -781,6 +788,33 @@ func TestRenameDeleteSection(t *testing.T) {
 	getJSON(t, api.URL+"/v1/my-tasks", nil)
 	if f.count("GET /user_task_lists/L1/tasks") != 2 {
 		t.Fatalf("my-tasks cache not invalidated after rename+delete")
+	}
+}
+
+func TestSubtaskConvertApprove(t *testing.T) {
+	f, _, api := newTestServer(t)
+	code, b := doReq(t, "POST", api.URL+"/v1/tasks/t1/subtasks", `{"name":"Sub"}`)
+	if code != 200 || !strings.Contains(b, `"gid":"st9"`) || !strings.Contains(b, `"parent":{"gid":"t1"`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, _ := doReq(t, "POST", api.URL+"/v1/tasks/t1/subtasks", `{"name":""}`); code != 400 {
+		t.Fatalf("empty name must be 400")
+	}
+	if code, b := doReq(t, "PATCH", api.URL+"/v1/tasks/t1", `{"resource_subtype":"milestone","approval_status":"approved"}`); code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+	for _, body := range []string{`{"resource_subtype":"section"}`, `{"approval_status":"maybe"}`} {
+		if code, _ := doReq(t, "PATCH", api.URL+"/v1/tasks/t1", body); code != 400 {
+			t.Fatalf("%s must be 400", body)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.posts) != 1 || f.posts[0] != `/tasks/t1/subtasks {"data":{"name":"Sub"}}` {
+		t.Fatalf("posts %q", f.posts)
+	}
+	if last := f.puts[len(f.puts)-1]; last != `{"data":{"approval_status":"approved","resource_subtype":"milestone"}}` {
+		t.Fatalf("put %s", last)
 	}
 }
 

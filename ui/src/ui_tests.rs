@@ -689,3 +689,64 @@ fn column_header_menu_sorts_moves_and_hides() {
     click(&mut app, "Sort descending");
     assert_eq!(visible(&app), ["t1", "t3", "t2"]);
 }
+
+fn with_pane(kind: &str) -> App {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let mut r = row("t1", "Write spec");
+    r.resource_subtype = kind.into();
+    let detail = TaskDetail { row: r, permalink_url: "https://app.asana.com/0/0/t1/f".into(), ..Default::default() };
+    let _ = app.update(Message::TaskLoaded("t1".into(), Ok(detail)));
+    app
+}
+
+/// 누른 결과로 나온 메시지(앱에 적용하지 않음)
+fn press(app: &App, target: &str) -> Vec<Message> {
+    let mut ui = sim(app);
+    ui.click(target).unwrap_or_else(|_| panic!("{target} not clickable"));
+    ui.into_messages().collect()
+}
+
+#[test]
+fn pane_private_banner_more_menu_and_convert() {
+    let mut app = with_pane("default_task");
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("This task is private to you.").is_ok(), "web banner for tasks without projects");
+        assert!(ui.find("Make public").is_ok());
+    }
+    let _ = app.update(Message::PaneMenu(true));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Add to projects").is_ok());
+        assert!(ui.find("Convert to task").is_err(), "already a task");
+    }
+    let msgs = press(&app, "Convert to milestone");
+    assert!(msgs.iter().any(|m| matches!(m, Message::Convert(g, "milestone") if g == "t1")), "{msgs:?}");
+    let msgs = press(&app, "Duplicate task");
+    assert!(msgs.iter().any(|m| matches!(m, Message::CtxDuplicate(g) if g == "t1")), "{msgs:?}");
+}
+
+#[test]
+fn pane_subtask_input_and_approval_buttons() {
+    let mut app = with_pane("default_task");
+    click(&mut app, "Add subtask");
+    assert_eq!(app.subtask_input.as_deref(), Some(""));
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(iced::widget::Id::new(pane::SUBTASK_INPUT_ID)).expect("subtask input");
+        ui.typewrite("child");
+        ui.tap_key(Key::Named(Named::Enter));
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::SubtaskSubmit)), "{msgs:?}");
+    apply(&mut app, msgs);
+    assert_eq!(app.subtask_input.as_deref(), Some(""), "web: next input row stays open");
+    // 승인 작업은 Mark complete 대신 승인 버튼 셋
+    let app = with_pane("approval");
+    let msgs = press(&app, "Approve");
+    assert!(msgs.iter().any(|m| matches!(m, Message::SetApproval(g, "approved") if g == "t1")), "{msgs:?}");
+    let mut ui = sim(&app);
+    assert!(ui.find("Mark complete").is_err());
+    assert!(ui.find("This approval is private to you.").is_ok());
+}

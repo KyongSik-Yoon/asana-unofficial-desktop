@@ -249,6 +249,9 @@ pub struct App {
     pub section_hover: Option<String>,
     pub section_menu: Option<String>,
     pub renaming_section: Option<(String, String)>,
+    /// 태스크 패널 ⋯ 메뉴, 패널 안 하위 작업 입력
+    pub pane_menu: bool,
+    pub subtask_input: Option<String>,
     /// 열 머리글에 마우스가 올라간 열(Some(None) = 이름 열)
     pub header_hover: Option<Option<viewopts::ColId>>,
     /// 이 작업 바로 아래에 새 작업 입력 줄(웹: 이름 편집 중 Enter)
@@ -389,6 +392,17 @@ pub enum Message {
     CreateKind(Option<&'static str>),
     StartAddSection(SecPos),
     StartAddTop(String),
+    PaneMenu(bool),
+    /// 웹 "Convert to"(작업·마일스톤·승인)
+    Convert(String, &'static str),
+    /// 승인 작업: Approve · Request changes · Reject
+    SetApproval(String, &'static str),
+    StartSubtask,
+    SubtaskEdited(String),
+    SubtaskSubmit,
+    SubtaskCreated(String, Result<ipc::TaskRow, String>),
+    /// 패치 후 목록도 다시 읽는다(종류가 바뀌는 변경)
+    PatchedReload(String, Result<ipc::TaskDetail, String>),
     SectionHover(Option<String>),
     SectionMenu(Option<String>),
     StartRenameSection(String),
@@ -471,6 +485,8 @@ impl App {
             section_menu: None,
             renaming_section: None,
             header_hover: None,
+            pane_menu: false,
+            subtask_input: None,
             adding_after: None,
             renaming: None,
             hovered: None,
@@ -652,7 +668,10 @@ impl App {
         self.my_tasks.iter().chain(self.projects.values()).flat_map(|l| l.tasks.iter()).find(|t| t.gid == gid)
     }
 
-    /// 현재 목록에서 화면에 보이는 순서(접힌 섹션 제외)
+    pub fn find_row_mut(&mut self, gid: &str) -> Option<&mut ipc::TaskRow> {
+        self.my_tasks.iter_mut().chain(self.projects.values_mut()).flat_map(|l| l.tasks.iter_mut()).find(|t| t.gid == gid)
+    }
+
     /// 지금 탭 목록의 보기 설정 키(내 작업은 "my", 프로젝트는 gid)
     pub fn list_key(&self) -> String {
         match &self.tab().page {
@@ -665,6 +684,7 @@ impl App {
         self.views.get(&self.list_key()).cloned().unwrap_or_default()
     }
 
+    /// 현재 목록에서 화면에 보이는 순서(접힌 섹션 제외)
     fn visible_order(&self) -> Vec<String> {
         let list = match &self.tab().page {
             Page::MyTasks | Page::Home => self.my_tasks.as_ref(),
@@ -913,6 +933,8 @@ impl App {
                     return Task::none();
                 }
                 let flush = self.flush_draft();
+                self.pane_menu = false;
+                self.subtask_input = None;
                 self.tab_mut().pane = Some(gid.clone());
                 self.tab_mut().selected = Some(gid.clone());
                 if let Some(d) = self.details.get(&gid).cloned() {
@@ -1110,6 +1132,68 @@ impl App {
                 }
                 Err(e) => {
                     self.error = Some(e);
+                    Task::none()
+                }
+            },
+            Message::PaneMenu(open) => {
+                self.pane_menu = open;
+                Task::none()
+            }
+            Message::Convert(gid, kind) => {
+                self.pane_menu = false;
+                let gg = gid.clone();
+                Task::perform(ipc::patch_task(gid, ipc::TaskPatch { resource_subtype: Some(kind.into()), ..Default::default() }), move |r| Message::PatchedReload(gg.clone(), r))
+            }
+            Message::SetApproval(gid, status) => {
+                if let Some(d) = self.details.get_mut(&gid) {
+                    d.approval_status = status.into();
+                }
+                let gg = gid.clone();
+                Task::perform(ipc::patch_task(gid, ipc::TaskPatch { approval_status: Some(status.into()), ..Default::default() }), move |r| Message::Patched(gg.clone(), r))
+            }
+            Message::PatchedReload(gid, r) => {
+                let t = self.update(Message::Patched(gid, r));
+                Task::batch([t, self.load_page()])
+            }
+            Message::StartSubtask => {
+                self.pane_menu = false;
+                if self.tab().pane.is_none() {
+                    return Task::none();
+                }
+                self.subtask_input = Some(String::new());
+                iced::widget::operation::focus(pane::SUBTASK_INPUT_ID)
+            }
+            Message::SubtaskEdited(v) => {
+                if let Some(x) = self.subtask_input.as_mut() {
+                    *x = v;
+                }
+                Task::none()
+            }
+            Message::SubtaskSubmit => {
+                let Some(parent) = self.tab().pane.clone() else { return Task::none() };
+                let name = self.subtask_input.as_deref().unwrap_or("").trim().to_string();
+                if name.is_empty() {
+                    self.subtask_input = None;
+                    return Task::none();
+                }
+                // 웹: Enter 후 다음 하위 작업 입력 줄이 이어진다
+                self.subtask_input = Some(String::new());
+                let p = parent.clone();
+                Task::perform(ipc::create_subtask(parent, name), move |r| Message::SubtaskCreated(p.clone(), r))
+            }
+            Message::SubtaskCreated(parent, r) => match r {
+                Ok(row) => {
+                    if let Some(d) = self.details.get_mut(&parent) {
+                        d.subtasks.push(row);
+                        d.row.num_subtasks += 1;
+                    }
+                    if let Some(t) = self.find_row_mut(&parent) {
+                        t.num_subtasks += 1;
+                    }
+                    Task::none()
+                }
+                Err(e) => {
+                    self.toast = Some(e);
                     Task::none()
                 }
             },
@@ -2008,7 +2092,12 @@ impl App {
                         }
                         self.update(Message::FocusComment)
                     }
-                    "v0-open" => match std::env::var("ASANA_UI_WATCH_TASK") {
+                    "p1-more-menu" => self.update(Message::PaneMenu(true)),
+                    "p2-subtask-input" => {
+                        self.pane_menu = false;
+                        self.update(Message::StartSubtask)
+                    }
+                    "v0-open" | "p0-open" => match std::env::var("ASANA_UI_WATCH_TASK") {
                         Ok(g) => self.update(Message::OpenTask(g)),
                         Err(_) => Task::none(),
                     },
@@ -2271,6 +2360,7 @@ impl App {
                     "m" if m.shift() => Some(Message::CreateKind(Some("milestone"))),
                     "m" => Some(Message::AssignMe),
                     "n" => Some(Message::StartAddSection(SecPos::Top)),
+                    "s" => Some(Message::StartSubtask),
                     "k" => Some(Message::ToggleLike),
                     "c" => Some(Message::FocusComment),
                     "r" => Some(Message::FocusDescription),
@@ -2381,6 +2471,12 @@ impl App {
                     Task::none()
                 } else if self.renaming.is_some() {
                     self.renaming = None;
+                    Task::none()
+                } else if self.pane_menu {
+                    self.pane_menu = false;
+                    Task::none()
+                } else if self.subtask_input.is_some() {
+                    self.subtask_input = None;
                     Task::none()
                 } else if self.section_menu.is_some() {
                     self.section_menu = None;
