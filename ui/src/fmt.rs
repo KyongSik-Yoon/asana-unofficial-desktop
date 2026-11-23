@@ -1,4 +1,5 @@
-//! 댓글 서식: 도구 줄이 넣은 표시(**굵게**, *기울임*, __밑줄__, ~~취소선~~, `코드`, [글](URL), "- " 목록, "1. " 번호)를
+//! 댓글 서식: 도구 줄이 넣은 표시(**굵게**, *기울임*, __밑줄__, ~~취소선~~, ==강조==, `코드`, [글](URL),
+//! 줄 머리 "# "/"## "/"### " 제목, "- " 목록, "1. " 번호, "> " 인용, ``` 코드 블록)를
 //! Asana html_text(<body>…</body>)로 바꾼다. 서식이 하나도 없으면 None(평문 text 로 보낸다).
 
 fn esc(s: &str) -> String {
@@ -47,6 +48,7 @@ fn inline(line: &str, changed: &mut bool) -> String {
         p = wrap(&p, "**", "strong", changed);
         p = wrap(&p, "__", "u", changed);
         p = wrap(&p, "~~", "s", changed);
+        p = wrap(&p, "==", "mark", changed);
         p = wrap(&p, "*", "em", changed);
         out.push_str(&p);
     }
@@ -58,7 +60,36 @@ pub fn to_html(text: &str) -> Option<String> {
     let mut out = String::from("<body>");
     let mut list: Option<&str> = None;
     let lines: Vec<&str> = text.trim_end().lines().collect();
+    let mut pre: Option<Vec<&str>> = None;
     for (i, line) in lines.iter().enumerate() {
+        // ``` 코드 블록
+        if line.trim_end() == "```" {
+            match pre.take() {
+                Some(body) => {
+                    if let Some(l) = list.take() {
+                        out.push_str(&format!("</{l}>"));
+                    }
+                    out.push_str(&format!("<pre>{}</pre>", esc(&body.join("\n"))));
+                    changed = true;
+                }
+                None => pre = Some(Vec::new()),
+            }
+            continue;
+        }
+        if let Some(body) = pre.as_mut() {
+            body.push(line);
+            continue;
+        }
+        let block = [("### ", "h3"), ("## ", "h2"), ("# ", "h1"), ("> ", "blockquote")].iter().find_map(|(p, tag)| line.strip_prefix(p).map(|c| (*tag, c)));
+        if let Some((tag, content)) = block {
+            if let Some(l) = list.take() {
+                out.push_str(&format!("</{l}>"));
+            }
+            let html = inline(content, &mut changed);
+            out.push_str(&format!("<{tag}>{html}</{tag}>"));
+            changed = true;
+            continue;
+        }
         let bullet = line.strip_prefix("- ").or_else(|| line.strip_prefix("• "));
         let numbered = line.split_once(". ").filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).map(|(_, r)| r);
         let (kind, content) = match (bullet, numbered) {
@@ -89,6 +120,14 @@ pub fn to_html(text: &str) -> Option<String> {
     if let Some(l) = list {
         out.push_str(&format!("</{l}>"));
     }
+    // 닫히지 않은 ``` 는 그대로 글자로
+    if let Some(body) = pre {
+        out.push_str("```");
+        for l in body {
+            out.push('\n');
+            out.push_str(&inline(l, &mut changed));
+        }
+    }
     out.push_str("</body>");
     changed.then_some(out)
 }
@@ -111,6 +150,12 @@ mod tests {
     fn links_and_lists() {
         let h = to_html("보기 [문서](https://ex.com/a)\n- 하나\n- 둘\n1. 첫\n2. 둘째\n끝").unwrap();
         assert_eq!(h, "<body>보기 <a href=\"https://ex.com/a\">문서</a>\n<ul><li>하나</li><li>둘</li></ul><ol><li>첫</li><li>둘째</li></ol>끝</body>");
+    }
+
+    #[test]
+    fn blocks_and_highlight() {
+        let h = to_html("# 큰\n## 중간\n### 작은\n> 인용 ==강조==\n```\na < b\n  들여쓰기\n```\n끝").unwrap();
+        assert_eq!(h, "<body><h1>큰</h1><h2>중간</h2><h3>작은</h3><blockquote>인용 <mark>강조</mark></blockquote><pre>a &lt; b\n  들여쓰기</pre>끝</body>");
     }
 
     #[test]

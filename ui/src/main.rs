@@ -132,10 +132,46 @@ pub enum Fmt {
     Italic,
     Strike,
     Underline,
+    Highlight,
     Code,
     Link,
+    Quote,
+    // "Normal text" 메뉴(줄 단위)
+    Normal,
+    H1,
+    H2,
+    H3,
     Bullet,
     Numbered,
+    CodeBlock,
+}
+
+impl Fmt {
+    /// 줄 머리 표시
+    fn prefix(self) -> &'static str {
+        match self {
+            Fmt::H1 => "# ",
+            Fmt::H2 => "## ",
+            Fmt::H3 => "### ",
+            Fmt::Bullet => "- ",
+            Fmt::Numbered => "1. ",
+            Fmt::Quote => "> ",
+            _ => "",
+        }
+    }
+}
+
+/// 줄 머리의 블록 표시를 떼어 낸 나머지
+fn strip_block_prefix(line: &str) -> &str {
+    for p in ["### ", "## ", "# ", "- ", "> "] {
+        if let Some(r) = line.strip_prefix(p) {
+            return r;
+        }
+    }
+    match line.split_once(". ") {
+        Some((n, r)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => r,
+        _ => line,
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -191,6 +227,8 @@ pub struct App {
     pub due_picker: Option<picker::DuePicker>,
     /// 끌고 있는 작업과 현재 놓일 대상(행 gid 또는 "section:<gid>")
     pub dragging: Option<String>,
+    /// 댓글 도구 줄의 열린 메뉴: 0 = 글 스타일(Normal text), 1 = 더보기
+    pub fmt_menu: Option<u8>,
     pub drag_over: Option<String>,
     /// 우클릭 메뉴가 열린 작업
     pub context_menu: Option<String>,
@@ -235,6 +273,8 @@ pub enum Message {
     FlushDraft,
     CommentAction(text_editor::Action),
     CommentFormat(Fmt),
+    FmtMenu(Option<u8>),
+    CopyCommentMarkdown,
     CommentSubmit,
     CommentAdded(String, Result<ipc::Story, String>),
     StartAdd(String),
@@ -369,6 +409,7 @@ impl App {
             multi: Vec::new(),
             context_menu: None,
             dragging: None,
+            fmt_menu: None,
             drag_over: None,
             dup: None,
             mods: keyboard::Modifiers::empty(),
@@ -869,15 +910,49 @@ impl App {
                 Task::none()
             }
             Message::FlushDraft => self.flush_draft(),
+            Message::FmtMenu(v) => {
+                self.fmt_menu = v;
+                Task::none()
+            }
+            Message::CopyCommentMarkdown => {
+                self.fmt_menu = None;
+                match self.draft.as_ref().map(|d| d.comment.text()) {
+                    Some(t) => iced::clipboard::write(t.trim_end().to_string()),
+                    None => Task::none(),
+                }
+            }
             Message::CommentFormat(f) => {
                 use iced::widget::text_editor::{Action, Edit, Motion};
+                self.fmt_menu = None;
                 let Some(d) = self.draft.as_mut() else { return Task::none() };
                 let sel = d.comment.selection().unwrap_or_default();
                 let paste = |c: &mut text_editor::Content, s: String| c.perform(Action::Edit(Edit::Paste(std::sync::Arc::new(s))));
                 match f {
-                    Fmt::Bullet | Fmt::Numbered => {
-                        d.comment.perform(Action::Move(Motion::Home));
-                        paste(&mut d.comment, if f == Fmt::Bullet { "- ".into() } else { "1. ".into() });
+                    Fmt::Normal | Fmt::H1 | Fmt::H2 | Fmt::H3 | Fmt::Bullet | Fmt::Numbered | Fmt::Quote | Fmt::CodeBlock => {
+                        // 커서가 있는 줄의 블록 표시를 바꾼다(같은 것을 다시 누르면 해제, 웹과 같음)
+                        let line_no = d.comment.cursor().position.line;
+                        let text = d.comment.text();
+                        let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+                        if lines.is_empty() {
+                            lines.push(String::new());
+                        }
+                        let i = line_no.min(lines.len() - 1);
+                        let cur = lines[i].clone();
+                        let body = strip_block_prefix(&cur).to_string();
+                        let same = f != Fmt::Normal && f != Fmt::CodeBlock && cur.starts_with(f.prefix()) && (f != Fmt::Numbered || cur != body);
+                        let mut extra = 0;
+                        if f == Fmt::CodeBlock {
+                            lines.splice(i..=i, ["```".to_string(), body, "```".to_string()]);
+                            extra = 1;
+                        } else {
+                            lines[i] = if same || f == Fmt::Normal { body } else { format!("{}{body}", f.prefix()) };
+                        }
+                        d.comment = text_editor::Content::with_text(&lines.join("\n"));
+                        d.comment.perform(Action::Move(Motion::DocumentStart));
+                        for _ in 0..i + extra {
+                            d.comment.perform(Action::Move(Motion::Down));
+                        }
+                        d.comment.perform(Action::Move(Motion::End));
                     }
                     Fmt::Link => paste(&mut d.comment, format!("[{}](https://)", if sel.is_empty() { "링크" } else { &sel })),
                     _ => {
@@ -886,9 +961,16 @@ impl App {
                             Fmt::Italic => "*",
                             Fmt::Strike => "~~",
                             Fmt::Underline => "__",
+                            Fmt::Highlight => "==",
                             _ => "`",
                         };
                         paste(&mut d.comment, format!("{m}{sel}{m}"));
+                        // 선택 없이 누르면 표시 사이에 커서(바로 이어서 입력)
+                        if sel.is_empty() {
+                            for _ in 0..m.chars().count() {
+                                d.comment.perform(Action::Move(Motion::Left));
+                            }
+                        }
                     }
                 }
                 iced::widget::operation::focus(pane::COMMENT_ID)
@@ -1659,6 +1741,42 @@ impl App {
                         }
                         self.update(Message::CommentSubmit)
                     }
+                    "w5b-drag" => {
+                        // 만든 작업을 손잡이로 끌어 두 줄 아래 작업 뒤에 놓는다
+                        let order = self.visible_order();
+                        match self.last_created.clone() {
+                            Some(g) => match order.iter().position(|x| *x == g).and_then(|i| order.get(i + 2)).cloned() {
+                                Some(target) => {
+                                    let _ = self.update(Message::DragStart(g));
+                                    let _ = self.update(Message::Hover(Some(target)));
+                                    self.update(Message::DragEnd)
+                                }
+                                None => Task::none(),
+                            },
+                            None => Task::none(),
+                        }
+                    }
+                    "w5c-fmt-toolbar" => {
+                        use iced::widget::text_editor::{Action, Edit};
+                        for ch in "서식 ".chars() {
+                            let _ = self.update(Message::CommentAction(Action::Edit(Edit::Insert(ch))));
+                        }
+                        let _ = self.update(Message::CommentFormat(Fmt::Bold));
+                        use iced::widget::text_editor::Motion;
+                        for ch in "굵게".chars() {
+                            let _ = self.update(Message::CommentAction(Action::Edit(Edit::Insert(ch))));
+                        }
+                        let _ = self.update(Message::CommentAction(Action::Move(Motion::DocumentEnd)));
+                        for ch in " 와 ".chars() {
+                            let _ = self.update(Message::CommentAction(Action::Edit(Edit::Insert(ch))));
+                        }
+                        let _ = self.update(Message::CommentFormat(Fmt::Code));
+                        for ch in "x=1".chars() {
+                            let _ = self.update(Message::CommentAction(Action::Edit(Edit::Insert(ch))));
+                        }
+                        Task::none()
+                    }
+                    "w5d-fmt-send" => self.update(Message::CommentSubmit),
                     "w6-complete" => match self.tab().pane.clone() {
                         Some(g) => self.update(Message::ToggleComplete(g, true)),
                         None => Task::none(),
@@ -1903,7 +2021,10 @@ impl App {
             keyboard::Key::Named(Named::PageDown) if m.control() && m.shift() => self.update(Message::MoveTab(1)),
             keyboard::Key::Named(Named::PageUp) if m.control() && m.shift() => self.update(Message::MoveTab(-1)),
             keyboard::Key::Named(Named::Escape) => {
-                if self.dragging.is_some() {
+                if self.fmt_menu.is_some() {
+                    self.fmt_menu = None;
+                    Task::none()
+                } else if self.dragging.is_some() {
                     self.dragging = None;
                     self.drag_over = None;
                     Task::none()

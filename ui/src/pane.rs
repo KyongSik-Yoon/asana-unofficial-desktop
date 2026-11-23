@@ -554,10 +554,12 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
             .on_action(Message::CommentAction)
             .key_binding(|kp| {
                 if kp.modifiers.control() && matches!(kp.key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)) {
-                    Some(text_editor::Binding::Custom(Message::CommentSubmit))
-                } else {
-                    text_editor::Binding::from_key_press(kp)
+                    return Some(text_editor::Binding::Custom(Message::CommentSubmit));
                 }
+                if let Some(f) = fmt_shortcut(&kp) {
+                    return Some(text_editor::Binding::Custom(Message::CommentFormat(f)));
+                }
+                text_editor::Binding::from_key_press(kp)
             })
             .size(14)
             .font(theme::regular())
@@ -586,12 +588,23 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
             shadow: Shadow::default(),
             snap: true,
         });
+    // 웹: 입력 중이면 "N people will be notified"(나를 뺀 팔로워)
+    let notify: Element<Message> = match (active_early(app), app.details.get(draft.map(|d| d.gid.as_str()).unwrap_or(""))) {
+        (true, Some(d)) => {
+            let me = app.me.as_ref().map(|m| m.gid.as_str());
+            let n = d.row.followers.iter().filter(|f| Some(f.gid.as_str()) != me).count();
+            let label = if ko { format!("{n}명에게 알림이 갑니다") } else if n == 1 { "1 person will be notified".to_string() } else { format!("{n} people will be notified") };
+            t(label, ty::SMALL, pal.text_weak, theme::regular()).into()
+        }
+        _ => space().width(0).into(),
+    };
     let tools = row![
         Icon::Plus.view(16.0, pal.icon),
         Icon::Emoji.view(16.0, pal.icon),
         Icon::At.view(16.0, pal.icon),
         Icon::PStar.view(16.0, pal.icon),
         space::horizontal(),
+        notify,
         send,
     ]
     .spacing(16)
@@ -599,33 +612,44 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
     .padding(Padding { left: 16.0, right: 12.0, bottom: 10.0, top: 4.0 });
     // 웹: 입력 중이면 위에 서식 도구 줄이 펼쳐진다
     let active = draft.is_some_and(|d| !d.comment.text().trim().is_empty());
-    let fmt_btn = |label: &'static str, font: iced::Font, f: crate::Fmt| -> Element<'a, Message> {
-        button(container(t(label, ty::BODY, pal.icon, font)).center(Length::Fill))
-            .on_press(Message::CommentFormat(f))
-            .width(Length::Fixed(28.0))
-            .height(Length::Fixed(28.0))
-            .padding(0)
-            .style(widgets::ghost_style(pal, 4.0, pal.icon))
-            .into()
-    };
+    let ib = |icon: Icon, f: crate::Fmt| -> Element<'a, Message> { widgets::icon_button(pal, icon, 16.0, 28.0, Message::CommentFormat(f)) };
     let toolbar: Element<Message> = if active {
+        // 웹: [A≡ Normal text ▾] | B I S U 링크 강조 코드 인용 ⋯
+        let style_btn = button(
+            row![Icon::TextStyle.view(16.0, pal.icon), t(if ko { "일반 텍스트" } else { "Normal text" }, ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronDown.view(12.0, pal.icon)]
+                .spacing(6)
+                .align_y(Alignment::Center),
+        )
+        .on_press(Message::FmtMenu(if app.fmt_menu == Some(0) { None } else { Some(0) }))
+        .padding([4, 8])
+        .height(Length::Fixed(28.0))
+        .style(widgets::ghost_style(pal, 4.0, pal.icon));
+        let style_menu = (app.fmt_menu == Some(0)).then(|| fmt_style_menu(app));
+        let more_btn = widgets::icon_button(pal, Icon::More, 16.0, 28.0, Message::FmtMenu(if app.fmt_menu == Some(1) { None } else { Some(1) }));
+        let more_menu = (app.fmt_menu == Some(1)).then(|| -> Element<'a, Message> {
+            container(widgets::icon_button(pal, Icon::Copy, 14.0, 28.0, Message::CopyCommentMarkdown))
+                .padding(6)
+                .style(widgets::menu_style(pal))
+                .into()
+        });
         row![
-            row![Icon::List.view(14.0, pal.icon), t(if ko { "일반 텍스트" } else { "Normal text" }, ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronDown.view(12.0, pal.icon)].spacing(4).align_y(Alignment::Center),
-            space().width(8),
-            widgets::vline(pal.border_strong, 16.0),
+            crate::popover::popover(style_btn, style_menu, Message::FmtMenu(None)),
             space().width(4),
-            fmt_btn("B", theme::bold_font(), crate::Fmt::Bold),
-            fmt_btn("I", iced::Font { style: iced::font::Style::Italic, ..theme::regular() }, crate::Fmt::Italic),
-            fmt_btn("S", theme::regular(), crate::Fmt::Strike),
-            fmt_btn("U", theme::regular(), crate::Fmt::Underline),
-            widgets::icon_button(pal, Icon::Link, 14.0, 28.0, Message::CommentFormat(crate::Fmt::Link)),
-            fmt_btn("<>", iced::Font::MONOSPACE, crate::Fmt::Code),
-            fmt_btn("1.", theme::regular(), crate::Fmt::Numbered),
-            widgets::icon_button(pal, Icon::List, 14.0, 28.0, Message::CommentFormat(crate::Fmt::Bullet)),
+            widgets::vline(pal.border_strong, 20.0),
+            space().width(4),
+            ib(Icon::Bold, crate::Fmt::Bold),
+            ib(Icon::Italic, crate::Fmt::Italic),
+            ib(Icon::Strike, crate::Fmt::Strike),
+            ib(Icon::Underline, crate::Fmt::Underline),
+            ib(Icon::Link, crate::Fmt::Link),
+            ib(Icon::Highlight, crate::Fmt::Highlight),
+            ib(Icon::Code, crate::Fmt::Code),
+            ib(Icon::Quote, crate::Fmt::Quote),
+            crate::popover::popover(more_btn, more_menu, Message::FmtMenu(None)),
         ]
-        .spacing(2)
+        .spacing(4)
         .align_y(Alignment::Center)
-        .padding(Padding { left: 16.0, right: 12.0, top: 8.0, bottom: 0.0 })
+        .padding(Padding { left: 12.0, right: 12.0, top: 8.0, bottom: 0.0 })
         .into()
     } else {
         space().height(0).into()
@@ -638,4 +662,87 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
             ..Default::default()
         });
     container(boxed).padding(Padding { top: 12.0, bottom: 16.0, left: 24.0, right: 24.0 }).width(Length::Fill).into()
+}
+
+fn active_early(app: &App) -> bool {
+    app.draft.as_ref().is_some_and(|d| !d.comment.text().trim().is_empty())
+}
+
+/// 웹 서식 단축키: Ctrl+B/I/U, Ctrl+Alt+0~3(글 스타일), Ctrl+Shift+8/7/C(글머리표·번호·코드 블록)
+pub fn fmt_shortcut(kp: &text_editor::KeyPress) -> Option<crate::Fmt> {
+    use crate::Fmt;
+    let m = kp.modifiers;
+    if !m.control() {
+        return None;
+    }
+    // Shift 가 눌리면 글자가 바뀌므로(8→*) 물리 키로 본다
+    let latin = kp.key.to_latin(kp.physical_key).map(|c| c.to_ascii_lowercase());
+    match (m.shift(), m.alt(), latin) {
+        (false, false, Some('b')) => Some(Fmt::Bold),
+        (false, false, Some('i')) => Some(Fmt::Italic),
+        (false, false, Some('u')) => Some(Fmt::Underline),
+        (false, true, Some('0')) => Some(Fmt::Normal),
+        (false, true, Some('1')) => Some(Fmt::H1),
+        (false, true, Some('2')) => Some(Fmt::H2),
+        (false, true, Some('3')) => Some(Fmt::H3),
+        (true, false, Some('8')) => Some(Fmt::Bullet),
+        (true, false, Some('7')) => Some(Fmt::Numbered),
+        (true, false, Some('c')) => Some(Fmt::CodeBlock),
+        _ => None,
+    }
+}
+
+/// "Normal text" 메뉴: 웹과 같은 7항목·단축키 표시(289×36)
+fn fmt_style_menu(app: &App) -> Element<'_, Message> {
+    use crate::Fmt;
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let chip = |k: &'static str| -> Element<'_, Message> {
+        container(t(k, ty::SMALL, pal.text_weak, iced::Font::MONOSPACE))
+            .padding([1, 5])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(pal.bg_medium)),
+                border: Border { radius: 4.0.into(), ..Border::default() },
+                ..Default::default()
+            })
+            .into()
+    };
+    let item = |icon: Icon, label: &'static str, keys: [&'static str; 3], f: Fmt| -> Element<'_, Message> {
+        let mut r = row![
+            container(if f == Fmt::Normal { Element::from(Icon::Check.view(12.0, pal.text)) } else { space().width(12).into() }).width(Length::Fixed(18.0)),
+            Icon::view(icon, 16.0, pal.icon),
+            space().width(6),
+            t(label, ty::BODY, pal.text, theme::regular()),
+            space::horizontal(),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center);
+        for k in keys {
+            r = r.push(chip(k));
+        }
+        button(r.spacing(4))
+            .on_press(Message::CommentFormat(f))
+            .width(Length::Fill)
+            .height(Length::Fixed(36.0))
+            .padding([0, 10])
+            .style(widgets::ghost_style(pal, 6.0, pal.text))
+            .into()
+    };
+    let l = |en: &'static str, k: &'static str| if ko { k } else { en };
+    container(
+        column![
+            item(Icon::TextStyle, l("Normal text", "일반 텍스트"), ["Ctrl", "Alt", "0"], Fmt::Normal),
+            item(Icon::H1, l("Large heading", "큰 제목"), ["Ctrl", "Alt", "1"], Fmt::H1),
+            item(Icon::H2, l("Medium heading", "중간 제목"), ["Ctrl", "Alt", "2"], Fmt::H2),
+            item(Icon::H3, l("Small heading", "작은 제목"), ["Ctrl", "Alt", "3"], Fmt::H3),
+            container(widgets::divider(pal.border)).padding([4, 0]),
+            item(Icon::List, l("Bulleted list", "글머리 기호 목록"), ["Ctrl", "Shift", "8"], Fmt::Bullet),
+            item(Icon::NumList, l("Numbered list", "번호 매기기 목록"), ["Ctrl", "Shift", "7"], Fmt::Numbered),
+            item(Icon::CodeBlock, l("Code block", "코드 블록"), ["Ctrl", "Shift", "C"], Fmt::CodeBlock),
+        ]
+        .padding(4),
+    )
+    .width(Length::Fixed(289.0))
+    .style(widgets::menu_style(pal))
+    .into()
 }

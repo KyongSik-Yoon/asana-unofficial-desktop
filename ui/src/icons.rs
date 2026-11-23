@@ -77,6 +77,19 @@ pub enum Icon {
     Trash,
     Copy,
     Grip,
+    TextStyle,
+    Bold,
+    Italic,
+    Strike,
+    Underline,
+    Highlight,
+    Code,
+    Quote,
+    NumList,
+    CodeBlock,
+    H1,
+    H2,
+    H3,
 }
 
 impl Icon {
@@ -95,7 +108,7 @@ impl Icon {
         }
     }
 
-    pub const ALL: [Icon; 70] = [Icon::Menu, Icon::Plus, Icon::Search, Icon::Help, Icon::Home, Icon::CheckCircle, Icon::CheckCircleFilled, Icon::Bell, Icon::Chart, Icon::Portfolio, Icon::Goal, Icon::ChevronDown, Icon::ChevronRight, Icon::Close, Icon::More, Icon::Like, Icon::Attach, Icon::Subtask, Icon::Link, Icon::Expand, Icon::ClosePane, Icon::Calendar, Icon::Person, Icon::Filter, Icon::Sort, Icon::Group, Icon::Options, Icon::Lock, Icon::List, Icon::Board, Icon::Users, Icon::Milestone, Icon::Comment, Icon::Open, Icon::Square, Icon::Refresh, Icon::ModeWork, Icon::ModeAgents, Icon::ModeStrategy, Icon::ModeKnowledge, Icon::ModePeople, Icon::Folder, Icon::Clipboard, Icon::Triangle, Icon::TriangleRight, Icon::UserPlus, Icon::Question, Icon::PRocket, Icon::PList, Icon::PMountain, Icon::PBoard, Icon::PTimeline, Icon::PCalendar, Icon::PPeople, Icon::PMegaphone, Icon::PStar, Icon::DueEmpty, Icon::Building, Icon::Share, Icon::Customize, Icon::Comment2, Icon::Emoji, Icon::At, Icon::ArrowUp, Icon::Check, Icon::ChevronLeft, Icon::Clock, Icon::Trash, Icon::Copy, Icon::Grip];
+    pub const ALL: [Icon; 83] = [Icon::Menu, Icon::Plus, Icon::Search, Icon::Help, Icon::Home, Icon::CheckCircle, Icon::CheckCircleFilled, Icon::Bell, Icon::Chart, Icon::Portfolio, Icon::Goal, Icon::ChevronDown, Icon::ChevronRight, Icon::Close, Icon::More, Icon::Like, Icon::Attach, Icon::Subtask, Icon::Link, Icon::Expand, Icon::ClosePane, Icon::Calendar, Icon::Person, Icon::Filter, Icon::Sort, Icon::Group, Icon::Options, Icon::Lock, Icon::List, Icon::Board, Icon::Users, Icon::Milestone, Icon::Comment, Icon::Open, Icon::Square, Icon::Refresh, Icon::ModeWork, Icon::ModeAgents, Icon::ModeStrategy, Icon::ModeKnowledge, Icon::ModePeople, Icon::Folder, Icon::Clipboard, Icon::Triangle, Icon::TriangleRight, Icon::UserPlus, Icon::Question, Icon::PRocket, Icon::PList, Icon::PMountain, Icon::PBoard, Icon::PTimeline, Icon::PCalendar, Icon::PPeople, Icon::PMegaphone, Icon::PStar, Icon::DueEmpty, Icon::Building, Icon::Share, Icon::Customize, Icon::Comment2, Icon::Emoji, Icon::At, Icon::ArrowUp, Icon::Check, Icon::ChevronLeft, Icon::Clock, Icon::Trash, Icon::Copy, Icon::Grip, Icon::TextStyle, Icon::Bold, Icon::Italic, Icon::Strike, Icon::Underline, Icon::Highlight, Icon::Code, Icon::Quote, Icon::NumList, Icon::CodeBlock, Icon::H1, Icon::H2, Icon::H3];
 
     fn body(self) -> &'static str {
         match self {
@@ -169,6 +182,19 @@ impl Icon {
             Icon::Trash => r##"<path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13h9l1-13" stroke-width="1.7"/>"##,
             Icon::Copy => r##"<rect x="8" y="8" width="12" height="12" rx="2" stroke-width="1.7"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8" stroke-width="1.7"/>"##,
             Icon::Grip => r##"<circle cx="9" cy="6" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.5" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.5" fill="currentColor" stroke="none"/>"##,
+            Icon::TextStyle => r##"<path d="M3 18 7.5 6h1L13 18M4.6 14h6.8" stroke-width="1.6"/><path d="M15 9h6M15 13.5h6M15 18h6" stroke-width="1.6"/>"##,
+            Icon::Bold => r##"<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z" stroke-width="2"/>"##,
+            Icon::Italic => r##"<path d="M10 5h8M6 19h8M14 5l-4 14" stroke-width="1.7"/>"##,
+            Icon::Strike => r##"<path d="M4 12h16M16.5 7.5C16 5.8 14.3 5 12 5c-2.8 0-4.5 1.4-4.5 3.3 0 1.2.6 2.1 2 2.7M8 16.5c.5 1.7 2.2 2.5 4.5 2.5 2.8 0 4.5-1.3 4.5-3.2 0-.9-.3-1.6-1-2.1" stroke-width="1.6"/>"##,
+            Icon::Underline => r##"<path d="M7 4v7a5 5 0 0 0 10 0V4M5 20h14" stroke-width="1.6"/>"##,
+            Icon::Highlight => r##"<path d="m14.5 4.5 5 5-8.5 8.5H6v-5zM4 20h8M12 7l5 5" stroke-width="1.6"/>"##,
+            Icon::Code => r##"<path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5" stroke-width="1.7"/>"##,
+            Icon::Quote => r##"<path d="M5 5v14M10 6h10M10 12h10M10 18h7" stroke-width="1.7"/>"##,
+            Icon::NumList => r##"<path d="M10 6h10M10 12h10M10 18h10M4 4.5l1.5-.8V9M3.8 14.3c.4-.6 1-.9 1.6-.8.8.1 1.2.7 1 1.4-.2.8-2.6 2.5-2.6 2.5h2.8" stroke-width="1.5"/>"##,
+            Icon::CodeBlock => r##"<rect x="3.5" y="4.5" width="17" height="14" rx="2.5" stroke-width="1.6"/><path d="m10 9.5-2.5 2.5 2.5 2.5M14 9.5l2.5 2.5-2.5 2.5" stroke-width="1.6"/>"##,
+            Icon::H1 => r##"<path d="M4 5v14M13 5v14M4 12h9M17.5 12.5l2-1.5v8" stroke-width="1.6"/>"##,
+            Icon::H2 => r##"<path d="M4 5v14M13 5v14M4 12h9M16.5 12.5c.4-1 1.3-1.5 2.2-1.3 1.2.2 1.7 1.3 1.3 2.3-.5 1.1-3.5 4.5-3.5 4.5H21" stroke-width="1.5"/>"##,
+            Icon::H3 => r##"<path d="M4 5v14M13 5v14M4 12h9M16.5 11.5h4l-2.2 2.6c1.5 0 2.5.8 2.5 2s-1 2-2.3 2c-1 0-1.8-.4-2.2-1.1" stroke-width="1.5"/>"##,
         }
     }
 

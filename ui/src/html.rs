@@ -23,6 +23,7 @@ pub struct Inline {
     pub underline: bool,
     pub strike: bool,
     pub code: bool,
+    pub mark: bool,
     pub link: Option<Link>,
 }
 
@@ -88,6 +89,7 @@ struct Style {
     underline: bool,
     strike: bool,
     code: bool,
+    mark: bool,
     link: Option<Link>,
 }
 
@@ -143,6 +145,7 @@ pub fn parse(html: &str) -> Vec<Block> {
                 ("u", false) => stack.push(Style { underline: true, ..top }),
                 ("s" | "strike" | "del", false) => stack.push(Style { strike: true, ..top }),
                 ("code", false) => stack.push(Style { code: true, ..top }),
+                ("mark", false) => stack.push(Style { mark: true, ..top }),
                 ("a", false) => {
                     let link = match (attr(tag, "data-asana-type").as_deref(), attr(tag, "data-asana-gid")) {
                         (Some("task"), Some(g)) => Some(Link::Task(g)),
@@ -151,7 +154,7 @@ pub fn parse(html: &str) -> Vec<Block> {
                     };
                     stack.push(Style { link, ..top });
                 }
-                ("strong" | "b" | "em" | "i" | "u" | "s" | "strike" | "del" | "code" | "a", true) => {
+                ("strong" | "b" | "em" | "i" | "u" | "s" | "strike" | "del" | "code" | "mark" | "a", true) => {
                     if stack.len() > 1 {
                         stack.pop();
                     }
@@ -226,6 +229,7 @@ pub fn parse(html: &str) -> Vec<Block> {
                         underline: style.underline,
                         strike: style.strike,
                         code: style.code,
+                        mark: style.mark,
                         link: style.link.clone(),
                     });
                 }
@@ -271,6 +275,8 @@ fn spans<'a>(app: &'a App, inlines: &'a [Inline], size: f32, base_bold: bool) ->
                     .background(pal.bg_strong)
                     .border(Border { radius: 4.0.into(), ..Border::default() })
                     .padding(Padding::from([0, 4])),
+                // 웹 --color-richtext-highlight-background
+                None if i.mark => s.color(pal.text).background(if pal.dark { iced::Color::from_rgb8(0x5c, 0x45, 0x2b) } else { iced::Color::from_rgb8(0xfe, 0xed, 0xd9) }),
                 None => s.color(pal.text),
             };
             s.link_maybe(i.link.clone())
@@ -295,7 +301,8 @@ pub fn view<'a>(app: &'a App, blocks: &'a [Block]) -> Element<'a, Message> {
         let el: Element<Message> = match b {
             Block::Para(i) => para(app, i, 14.0, 22.0, false),
             Block::Heading(1, i) => container(para(app, i, 20.0, 28.0, true)).padding([4, 0]).into(),
-            Block::Heading(_, i) => container(para(app, i, 16.0, 24.0, true)).padding([2, 0]).into(),
+            Block::Heading(2, i) => container(para(app, i, 16.0, 24.0, true)).padding([2, 0]).into(),
+            Block::Heading(_, i) => para(app, i, 14.0, 22.0, true),
             Block::Item { ordered, index, level, content } => {
                 let marker = if *ordered { format!("{index}.") } else if level % 2 == 0 { "•".into() } else { "◦".into() };
                 row![
@@ -305,13 +312,7 @@ pub fn view<'a>(app: &'a App, blocks: &'a [Block]) -> Element<'a, Message> {
                 .padding(Padding { left: 12.0 + *level as f32 * 24.0, ..Padding::ZERO })
                 .into()
             }
-            Block::Quote(i) => container(para(app, i, 14.0, 22.0, false))
-                .padding(Padding { left: 12.0, ..Padding::ZERO })
-                .style(move |_| container::Style {
-                    border: Border { width: 0.0, ..Border::default() },
-                    ..Default::default()
-                })
-                .into(),
+            Block::Quote(i) => row![crate::widgets::vline(pal.border_strong, 22.0), container(para(app, i, 14.0, 22.0, false)).padding(Padding { left: 12.0, ..Padding::ZERO })].into(),
             Block::Pre(text) => container(crate::widgets::t(text.as_str(), (13.0, 20.0), pal.text, Font::MONOSPACE).wrapping(iced::widget::text::Wrapping::Word))
                 .padding(12)
                 .width(Length::Fill)

@@ -187,3 +187,13 @@ impl App {
             .into()
     }
 }
+
+/// 떠 있는 메뉴(팝오버) 카드: 흰 바탕·r8·그림자
+pub fn menu_style(pal: Palette) -> impl Fn(&iced::Theme) -> iced::widget::container::Style {
+    move |_| iced::widget::container::Style {
+        background: Some(iced::Background::Color(pal.bg)),
+        border: iced::Border { radius: 8.0.into(), width: 1.0, color: pal.border },
+        shadow: iced::Shadow { color: Color::from_rgba8(0, 0, 0, 0.15), offset: iced::Vector::new(0.0, 4.0), blur_radius: 12.0 },
+        ..Default::default()
+    }
+}
