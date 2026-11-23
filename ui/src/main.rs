@@ -297,6 +297,9 @@ pub struct App {
     pub pane_menu: bool,
     pub subtask_input: Option<String>,
     pub pane_picker: Option<PanePicker>,
+    /// 활동: All activity 탭, 오래된 순
+    pub activity_all: bool,
+    pub activity_oldest: bool,
     /// 프로젝트 줄의 섹션 ▾ 가 열린 프로젝트
     pub pane_section_menu: Option<String>,
     /// 열 머리글에 마우스가 올라간 열(Some(None) = 이름 열)
@@ -440,6 +443,8 @@ pub enum Message {
     StartAddSection(SecPos),
     StartAddTop(String),
     PaneMenu(bool),
+    ActivityTab(bool),
+    ActivityOrder(bool),
     OpenPanePicker(PickKind),
     PanePickerQuery(String),
     PanePickerResults(u64, Result<ipc::Typeahead, String>),
@@ -545,6 +550,8 @@ impl App {
             pane_menu: false,
             subtask_input: None,
             pane_picker: None,
+            activity_all: false,
+            activity_oldest: false,
             pane_section_menu: None,
             adding_after: None,
             renaming: None,
@@ -1208,6 +1215,14 @@ impl App {
                 self.pane_menu = open;
                 Task::none()
             }
+            Message::ActivityTab(all) => {
+                self.activity_all = all;
+                Task::none()
+            }
+            Message::ActivityOrder(oldest) => {
+                self.activity_oldest = oldest;
+                Task::none()
+            }
             Message::OpenPanePicker(kind) => {
                 self.pane_menu = false;
                 if self.tab().pane.is_none() {
@@ -1251,7 +1266,7 @@ impl App {
             Message::PaneSectionMenu(p) => {
                 self.pane_section_menu = p.clone();
                 // 섹션 목록이 없으면 그 프로젝트를 읽는다(캐시)
-                match p.filter(|g| !self.projects.contains_key(g)) {
+                match p.filter(|g| g != "my" && !self.projects.contains_key(g)) {
                     Some(g) => Task::perform(ipc::project(g.clone()), move |r| Message::ProjectLoaded(g.clone(), r)),
                     None => Task::none(),
                 }

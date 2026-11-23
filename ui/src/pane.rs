@@ -115,7 +115,9 @@ fn picker_popup<'a>(app: &'a App, d: &'a TaskDetail) -> Option<Element<'a, Messa
 fn section_dropdown<'a>(app: &'a App, task: &str, project: &str, current: Option<&str>) -> Element<'a, Message> {
     let pal = app.pal;
     let mut col = column![].spacing(0).padding(4);
-    match app.projects.get(project) {
+    // "my" = 내 작업 섹션(담당자 줄의 ▾)
+    let list = if project == "my" { app.my_tasks.as_ref() } else { app.projects.get(project) };
+    match list {
         None => col = col.push(container(t(app.s.loading, ty::SMALL, pal.text_weak, theme::regular())).padding(8)),
         Some(l) => {
             for sec in &l.sections {
@@ -318,8 +320,14 @@ fn assignee_field<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         );
     }
     if let Some(sec) = section {
+        // 웹: 내 작업 섹션 이름 ▾ → 내 작업의 다른 섹션으로 옮기기
         r = r.push(space().width(24));
-        r = r.push(row![t(sec.name.as_str(), ty::SMALL, pal.text_weak, theme::medium()), Icon::ChevronDown.view(12.0, pal.text_weak)].spacing(4).align_y(Alignment::Center));
+        let open = app.pane_section_menu.as_deref() == Some("my");
+        let chip = button(row![t(sec.name.as_str(), ty::SMALL, pal.text_weak, theme::medium()), Icon::ChevronDown.view(12.0, pal.text_weak)].spacing(4).align_y(Alignment::Center))
+            .on_press(Message::PaneSectionMenu(if open { None } else { Some("my".into()) }))
+            .padding([2, 6])
+            .style(widgets::ghost_style(pal, 4.0, pal.text_weak));
+        r = r.push(crate::popover::popover(chip, open.then(|| section_dropdown(app, &gid, "my", Some(sec.gid.as_str()))), Message::PaneSectionMenu(None)));
     }
     r.into()
 }
@@ -814,16 +822,38 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         ),
     });
 
+    // 웹: Comments(댓글·완료·승인 같은 주요 활동) / All activity 탭, 오른쪽 "⇅ Newest"(누르면 Oldest)
+    let tab = |label: &'a str, on: bool, msg: Message| -> Element<'a, Message> {
+        button(t(label, ty::BODY, if on { pal.primary_text } else { pal.text_weak }, if on { theme::medium() } else { theme::regular() }))
+            .on_press(msg)
+            .padding([4, 8])
+            .style(move |_, st| button::Style {
+                background: Some(Background::Color(if on { pal.selected_bg } else if matches!(st, button::Status::Hovered) { pal.bg_hover } else { Color::TRANSPARENT })),
+                border: Border { radius: 6.0.into(), ..Border::default() },
+                ..Default::default()
+            })
+            .into()
+    };
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let order = button(row![Icon::Sort.view(12.0, pal.text_weak), t(if app.activity_oldest { if ko { "오래된 순" } else { "Oldest" } } else if ko { "최신순" } else { "Newest" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center))
+        .on_press(Message::ActivityOrder(!app.activity_oldest))
+        .padding([4, 8])
+        .style(widgets::ghost_style(pal, 6.0, pal.text_weak));
     let mut activity = column![
-        row![
-            t(s.comments, ty::BODY, pal.text, theme::medium()),
-            t(s.all_activity, ty::BODY, pal.text_weak, theme::regular()),
-        ]
-        .spacing(16),
+        row![tab(s.comments, !app.activity_all, Message::ActivityTab(false)), tab(s.all_activity, app.activity_all, Message::ActivityTab(true)), space::horizontal(), order]
+            .spacing(4)
+            .align_y(Alignment::Center),
     ]
     .spacing(16);
-    // 웹 기본 정렬 "Newest": 최신 활동이 위
-    for st in d.stories.iter().rev() {
+    let key_event = |st: &crate::ipc::Story| st.kind == "comment" || matches!(st.resource_subtype.as_str(), "marked_complete" | "marked_incomplete") || st.resource_subtype.contains("approv");
+    let shown: Vec<&crate::ipc::Story> = d.stories.iter().filter(|st| app.activity_all || key_event(st)).collect();
+    let shown: Vec<&crate::ipc::Story> = if app.activity_oldest { shown } else { shown.into_iter().rev().collect() };
+    let created = d.row.created_by.as_ref().map(|c| system_line(app, &c.name, if ko { "님이 이 작업을 생성했습니다" } else { "created this task" }, &d.row.created_at));
+    let mut created = created;
+    if app.activity_oldest && let Some(c) = created.take() {
+        activity = activity.push(c);
+    }
+    for st in shown {
         let who = st.created_by.as_ref();
         let name = who.map(|u| u.name.as_str()).unwrap_or("");
         if st.kind == "comment" {
@@ -851,8 +881,8 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         }
     }
 
-    if let Some(c) = &d.row.created_by {
-        activity = activity.push(system_line(app, &c.name, if app.lang == crate::i18n::Lang::Ko { "님이 이 작업을 생성했습니다" } else { "created this task" }, &d.row.created_at));
+    if let Some(c) = created {
+        activity = activity.push(c);
     }
     let mut content = column![];
     if let Some(p) = parent {
@@ -884,7 +914,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
 fn system_line<'a>(app: &'a App, who: &str, what: &str, at: &str) -> Element<'a, Message> {
     let pal = app.pal;
     // 시스템 스토리 text 는 행위자 이름으로 시작하는 경우가 있다("Sam changed ...").
-    let line = if !who.is_empty() && what.starts_with(who) {
+    let line = if who.is_empty() || what.starts_with(who) {
         what.to_string()
     } else {
         let sep = if app.lang == crate::i18n::Lang::Ko && what.starts_with('님') { "" } else { " " };

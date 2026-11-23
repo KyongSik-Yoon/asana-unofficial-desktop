@@ -787,3 +787,34 @@ fn pane_pickers_projects_tags_deps_followers() {
     let msgs = press(&app, "Blocker");
     assert!(msgs.iter().any(|m| matches!(m, Message::PanePick(crate::PickKind::Deps, g) if g == "t9")), "{msgs:?}");
 }
+
+#[test]
+fn pane_activity_tabs_and_my_tasks_section_menu() {
+    use crate::ipc::Story;
+    let mut app = with_pane("default_task");
+    if let Some(d) = app.details.get_mut("t1") {
+        d.stories = vec![
+            Story { gid: "a".into(), kind: "system".into(), resource_subtype: "due_date_changed".into(), text: "changed the due date".into(), ..Default::default() },
+            Story { gid: "b".into(), kind: "comment".into(), text: "hello there".into(), ..Default::default() },
+        ];
+        d.row.section_gid = Some("s2".into());
+        d.row.assignee = Some(crate::ipc::UserRef { gid: "me".into(), name: "Sam".into(), photo: None });
+    }
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("hello there").is_ok());
+        assert!(ui.find("changed the due date").is_err(), "Comments tab hides system events");
+    }
+    click(&mut app, "All activity");
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("changed the due date").is_ok());
+    }
+    click(&mut app, "Newest");
+    assert!(app.activity_oldest);
+    // 담당자 옆 내 작업 섹션 ▾(그리드의 같은 이름 머리글과 겹치지 않게 빈 섹션을 숨긴다)
+    app.my_tasks.as_mut().unwrap().sections.push(Ref { gid: "s2".into(), name: "Later".into() });
+    let _ = app.update(Message::ViewSet(crate::viewopts::Change::HideEmpty(true)));
+    click(&mut app, "Later");
+    assert_eq!(app.pane_section_menu.as_deref(), Some("my"));
+}
