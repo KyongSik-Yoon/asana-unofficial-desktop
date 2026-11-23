@@ -160,3 +160,64 @@ fn comment_enter_is_newline_ctrl_enter_sends() {
     };
     assert!(msgs.iter().any(|m| matches!(m, Message::CommentSubmit)), "Ctrl+Enter sends: {msgs:?}");
 }
+
+#[test]
+fn due_cell_click_opens_picker_and_day_click_sets_due() {
+    let mut app = fixture();
+    let due = crate::dates::today() + chrono::Duration::days(30);
+    if let Some(l) = app.my_tasks.as_mut() {
+        l.tasks[0].due_on = Some(due.format("%Y-%m-%d").to_string());
+    }
+    let (label, _) = crate::dates::due_label(&due.format("%Y-%m-%d").to_string(), app.s, app.lang, crate::dates::today());
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(label.as_str()).expect("due label");
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenDuePicker(g, crate::picker::Anchor::Row) if g == "t1")), "{msgs:?}");
+    apply(&mut app, msgs);
+    // 달을 고정하고 날짜를 누른다
+    app.due_picker.as_mut().unwrap().month = chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        assert!(ui.find("November 2026").is_ok(), "month title");
+        ui.click("25").expect("day 25");
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::SetDue(g, Some(d)) if g == "t1" && d == "2026-11-25")), "{msgs:?}");
+    apply(&mut app, msgs);
+    assert!(app.due_picker.is_none());
+    assert_eq!(app.find_row("t1").unwrap().due_on.as_deref(), Some("2026-11-25"));
+}
+
+#[test]
+fn picker_clear_and_outside_click() {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenDuePicker("t2".into(), crate::picker::Anchor::Row));
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click("Clear").expect("clear");
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::SetDue(g, None) if g == "t2")), "{msgs:?}");
+    let _ = app.update(Message::OpenDuePicker("t2".into(), crate::picker::Anchor::Row));
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click("Ship it").expect("outside");
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::CloseDuePicker)), "{msgs:?}");
+    assert!(!msgs.iter().any(|m| matches!(m, Message::StartRename(_))), "outside click must be swallowed: {msgs:?}");
+}
+
+#[test]
+fn tab_d_opens_picker_and_escape_closes() {
+    let mut app = fixture();
+    key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::empty());
+    let _ = app.update(Message::TabKey(true));
+    key(&mut app, Key::Character("d".into()), keyboard::Modifiers::empty());
+    let _ = app.update(Message::TabKey(false));
+    assert_eq!(app.due_picker.as_ref().map(|p| p.gid.as_str()), Some("t1"));
+    key(&mut app, Key::Named(Named::Escape), keyboard::Modifiers::empty());
+    assert!(app.due_picker.is_none());
+}

@@ -182,28 +182,25 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         None => row![app.empty_avatar(24.0), weak(app, s.no_assignee)].spacing(8).align_y(Alignment::Center).into(),
     };
 
-    let due: Element<Message> = match d.row.due_on.as_deref().or(d.row.due_at.as_deref()) {
-        Some(due) => row![
-            container(Icon::Calendar.view(14.0, pal.icon)).center(Length::Fixed(24.0)).style(move |_| container::Style {
-                border: Border { radius: 12.0.into(), width: 1.0, color: pal.border_hover },
-                ..Default::default()
-            }),
-            list::due_text(app, Some(due)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .into(),
-        None => row![
-            container(Icon::Calendar.view(14.0, pal.icon)).center(Length::Fixed(24.0)).style(move |_| container::Style {
-                border: Border { radius: 12.0.into(), width: 1.0, color: pal.border_hover },
-                ..Default::default()
-            }),
-            weak(app, s.no_due),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .into(),
+    // 웹: Due date 를 누르면 날짜 선택 팝오버
+    let circle = container(Icon::Calendar.view(14.0, pal.icon)).center(Length::Fixed(24.0)).style(move |_| container::Style {
+        border: Border { radius: 12.0.into(), width: 1.0, color: pal.border_hover },
+        ..Default::default()
+    });
+    let due_label: Element<Message> = match d.row.due_on.as_deref().or(d.row.due_at.as_deref()) {
+        Some(due) => list::due_text(app, Some(due)),
+        None => weak(app, s.no_due),
     };
+    let open = app.due_picker.as_ref().filter(|p| p.gid == d.row.gid && p.anchor == crate::picker::Anchor::Pane);
+    let due: Element<Message> = crate::popover::popover(
+        button(row![circle, due_label].spacing(8).align_y(Alignment::Center))
+            .on_press(Message::OpenDuePicker(d.row.gid.clone(), crate::picker::Anchor::Pane))
+            .padding([2, 4])
+            .style(widgets::ghost_style(pal, 8.0, pal.text)),
+        open.map(|p| crate::picker::view(app, p, d.row.due_on.as_deref())),
+        Message::CloseDuePicker,
+    )
+    .into();
 
     let mut projects = column![].spacing(4);
     if d.memberships.is_empty() {

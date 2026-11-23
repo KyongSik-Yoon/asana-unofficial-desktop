@@ -8,6 +8,8 @@ mod ipc;
 mod list;
 mod pages;
 mod pane;
+mod picker;
+mod popover;
 mod shell;
 mod session;
 mod shots;
@@ -149,6 +151,8 @@ pub struct App {
     pub renaming: Option<(String, String)>,
     /// 마우스가 올라간 행(상세 열기 버튼 표시)
     pub hovered: Option<String>,
+    /// 열린 마감일 선택 팝오버
+    pub due_picker: Option<picker::DuePicker>,
     /// Tab 을 누르고 있는 동안(Tab 조합 단축키)
     tab_down: bool,
     pub search: String,
@@ -200,6 +204,10 @@ pub enum Message {
     FocusDescription,
     TabKey(bool),
     Minimize,
+    OpenDuePicker(String, picker::Anchor),
+    DuePickerMonth(i32),
+    CloseDuePicker,
+    SetDue(String, Option<String>),
     /// 탑바 "생성": 현재 목록의 첫 섹션에 입력 칸을 연다(목록이 아니면 내 작업으로 이동 후)
     Create,
     AddEdited(String),
@@ -269,6 +277,7 @@ impl App {
             renaming: None,
             hovered: None,
             tab_down: false,
+            due_picker: None,
             search: String::new(),
             toast: None,
             error: None,
@@ -437,6 +446,24 @@ impl App {
     /// 단축키 대상: 열린 패널의 작업, 없으면 선택된 행
     fn target_task(&self) -> Option<String> {
         self.tab().pane.clone().or_else(|| self.tab().selected.clone())
+    }
+
+    fn set_due_everywhere(&mut self, gid: &str, due: Option<String>) {
+        for l in self.my_tasks.iter_mut().chain(self.projects.values_mut()) {
+            for t in l.tasks.iter_mut().filter(|t| t.gid == gid) {
+                t.due_on = due.clone();
+                t.due_at = None;
+            }
+        }
+        for d in self.details.values_mut() {
+            if d.row.gid == gid {
+                d.row.due_on = due.clone();
+                d.row.due_at = None;
+            }
+            for s in d.subtasks.iter_mut().filter(|s| s.gid == gid) {
+                s.due_on = due.clone();
+            }
+        }
     }
 
     fn set_completed_everywhere(&mut self, gid: &str, done: bool) {
@@ -815,6 +842,32 @@ impl App {
                 Task::none()
             }
             Message::Minimize => window::latest().and_then(|id| window::minimize(id, true)),
+            Message::OpenDuePicker(gid, anchor) => {
+                let current = self.details.get(&gid).and_then(|d| d.row.due_on.clone()).or_else(|| self.find_row(&gid).and_then(|t| t.due_on.clone()));
+                let base = current.as_deref().and_then(dates::parse).unwrap_or_else(dates::today);
+                self.tab_mut().selected = Some(gid.clone());
+                self.due_picker = Some(picker::DuePicker { gid, month: picker::first_of_month(base), anchor });
+                Task::none()
+            }
+            Message::DuePickerMonth(by) => {
+                if let Some(p) = self.due_picker.as_mut() {
+                    p.month = picker::shift_month(p.month, by);
+                }
+                Task::none()
+            }
+            Message::CloseDuePicker => {
+                self.due_picker = None;
+                Task::none()
+            }
+            Message::SetDue(gid, value) => {
+                self.due_picker = None;
+                self.set_due_everywhere(&gid, value.clone());
+                let g = gid.clone();
+                Task::perform(
+                    ipc::patch_task(gid, ipc::TaskPatch { due_on: Some(value.unwrap_or_default()), ..Default::default() }),
+                    move |r| Message::Patched(g.clone(), r),
+                )
+            }
             Message::AddEdited(v) => {
                 if let Some(a) = self.adding.as_mut() {
                     a.1 = v;
@@ -1059,6 +1112,20 @@ impl App {
                     }
                     "my-tasks" => self.navigate(Page::MyTasks),
                     "create-input" => self.update(Message::Create),
+                    "due-picker" => match self.my_tasks.as_ref().and_then(|l| l.tasks.first()).map(|t| t.gid.clone()) {
+                        Some(g) => self.update(Message::OpenDuePicker(g, picker::Anchor::Row)),
+                        None => Task::none(),
+                    },
+                    "task-pane" if self.due_picker.is_some() => {
+                        self.due_picker = None;
+                        match self.my_tasks.as_ref().and_then(|l| l.tasks.iter().find(|t| !t.projects.is_empty()).or(l.tasks.first())) {
+                            Some(t) => {
+                                let g = t.gid.clone();
+                                self.update(Message::OpenTask(g))
+                            }
+                            None => Task::none(),
+                        }
+                    }
                     "task-pane" => match self.my_tasks.as_ref().and_then(|l| l.tasks.iter().find(|t| !t.projects.is_empty()).or(l.tasks.first())) {
                         Some(t) => {
                             let g = t.gid.clone();
@@ -1163,6 +1230,7 @@ impl App {
             let chord = match key.as_ref() {
                 keyboard::Key::Character(c) => match c.to_ascii_lowercase().as_str() {
                     "q" => Some(Message::Create),
+                    "d" => self.target_task().map(|g| Message::OpenDuePicker(g, if self.tab().pane.is_some() { picker::Anchor::Pane } else { picker::Anchor::Row })),
                     "m" => Some(Message::AssignMe),
                     "k" => Some(Message::ToggleLike),
                     "c" => Some(Message::FocusComment),
@@ -1215,7 +1283,10 @@ impl App {
             keyboard::Key::Named(Named::PageDown) if m.control() && m.shift() => self.update(Message::MoveTab(1)),
             keyboard::Key::Named(Named::PageUp) if m.control() && m.shift() => self.update(Message::MoveTab(-1)),
             keyboard::Key::Named(Named::Escape) => {
-                if self.renaming.is_some() {
+                if self.due_picker.is_some() {
+                    self.due_picker = None;
+                    Task::none()
+                } else if self.renaming.is_some() {
                     self.renaming = None;
                     Task::none()
                 } else if self.adding.is_some() {

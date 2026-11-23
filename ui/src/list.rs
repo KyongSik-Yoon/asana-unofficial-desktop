@@ -214,6 +214,16 @@ pub fn due_text<'a>(app: &'a App, due: Option<&str>) -> Element<'a, Message> {
     }
 }
 
+/// 마감일 칸: 누르면 날짜 선택 팝오버(웹: 칸 클릭)
+pub fn due_cell<'a>(app: &'a App, task: &'a TaskRow, anchor: crate::picker::Anchor) -> Element<'a, Message> {
+    let open = app.due_picker.as_ref().filter(|p| p.gid == task.gid && p.anchor == anchor);
+    let base = button(due_text(app, task.due_on.as_deref().or(task.due_at.as_deref())))
+        .on_press(Message::OpenDuePicker(task.gid.clone(), anchor))
+        .padding(0)
+        .style(row_style(Color::TRANSPARENT, None));
+    crate::popover::popover(base, open.map(|p| crate::picker::view(app, p, task.due_on.as_deref())), Message::CloseDuePicker).into()
+}
+
 fn cell<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
     container(content)
         .width(Length::Fixed(width))
@@ -320,7 +330,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> El
     let ws_name = app.me.as_ref().map(|m| m.workspace.name.as_str()).unwrap_or("");
     for (c, w) in columns(kind) {
         let content: Element<Message> = match c {
-            Col::Due => due_text(app, task.due_on.as_deref().or(task.due_at.as_deref())),
+            Col::Due => due_cell(app, task, crate::picker::Anchor::Row),
             Col::Collab => {
                 let mut av = row![].spacing(-3.0);
                 // 웹: 담당자(보통 나)를 뺀 협업자만
