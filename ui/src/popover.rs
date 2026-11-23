@@ -158,7 +158,9 @@ impl<Message: Clone> overlay::Overlay<Message, iced::Theme, iced::Renderer> for 
         shell: &mut Shell<'_, Message>,
     ) {
         self.content.as_widget_mut().update(self.tree, event, layout, cursor, renderer, clipboard, shell, &layout.bounds());
+        // 안쪽 드롭다운 위를 누르면 cursor 가 Unavailable 로 온다 — 그때는 닫지 않는다
         if let Event::Mouse(mouse::Event::ButtonPressed(_)) = event
+            && cursor.position().is_some()
             && !cursor.is_over(layout.bounds())
             && let Some(m) = self.on_dismiss.clone()
         {
@@ -173,6 +175,12 @@ impl<Message: Clone> overlay::Overlay<Message, iced::Theme, iced::Renderer> for 
 
     fn operate(&mut self, layout: Layout<'_>, renderer: &iced::Renderer, operation: &mut dyn widget::Operation) {
         self.content.as_widget_mut().operate(self.tree, layout, renderer, operation);
+    }
+
+    /// 팝오버 안의 팝오버(웹 정렬·그룹 패널 안의 드롭다운)
+    fn overlay<'c>(&'c mut self, layout: Layout<'c>, renderer: &iced::Renderer) -> Option<overlay::Element<'c, Message, iced::Theme, iced::Renderer>> {
+        let bounds = layout.bounds();
+        self.content.as_widget_mut().overlay(self.tree, layout, renderer, &bounds, Vector::ZERO)
     }
 }
 

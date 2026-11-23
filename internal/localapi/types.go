@@ -53,6 +53,9 @@ type TaskRow struct {
 	Parent          *Ref          `json:"parent"`
 	CustomStatus    *CustomStatus `json:"custom_status"`
 	Followers       []UserRef     `json:"followers"`
+	CreatedAt       string        `json:"created_at"`
+	ModifiedAt      string        `json:"modified_at"`
+	CreatedBy       *UserRef      `json:"created_by"`
 }
 
 type Story struct {
@@ -84,9 +87,6 @@ type TaskDetail struct {
 	TaskRow
 	Notes        string        `json:"notes"`
 	HTMLNotes    string        `json:"html_notes"`
-	CreatedAt    string        `json:"created_at"`
-	ModifiedAt   string        `json:"modified_at"`
-	CreatedBy    *UserRef      `json:"created_by"`
 	Followers    []UserRef     `json:"followers"` // uncapped; shadows TaskRow.Followers
 	CustomType   *CustomType   `json:"custom_type"`
 	PermalinkURL string        `json:"permalink_url"`
@@ -278,6 +278,7 @@ func toRow(a aTask, sectionGID *string, ab typeOptions) TaskRow {
 		DueOn: a.DueOn, DueAt: a.DueAt, StartOn: a.StartOn, ResourceSubtype: a.ResourceSubtype,
 		Assignee: a.Assignee.ref(), SectionGID: sectionGID, Projects: []ProjectRef{},
 		NumSubtasks: a.NumSubtasks, NumLikes: a.NumLikes, Liked: a.Liked, Followers: []UserRef{},
+		CreatedAt: a.CreatedAt, ModifiedAt: a.ModifiedAt, CreatedBy: a.CreatedBy.ref(),
 	}
 	if a.CustomStatus != nil && a.CustomStatus.Name != "" {
 		r.CustomStatus = &CustomStatus{Name: a.CustomStatus.Name, Color: a.CustomStatus.Color, Abbr: ab.abbr(a)}
@@ -335,8 +336,7 @@ func toStories(in []aStory) []Story {
 
 func toDetail(a aTask, subs []aTask, stories []aStory, ab typeOptions) *TaskDetail {
 	d := &TaskDetail{
-		TaskRow: toRow(a, nil, ab), Notes: a.Notes, HTMLNotes: a.HTMLNotes, CreatedAt: a.CreatedAt,
-		ModifiedAt: a.ModifiedAt, CreatedBy: a.CreatedBy.ref(), PermalinkURL: a.PermalinkURL,
+		TaskRow: toRow(a, nil, ab), Notes: a.Notes, HTMLNotes: a.HTMLNotes, PermalinkURL: a.PermalinkURL,
 		Followers: []UserRef{}, Memberships: []Membership{}, Tags: []Ref{}, CustomFields: []CustomField{},
 		Dependencies: []Ref{}, Subtasks: []TaskRow{}, Stories: toStories(stories),
 	}

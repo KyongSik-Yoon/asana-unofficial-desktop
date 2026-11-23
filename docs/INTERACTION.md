@@ -16,15 +16,7 @@
 | Ctrl+↑/↓, Ctrl+Shift+↑/↓, Tab+1~9 | 순서 변경, 이웃 섹션, 내 작업 N 번째 섹션 | 구현 |
 | 하위 작업 ▸ | 30px 들여쓰기 행, 담당자 아바타, "Add subtask", 완료는 숨김(기본 필터) | 구현 |
 | 끌어서 옮기기, 여러 개 선택, 우클릭 메뉴 | 목록: 행 왼쪽 ⋮⋮ 손잡이 + 파란 삽입선, 보드: 카드를 다른 카드·열 머리글로 / Ctrl·Shift+클릭 / 우클릭 메뉴 | 같음 |
-
-## 태스크 패널
-| 동작 | 웹 결과 | asana-ui |
-|---|---|---|
-| 제목 편집 중 Enter | 줄바꿈 없이 저장 | 구현 |
-| 댓글 입력 Enter | 줄바꿈 | 구현 |
-| 댓글 입력 Ctrl+Enter | 전송 | 구현 |
-| 댓글 입력 포커스 | 입력하면 서식 도구 줄 `[A≡ Normal text ▾] \| B I S U 링크 강조 코드 인용 ⋯` 이 펼쳐짐(버튼 28×28 간격 4) | 같은 구성. 웹은 바로 서식이 보이는 편집기지만, 앱은 표시(`**굵게**`, `==강조==`, `` `코드` ``, `# 제목`, `> 인용`, ```` ``` ```` 등)를 넣고 보낼 때 html_text 로 바꾼다(iced text_editor 는 서식 편집을 못 함) |
-| 글 스타일 메뉴(Normal text ▾) | 7항목(일반·큰/중간/작은 제목, 글머리표·번호 목록, 코드 블록)과 단축키 키캡. 버튼 이름·아이콘과 메뉴 체크는 **커서 줄의 스타일**을 따름 | 같음(2026-11-24 웹·앱 나란히 확인) |
-| 서식 단축키 | Ctrl+B/I/U, Ctrl+Alt+0~3, Ctrl+Shift+8/7/C | 같음. 실제 창에 키를 보내 확인(`ASANA_UI_SCENARIO=keys` + `scripts/verify/keys.sh`). Ctrl+Alt+숫자는 탭 전환·확대 초기화로 새지 않는다 |
-| ⋯ 메뉴, 아래 줄 | ⋯: AI("Work with Dash")·Copy as Markdown / 아래 줄: + · 이모지 · @ · Appreciations(원 안의 별), 오른쪽 "N people will be notified" | ⋯ 는 복사만(AI 없음). 아래 줄 아이콘은 같은 모양, 아직 동작 없음 |
-| 활동 정렬 | 기본 "Newest"(최신 위) | 구현 |
+| 툴바 Filter | 패널: 빠른 필터 칩(Incomplete·Completed·Due this week·Due next week), "All filters" 조건 줄(완료 상태·마감일, ▾·×), "+ Add filter", Clear. 걸려 있으면 파란 칩 "Filters: N ×"(내 작업 기본값 Incomplete → "Filters: 1") | 같음. 완료 작업은 데몬이 받는 최근 7일치만(웹 Completed ▾ 의 기간 선택 없음). Add filter 는 완료 상태·마감일만 |
+| 툴바 Sort | 정렬 없으면 9가지 목록(시작일·마감일·만든 사람·만든 날짜·마지막 수정·완료 날짜·좋아요·가나다·프로젝트), 고르면 바로 적용·닫힘. 적용 후 "Sorts: 1 ×" 칩 → 기준·오름/내림 패널. 섹션은 그대로 두고 섹션 안에서 정렬 | 같음. 열 머리글 화살표 표시는 없음 |
+| 툴바 Group | Sections·Custom order 기본. 기준 바꾸면 "Groups: 1 ×". 날짜 기준은 Before M-2 · M-2 · M-1 · Last 30 days · Last 7 days · Yesterday · Today · Tomorrow · Next 7 days · Next 30 days · M+1 · M+2 · After M+2 · No due date(빈 묶음도 보임) | 같음. 빈 묶음의 "Add task" 줄과 ⋯(빈 묶음 숨기기)는 없음. 정렬·다른 그룹 중에는 끌어서 옮기기·Ctrl+↑↓ 가 막힘(웹과 같음) |
+| 필터·정렬·그룹 저장 | 웹은 저장된 보기(서버)에 남는다 | 앱은 목록마다 `~/.config/asana-desktop/views.json` 에만 저장 — 웹과 동기화하지 않음 |

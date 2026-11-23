@@ -534,3 +534,75 @@ fn ctrl_alt_digit_is_text_style_not_tab_switch() {
     key(&mut app, Key::Character("1".into()), keyboard::Modifiers::CTRL);
     assert_eq!(app.active, 0);
 }
+
+/// 버튼을 눌러 나온 메시지를 앱에 적용한다
+fn click(app: &mut App, target: &str) {
+    let msgs: Vec<Message> = {
+        let mut ui = sim(app);
+        ui.click(target).unwrap_or_else(|_| panic!("{target} not clickable"));
+        ui.into_messages().collect()
+    };
+    assert!(!msgs.is_empty(), "{target}: no message");
+    apply(app, msgs);
+}
+
+fn visible(app: &App) -> Vec<String> {
+    app.visible_order_pub()
+}
+
+#[test]
+fn toolbar_sort_menu_sorts_and_chip_clears() {
+    let mut app = fixture();
+    click(&mut app, "Sort");
+    assert_eq!(app.view_menu, Some(crate::viewopts::Menu::Sort));
+    click(&mut app, "Alphabetical");
+    assert_eq!(app.view_menu, None, "web: picking a sort closes the menu");
+    assert_eq!(visible(&app), ["t2", "t3", "t1"], "Review PR, Ship it, Write spec");
+    // 칩 "Sorts: 1" → 패널 → 방향
+    click(&mut app, "Sorts: 1");
+    click(&mut app, "Ascending");
+    assert_eq!(app.view_menu, Some(crate::viewopts::Menu::SortDir));
+    click(&mut app, "Descending");
+    assert_eq!(visible(&app), ["t1", "t3", "t2"]);
+    click(&mut app, "Clear");
+    assert_eq!(visible(&app), ["t1", "t2", "t3"]);
+    assert!(app.view_opts().sort.is_none());
+}
+
+#[test]
+fn toolbar_filter_quick_chips() {
+    let mut app = fixture();
+    if let Some(l) = app.my_tasks.as_mut() {
+        l.tasks[2].completed = true;
+    }
+    assert_eq!(visible(&app), ["t1", "t2"], "default: incomplete tasks");
+    click(&mut app, "Filters: 1");
+    click(&mut app, "Completed tasks");
+    assert_eq!(visible(&app), ["t3"]);
+    assert_eq!(app.view_menu, Some(crate::viewopts::Menu::Filter), "panel stays open");
+    click(&mut app, "Clear");
+    assert_eq!(visible(&app), ["t1", "t2", "t3"]);
+    let mut ui = sim(&app);
+    assert!(ui.find("Filter").is_ok(), "no filters → plain Filter button");
+}
+
+#[test]
+fn toolbar_group_by_project_shows_groups() {
+    let mut app = fixture();
+    click(&mut app, "Group");
+    click(&mut app, "Sections");
+    assert_eq!(app.view_menu, Some(crate::viewopts::Menu::GroupField));
+    click(&mut app, "Project");
+    assert_eq!(app.view_opts().group, crate::viewopts::GroupKey::Project);
+    let _ = app.update(Message::ViewMenu(None));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("No project").is_ok(), "group header");
+        assert!(ui.find("Groups: 1").is_ok());
+        assert!(ui.find(app.s.add_task_row).is_err(), "no add-task rows inside date groups");
+    }
+    // 그룹이 바뀌면 순서 바꾸기는 막힌다
+    let _ = app.update(Message::RowClick("t1".into()));
+    let _ = app.update(Message::MoveSelected { dir: 1, across: false });
+    assert_eq!(app.my_tasks.as_ref().unwrap().tasks[0].gid, "t1");
+}

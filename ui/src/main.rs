@@ -19,6 +19,8 @@ mod shell;
 mod session;
 mod shots;
 mod theme;
+mod toolbar;
+mod viewopts;
 mod widgets;
 #[cfg(test)]
 mod ui_tests;
@@ -248,6 +250,9 @@ pub struct App {
     pub dragging: Option<String>,
     /// 댓글 도구 줄의 열린 메뉴: 0 = 글 스타일(Normal text), 1 = 더보기
     pub fmt_menu: Option<u8>,
+    /// 목록마다 필터·정렬·그룹(viewopts), 열린 툴바 메뉴
+    pub views: HashMap<String, viewopts::ViewOpts>,
+    pub view_menu: Option<viewopts::Menu>,
     pub drag_over: Option<String>,
     /// 우클릭 메뉴가 열린 작업
     pub context_menu: Option<String>,
@@ -293,6 +298,8 @@ pub enum Message {
     CommentAction(text_editor::Action),
     CommentFormat(Fmt),
     FmtMenu(Option<u8>),
+    ViewMenu(Option<viewopts::Menu>),
+    ViewSet(viewopts::Change),
     CopyCommentMarkdown,
     CommentSubmit,
     CommentAdded(String, Result<ipc::Story, String>),
@@ -429,6 +436,8 @@ impl App {
             context_menu: None,
             dragging: None,
             fmt_menu: None,
+            views: if cfg!(test) || shots::dir().is_some() { HashMap::new() } else { viewopts::load() },
+            view_menu: None,
             drag_over: None,
             dup: None,
             mods: keyboard::Modifiers::empty(),
@@ -601,6 +610,18 @@ impl App {
     }
 
     /// 현재 목록에서 화면에 보이는 순서(접힌 섹션 제외)
+    /// 지금 탭 목록의 보기 설정 키(내 작업은 "my", 프로젝트는 gid)
+    pub fn list_key(&self) -> String {
+        match &self.tab().page {
+            Page::Project { gid, .. } => gid.clone(),
+            _ => "my".into(),
+        }
+    }
+
+    pub fn view_opts(&self) -> viewopts::ViewOpts {
+        self.views.get(&self.list_key()).cloned().unwrap_or_default()
+    }
+
     fn visible_order(&self) -> Vec<String> {
         let list = match &self.tab().page {
             Page::MyTasks | Page::Home => self.my_tasks.as_ref(),
@@ -933,6 +954,28 @@ impl App {
                 self.fmt_menu = v;
                 Task::none()
             }
+            Message::ViewMenu(m) => {
+                self.view_menu = m;
+                Task::none()
+            }
+            Message::ViewSet(c) => {
+                // 드롭다운에서 고르면 그 드롭다운만 닫고 부모 패널로 돌아간다(웹과 같음)
+                use viewopts::Menu;
+                self.view_menu = match self.view_menu {
+                    Some(Menu::FilterCompletion | Menu::FilterDue | Menu::FilterAdd) => Some(Menu::Filter),
+                    Some(Menu::SortField | Menu::SortDir) => Some(Menu::Sort),
+                    Some(Menu::GroupField | Menu::GroupDir) => Some(Menu::Group),
+                    // 정렬이 없을 때의 Sort 메뉴는 고르면 닫힌다
+                    Some(Menu::Sort) if matches!(c, viewopts::Change::Sort(_)) && self.view_opts().sort.is_none() => None,
+                    m => m,
+                };
+                let key = self.list_key();
+                self.views.entry(key).or_default().apply(c);
+                if !cfg!(test) && shots::dir().is_none() {
+                    viewopts::save(&self.views);
+                }
+                Task::none()
+            }
             Message::CopyCommentMarkdown => {
                 self.fmt_menu = None;
                 match self.draft.as_ref().map(|d| d.comment.text()) {
@@ -1095,6 +1138,12 @@ impl App {
                         }
                         Task::none()
                     }
+                    Some(_) if !self.view_opts().custom_order() => {
+                        if self.tab().mode == ListMode::Board {
+                            return self.update(Message::OpenTask(d));
+                        }
+                        Task::none()
+                    }
                     Some(t) => {
                         if let Some(section) = t.strip_prefix("section:") {
                             let first = self.current_list().and_then(|l| l.tasks.iter().find(|x| x.section_gid.as_deref() == Some(section) && x.gid != d)).map(|x| x.gid.clone());
@@ -1215,6 +1264,10 @@ impl App {
             }
             Message::Minimize => window::latest().and_then(|id| window::minimize(id, true)),
             Message::MoveSelected { dir, across } => {
+                // 정렬·다른 그룹 기준일 때는 순서를 바꿀 수 없다(웹과 같음)
+                if !self.view_opts().custom_order() {
+                    return Task::none();
+                }
                 let Some(gid) = self.tab().selected.clone() else { return Task::none() };
                 let Some(list) = self.current_list() else { return Task::none() };
                 let groups: Vec<(String, Vec<String>)> = list::grouped(self, list).into_iter().map(|(s, rows)| (s.gid.clone(), rows.into_iter().map(|t| t.gid.clone()).collect())).collect();
@@ -1713,6 +1766,25 @@ impl App {
                 }
                 let setup = match shots::steps()[i] {
                     "w0-my-tasks" => self.navigate(Page::MyTasks),
+                    "t0-my-tasks" => self.navigate(Page::MyTasks),
+                    "t1-filter-panel" => self.update(Message::ViewMenu(Some(viewopts::Menu::Filter))),
+                    "t2-sort-menu" => self.update(Message::ViewMenu(Some(viewopts::Menu::Sort))),
+                    "t3-sort-dir" => {
+                        let _ = self.update(Message::ViewSet(viewopts::Change::Sort(Some(viewopts::SortKey::DueDate))));
+                        self.update(Message::ViewMenu(Some(viewopts::Menu::SortDir)))
+                    }
+                    "t4-group-field" => {
+                        let _ = self.update(Message::ViewSet(viewopts::Change::Sort(None)));
+                        self.update(Message::ViewMenu(Some(viewopts::Menu::GroupField)))
+                    }
+                    "t5-grouped-due" => {
+                        let _ = self.update(Message::ViewSet(viewopts::Change::Group(viewopts::GroupKey::DueDate)));
+                        self.update(Message::ViewMenu(None))
+                    }
+                    "t6-sorted-likes" => {
+                        let _ = self.update(Message::ViewSet(viewopts::Change::Group(viewopts::GroupKey::Sections)));
+                        self.update(Message::ViewSet(viewopts::Change::Sort(Some(viewopts::SortKey::Likes))))
+                    }
                     "k0-open" => {
                         // 탭 2개(Ctrl+숫자가 탭을 바꾸면 드러나게) + 내 작업 첫 작업 패널
                         let new = self.update(Message::NewTab);
@@ -2064,6 +2136,16 @@ impl App {
             keyboard::Key::Named(Named::Escape) => {
                 if self.fmt_menu.is_some() {
                     self.fmt_menu = None;
+                    Task::none()
+                } else if let Some(m) = self.view_menu {
+                    // 안쪽 드롭다운이면 패널로, 패널이면 닫기
+                    use viewopts::Menu;
+                    self.view_menu = match m {
+                        Menu::FilterCompletion | Menu::FilterDue | Menu::FilterAdd => Some(Menu::Filter),
+                        Menu::SortField | Menu::SortDir => Some(Menu::Sort),
+                        Menu::GroupField | Menu::GroupDir => Some(Menu::Group),
+                        _ => None,
+                    };
                     Task::none()
                 } else if self.dragging.is_some() {
                     self.dragging = None;

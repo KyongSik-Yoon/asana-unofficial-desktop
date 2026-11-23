@@ -90,6 +90,12 @@ pub struct TaskRow {
     pub custom_status: Option<CustomStatus>,
     #[serde(default)]
     pub followers: Vec<UserRef>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub modified_at: String,
+    #[serde(default)]
+    pub created_by: Option<UserRef>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -139,10 +145,6 @@ pub struct TaskDetail {
     pub notes: String,
     #[serde(default)]
     pub html_notes: String,
-    #[serde(default)]
-    pub created_at: String,
-    #[serde(default)]
-    pub created_by: Option<UserRef>,
     #[serde(default)]
     pub custom_type: Option<Ref>,
     #[serde(default)]

@@ -1,0 +1,504 @@
+//! 목록 툴바의 필터·정렬·그룹(웹 "Filters / Sort / Group"). 받아 둔 목록 위에서만 계산하고 Asana 호출은 하지 않는다.
+//! 선택은 목록(내 작업·프로젝트)마다 ~/.config/asana-desktop/views.json 에 저장한다 — 웹의 저장된 보기와는 동기화하지 않는다.
+
+use crate::dates;
+use crate::ipc::{Ref, TaskList, TaskRow};
+use chrono::{Datelike, Months, NaiveDate};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Completion {
+    #[default]
+    Incomplete,
+    Completed,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DueWindow {
+    ThisWeek,
+    NextWeek,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SortKey {
+    StartDate,
+    DueDate,
+    CreatedBy,
+    CreatedOn,
+    Modified,
+    CompletedOn,
+    Likes,
+    Alphabetical,
+    Project,
+}
+
+impl SortKey {
+    pub const ALL: [SortKey; 9] = [
+        SortKey::StartDate,
+        SortKey::DueDate,
+        SortKey::CreatedBy,
+        SortKey::CreatedOn,
+        SortKey::Modified,
+        SortKey::CompletedOn,
+        SortKey::Likes,
+        SortKey::Alphabetical,
+        SortKey::Project,
+    ];
+}
+
+/// 그룹 기준. Sections 는 목록의 섹션(사용자 순서).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum GroupKey {
+    #[default]
+    Sections,
+    StartDate,
+    DueDate,
+    CreatedBy,
+    CreatedOn,
+    Modified,
+    CompletedOn,
+    Project,
+}
+
+impl GroupKey {
+    pub const ALL: [GroupKey; 8] = [
+        GroupKey::Sections,
+        GroupKey::StartDate,
+        GroupKey::DueDate,
+        GroupKey::CreatedBy,
+        GroupKey::CreatedOn,
+        GroupKey::Modified,
+        GroupKey::CompletedOn,
+        GroupKey::Project,
+    ];
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ViewOpts {
+    #[serde(default)]
+    pub completion: Completion,
+    #[serde(default)]
+    pub due: Option<DueWindow>,
+    #[serde(default)]
+    pub sort: Option<SortKey>,
+    #[serde(default = "yes")]
+    pub sort_asc: bool,
+    #[serde(default)]
+    pub group: GroupKey,
+    #[serde(default = "yes")]
+    pub group_asc: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for ViewOpts {
+    fn default() -> Self {
+        Self { completion: Completion::Incomplete, due: None, sort: None, sort_asc: true, group: GroupKey::Sections, group_asc: true }
+    }
+}
+
+impl ViewOpts {
+    /// 웹 "Filters: N" 의 N
+    pub fn filter_count(&self) -> usize {
+        usize::from(self.completion != Completion::All) + usize::from(self.due.is_some())
+    }
+
+    /// 섹션 순서 그대로(끌어서 옮기기·Ctrl+↑↓·섹션 안 작업 추가가 뜻이 있음)
+    pub fn custom_order(&self) -> bool {
+        self.sort.is_none() && self.group == GroupKey::Sections
+    }
+}
+
+/// 열린 툴바 메뉴(웹: 버튼마다 팝오버, 그 안의 드롭다운)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    Filter,
+    FilterCompletion,
+    FilterDue,
+    FilterAdd,
+    Sort,
+    SortField,
+    SortDir,
+    Group,
+    GroupField,
+    GroupDir,
+    Options,
+    AddTask,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    Completion(Completion),
+    Due(Option<DueWindow>),
+    ClearFilters,
+    Sort(Option<SortKey>),
+    SortAsc(bool),
+    Group(GroupKey),
+    GroupAsc(bool),
+}
+
+impl ViewOpts {
+    pub fn apply(&mut self, c: Change) {
+        match c {
+            Change::Completion(v) => self.completion = v,
+            Change::Due(v) => self.due = v,
+            Change::ClearFilters => {
+                self.completion = Completion::All;
+                self.due = None;
+            }
+            Change::Sort(v) => {
+                self.sort = v;
+                self.sort_asc = true;
+            }
+            Change::SortAsc(v) => self.sort_asc = v,
+            Change::Group(v) => {
+                self.group = v;
+                self.group_asc = true;
+            }
+            Change::GroupAsc(v) => self.group_asc = v,
+        }
+    }
+}
+
+// ---------- 저장 ----------
+
+fn path() -> Option<PathBuf> {
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("asana-desktop").join("views.json"))
+}
+
+pub fn load() -> HashMap<String, ViewOpts> {
+    path().and_then(|p| std::fs::read(p).ok()).and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default()
+}
+
+pub fn save(all: &HashMap<String, ViewOpts>) {
+    let Some(p) = path() else { return };
+    if let Ok(bytes) = serde_json::to_vec(all) {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = p.with_extension("json.tmp");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(tmp, p);
+        }
+    }
+}
+
+// ---------- 계산 ----------
+
+/// 일요일 시작 주(웹 날짜 선택기와 같음)
+fn week_start(d: NaiveDate) -> NaiveDate {
+    d - chrono::Duration::days(d.weekday().num_days_from_sunday() as i64)
+}
+
+fn passes(o: &ViewOpts, t: &TaskRow, keep: &dyn Fn(&TaskRow) -> bool, today: NaiveDate) -> bool {
+    let done_ok = match o.completion {
+        // 이번 세션에 완료한 작업은 새로고침 전까지 남긴다(웹과 같음)
+        Completion::Incomplete => !t.completed || keep(t),
+        Completion::Completed => t.completed,
+        Completion::All => true,
+    };
+    let due_ok = match o.due {
+        None => true,
+        Some(w) => {
+            let start = week_start(today) + chrono::Duration::days(if w == DueWindow::NextWeek { 7 } else { 0 });
+            t.due_on.as_deref().or(t.due_at.as_deref()).and_then(dates::parse).is_some_and(|d| d >= start && d < start + chrono::Duration::days(7))
+        }
+    };
+    done_ok && due_ok
+}
+
+fn date_of(t: &TaskRow, k: SortKey) -> Option<NaiveDate> {
+    match k {
+        SortKey::StartDate => t.start_on.as_deref().and_then(dates::parse),
+        SortKey::DueDate => t.due_on.as_deref().or(t.due_at.as_deref()).and_then(dates::parse),
+        SortKey::CreatedOn => dates::parse(&t.created_at),
+        SortKey::Modified => dates::parse(&t.modified_at),
+        SortKey::CompletedOn => t.completed_at.as_deref().and_then(dates::parse),
+        _ => None,
+    }
+}
+
+fn sort_rows(rows: &mut [&TaskRow], k: SortKey, asc: bool) {
+    use std::cmp::Ordering;
+    // 값이 없는 작업은 방향과 상관없이 뒤로(웹과 같음)
+    let key = |t: &TaskRow| -> Option<String> {
+        match k {
+            SortKey::StartDate | SortKey::DueDate | SortKey::CompletedOn => date_of(t, k).map(|d| d.to_string()),
+            SortKey::CreatedOn => Some(t.created_at.clone()).filter(|s| !s.is_empty()),
+            SortKey::Modified => Some(t.modified_at.clone()).filter(|s| !s.is_empty()),
+            SortKey::CreatedBy => t.created_by.as_ref().map(|u| u.name.to_lowercase()),
+            SortKey::Likes => (t.num_likes > 0).then(|| format!("{:010}", t.num_likes)),
+            SortKey::Alphabetical => Some(t.name.to_lowercase()),
+            SortKey::Project => t.projects.first().map(|p| p.name.to_lowercase()),
+        }
+    };
+    // 좋아요는 많은 것부터가 "오름차순"(웹: Likes 를 고르면 많은 순)
+    let asc = if k == SortKey::Likes { !asc } else { asc };
+    rows.sort_by(|a, b| match (key(a), key(b)) {
+        (Some(x), Some(y)) => {
+            let o = x.cmp(&y);
+            if asc { o } else { o.reverse() }
+        }
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    });
+}
+
+/// 날짜 묶음(웹 실측 2026-11-24, 오늘 11/24 기준): Before September 2026 · September 2026 · October 2026 · Last 30 days ·
+/// Last 7 days · Yesterday · Today · Tomorrow · Next 7 days · Next 30 days · December 2026 · January 2027 · After January 2027 · No date.
+/// 반환: (정렬 순번, 이름)
+pub fn date_bucket(d: Option<NaiveDate>, today: NaiveDate, ko: bool) -> (i32, String) {
+    let Some(d) = d else { return (100, String::new()) };
+    let month = |m: NaiveDate| if ko { format!("{}년 {}월", m.year(), m.month()) } else { m.format("%B %Y").to_string() };
+    let first = today.with_day(1).unwrap_or(today);
+    let diff = (d - today).num_days();
+    let l = |en: &str, k: &str| if ko { k.to_string() } else { en.to_string() };
+    match diff {
+        0 => (6, l("Today", "오늘")),
+        -1 => (5, l("Yesterday", "어제")),
+        1 => (7, l("Tomorrow", "내일")),
+        -7..=-2 => (4, l("Last 7 days", "지난 7일")),
+        2..=7 => (8, l("Next 7 days", "다음 7일")),
+        -30..=-8 => (3, l("Last 30 days", "지난 30일")),
+        8..=30 => (9, l("Next 30 days", "다음 30일")),
+        _ if diff < 0 => {
+            let m1 = first - Months::new(1);
+            let m2 = first - Months::new(2);
+            if d >= m1 {
+                (2, month(m1))
+            } else if d >= m2 {
+                (1, month(m2))
+            } else {
+                (0, if ko { format!("{} 이전", month(m2)) } else { format!("Before {}", month(m2)) })
+            }
+        }
+        _ => {
+            let m1 = first + Months::new(1);
+            let m2 = first + Months::new(2);
+            let m3 = first + Months::new(3);
+            if d < m2 {
+                (10, month(m1))
+            } else if d < m3 {
+                (11, month(m2))
+            } else {
+                (12, if ko { format!("{} 이후", month(m2)) } else { format!("After {}", month(m2)) })
+            }
+        }
+    }
+}
+
+fn no_value_label(g: GroupKey, ko: bool) -> String {
+    let (en, k) = match g {
+        GroupKey::StartDate => ("No start date", "시작일 없음"),
+        GroupKey::DueDate => ("No due date", "마감일 없음"),
+        GroupKey::CompletedOn => ("Not completed", "완료되지 않음"),
+        GroupKey::CreatedBy => ("No creator", "만든 사람 없음"),
+        GroupKey::Project => ("No project", "프로젝트 없음"),
+        _ => ("No date", "날짜 없음"),
+    };
+    if ko { k.to_string() } else { en.to_string() }
+}
+
+/// 섹션 대신 쓰는 묶음의 gid(접기 상태 키). 실제 섹션 gid 와 겹치지 않는다.
+pub const GROUP_PREFIX: &str = "group:";
+
+/// 필터 → 묶기 → 정렬. 웹처럼 날짜 묶음은 빈 묶음도 보인다(작업 추가 줄은 없음).
+pub fn arrange<'a>(o: &ViewOpts, list: &'a TaskList, keep: &dyn Fn(&TaskRow) -> bool, today: NaiveDate, ko: bool, no_section: &str) -> Vec<(Ref, Vec<&'a TaskRow>)> {
+    let tasks: Vec<&TaskRow> = list.tasks.iter().filter(|t| passes(o, t, keep, today)).collect();
+    let mut out: Vec<(Ref, Vec<&TaskRow>)> = match o.group {
+        GroupKey::Sections => {
+            let mut out = Vec::new();
+            let loose: Vec<&TaskRow> =
+                tasks.iter().copied().filter(|t| t.section_gid.as_deref().is_none_or(|s| !list.sections.iter().any(|x| x.gid == s))).collect();
+            if !loose.is_empty() || list.sections.is_empty() {
+                out.push((Ref { gid: no_section.into(), name: String::new() }, loose));
+            }
+            for s in &list.sections {
+                out.push((s.clone(), tasks.iter().copied().filter(|t| t.section_gid.as_deref() == Some(&s.gid)).collect()));
+            }
+            out
+        }
+        GroupKey::CreatedBy | GroupKey::Project => {
+            let name = |t: &TaskRow| -> Option<String> {
+                match o.group {
+                    GroupKey::CreatedBy => t.created_by.as_ref().map(|u| u.name.clone()),
+                    _ => t.projects.first().map(|p| p.name.clone()),
+                }
+            };
+            let mut names: Vec<String> = tasks.iter().filter_map(|t| name(t)).collect();
+            names.sort_by_key(|n| n.to_lowercase());
+            names.dedup();
+            if !o.group_asc {
+                names.reverse();
+            }
+            let mut out: Vec<(Ref, Vec<&TaskRow>)> = names
+                .into_iter()
+                .map(|n| {
+                    let rows = tasks.iter().copied().filter(|t| name(t).as_deref() == Some(n.as_str())).collect();
+                    (Ref { gid: format!("{GROUP_PREFIX}{n}"), name: n }, rows)
+                })
+                .collect();
+            let none: Vec<&TaskRow> = tasks.iter().copied().filter(|t| name(t).is_none()).collect();
+            if !none.is_empty() {
+                out.push((Ref { gid: format!("{GROUP_PREFIX}none"), name: no_value_label(o.group, ko) }, none));
+            }
+            out
+        }
+        g => {
+            let k = match g {
+                GroupKey::StartDate => SortKey::StartDate,
+                GroupKey::CreatedOn => SortKey::CreatedOn,
+                GroupKey::Modified => SortKey::Modified,
+                GroupKey::CompletedOn => SortKey::CompletedOn,
+                _ => SortKey::DueDate,
+            };
+            // 빈 묶음까지 모두(웹 기본값). 만든 날짜·수정 날짜·완료 날짜는 미래가 없으니 지난 쪽만.
+            let past_only = matches!(g, GroupKey::CreatedOn | GroupKey::Modified | GroupKey::CompletedOn);
+            let probe: Vec<NaiveDate> = {
+                let first = today.with_day(1).unwrap_or(today);
+                let mut v = vec![
+                    first - Months::new(3),
+                    first - Months::new(2),
+                    first - Months::new(1),
+                    today - chrono::Duration::days(20),
+                    today - chrono::Duration::days(3),
+                    today - chrono::Duration::days(1),
+                    today,
+                ];
+                if !past_only {
+                    v.extend([
+                        today + chrono::Duration::days(1),
+                        today + chrono::Duration::days(3),
+                        today + chrono::Duration::days(20),
+                        first + Months::new(1) + chrono::Duration::days(27),
+                        first + Months::new(2) + chrono::Duration::days(27),
+                        first + Months::new(4),
+                    ]);
+                }
+                v
+            };
+            let mut buckets: Vec<(i32, String)> = probe.into_iter().map(|d| date_bucket(Some(d), today, ko)).collect();
+            buckets.sort();
+            buckets.dedup();
+            let mut out: Vec<(i32, Ref, Vec<&TaskRow>)> = buckets
+                .into_iter()
+                .map(|(i, name)| (i, Ref { gid: format!("{GROUP_PREFIX}{i}"), name }, Vec::new()))
+                .collect();
+            out.push((100, Ref { gid: format!("{GROUP_PREFIX}none"), name: no_value_label(g, ko) }, Vec::new()));
+            for t in &tasks {
+                let (i, _) = date_bucket(date_of(t, k), today, ko);
+                if let Some(slot) = out.iter_mut().find(|(j, _, _)| *j == i) {
+                    slot.2.push(t);
+                }
+            }
+            // 묶음 안은 날짜순
+            for (_, _, rows) in out.iter_mut() {
+                sort_rows(rows, k, true);
+            }
+            let mut out: Vec<(Ref, Vec<&TaskRow>)> = out.into_iter().map(|(_, r, rows)| (r, rows)).collect();
+            if !o.group_asc {
+                let none = out.pop();
+                out.reverse();
+                out.extend(none);
+            }
+            out
+        }
+    };
+    if let Some(k) = o.sort {
+        for (_, rows) in out.iter_mut() {
+            sort_rows(rows, k, o.sort_asc);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ipc::{ProjectRef, UserRef};
+
+    fn d(s: &str) -> NaiveDate {
+        dates::parse(s).unwrap()
+    }
+
+    fn row(gid: &str, due: Option<&str>, done: bool) -> TaskRow {
+        TaskRow { gid: gid.into(), name: gid.into(), due_on: due.map(str::to_string), completed: done, ..Default::default() }
+    }
+
+    #[test]
+    fn buckets_match_web_on_2026_11_24() {
+        let today = d("2026-11-24");
+        let names: Vec<String> = [
+            "2026-08-30", "2026-09-10", "2026-10-03", "2026-11-01", "2026-11-20", "2026-11-23", "2026-11-24", "2026-11-25", "2026-11-30",
+            "2026-12-20", "2026-12-28", "2027-01-15", "2027-03-01",
+        ]
+        .iter()
+        .map(|s| date_bucket(Some(d(s)), today, false).1)
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "Before September 2026", "September 2026", "October 2026", "Last 30 days", "Last 7 days", "Yesterday", "Today", "Tomorrow",
+                "Next 7 days", "Next 30 days", "December 2026", "January 2027", "After January 2027"
+            ]
+        );
+    }
+
+    #[test]
+    fn group_by_due_lists_every_bucket_in_web_order() {
+        let list = TaskList { tasks: vec![row("a", Some("2026-11-24"), false), row("b", None, false)], ..Default::default() };
+        let o = ViewOpts { group: GroupKey::DueDate, ..Default::default() };
+        let g = arrange(&o, &list, &|_| false, d("2026-11-24"), false, "__none__");
+        let names: Vec<&str> = g.iter().map(|(r, _)| r.name.as_str()).collect();
+        assert_eq!(names.len(), 14);
+        assert_eq!(names[0], "Before September 2026");
+        assert_eq!(names[6], "Today");
+        assert_eq!(names[13], "No due date");
+        assert_eq!(g[6].1[0].gid, "a");
+        assert_eq!(g[13].1[0].gid, "b");
+    }
+
+    #[test]
+    fn filters_and_sort() {
+        let today = d("2026-11-24"); // 화요일 → 이번 주 11/22(일)~11/28
+        let list = TaskList {
+            tasks: vec![row("late", Some("2026-11-27"), false), row("next", Some("2026-11-30"), false), row("done", Some("2026-11-23"), true), row("early", Some("2026-11-22"), false)],
+            ..Default::default()
+        };
+        let names = |o: &ViewOpts| -> Vec<String> { arrange(o, &list, &|_| false, today, false, "__none__").into_iter().flat_map(|(_, r)| r.into_iter().map(|t| t.gid.clone())).collect() };
+        assert_eq!(names(&ViewOpts::default()), ["late", "next", "early"]);
+        assert_eq!(names(&ViewOpts { completion: Completion::Completed, ..Default::default() }), ["done"]);
+        assert_eq!(names(&ViewOpts { due: Some(DueWindow::ThisWeek), ..Default::default() }), ["late", "early"]);
+        assert_eq!(names(&ViewOpts { due: Some(DueWindow::NextWeek), ..Default::default() }), ["next"]);
+        assert_eq!(names(&ViewOpts { sort: Some(SortKey::DueDate), ..Default::default() }), ["early", "late", "next"]);
+        assert_eq!(names(&ViewOpts { sort: Some(SortKey::DueDate), sort_asc: false, ..Default::default() }), ["next", "late", "early"]);
+    }
+
+    #[test]
+    fn group_by_project_and_creator() {
+        let mut a = row("a", None, false);
+        a.projects = vec![ProjectRef { gid: "p2".into(), name: "Zeta".into(), ..Default::default() }];
+        a.created_by = Some(UserRef { gid: "u".into(), name: "Sam".into(), photo: None });
+        let mut b = row("b", None, false);
+        b.projects = vec![ProjectRef { gid: "p1".into(), name: "Alpha".into(), ..Default::default() }];
+        let c = row("c", None, false);
+        let list = TaskList { tasks: vec![a, b, c], ..Default::default() };
+        let today = d("2026-11-24");
+        let g = arrange(&ViewOpts { group: GroupKey::Project, ..Default::default() }, &list, &|_| false, today, false, "__none__");
+        let names: Vec<&str> = g.iter().map(|(r, _)| r.name.as_str()).collect();
+        assert_eq!(names, ["Alpha", "Zeta", "No project"]);
+        let g = arrange(&ViewOpts { group: GroupKey::CreatedBy, ..Default::default() }, &list, &|_| false, today, false, "__none__");
+        assert_eq!(g.iter().map(|(r, rows)| (r.name.as_str(), rows.len())).collect::<Vec<_>>(), [("Sam", 1), ("No creator", 2)]);
+    }
+}

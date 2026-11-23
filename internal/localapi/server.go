@@ -24,9 +24,10 @@ const (
 		"assignee.gid,assignee.name,assignee.photo.image_60x60,assignee_section.gid," +
 		"projects.gid,projects.name,projects.color,projects.icon,num_subtasks,num_likes,liked,parent.gid,parent.name," +
 		"memberships.project.gid,memberships.section.gid," +
-		"custom_type.gid,custom_type_status_option.name,custom_type_status_option.color,followers.gid,followers.name,followers.photo.image_60x60"
-	taskDetailFields = taskRowFields + ",notes,html_notes,created_at,modified_at," +
-		"created_by.gid,created_by.name,created_by.photo.image_60x60," +
+		"custom_type.gid,custom_type_status_option.name,custom_type_status_option.color,followers.gid,followers.name,followers.photo.image_60x60," +
+		"created_at,modified_at,created_by.gid,created_by.name"
+	taskDetailFields = taskRowFields + ",notes,html_notes," +
+		"created_by.photo.image_60x60," +
 		"permalink_url,custom_type.name," +
 		"memberships.project.name,memberships.project.color,memberships.project.icon,memberships.section.name," +
 		"tags.gid,tags.name,custom_fields.gid,custom_fields.name,custom_fields.type,custom_fields.display_value," +

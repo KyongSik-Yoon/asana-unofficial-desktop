@@ -41,24 +41,10 @@ enum Col {
     Assignee,
 }
 
-/// 섹션 순서대로 묶는다. 섹션이 없는 태스크는 맨 앞 "섹션 없음" 묶음.
+/// 보기 설정(필터·그룹·정렬, viewopts)대로 묶는다. 섹션 그룹이면 섹션이 없는 태스크는 맨 앞 "섹션 없음" 묶음.
 pub fn grouped<'a>(app: &App, list: &'a TaskList) -> Vec<(Ref, Vec<&'a TaskRow>)> {
-    let visible = |t: &&TaskRow| !t.completed || app.session_completed.contains(&t.gid);
-    let mut out: Vec<(Ref, Vec<&TaskRow>)> = Vec::new();
-    let loose: Vec<&TaskRow> = list
-        .tasks
-        .iter()
-        .filter(visible)
-        .filter(|t| t.section_gid.as_deref().is_none_or(|s| !list.sections.iter().any(|x| x.gid == s)))
-        .collect();
-    if !loose.is_empty() || list.sections.is_empty() {
-        out.push((Ref { gid: NO_SECTION.into(), name: String::new() }, loose));
-    }
-    for s in &list.sections {
-        let rows = list.tasks.iter().filter(visible).filter(|t| t.section_gid.as_deref() == Some(&s.gid)).collect();
-        out.push((s.clone(), rows));
-    }
-    out
+    let keep = |t: &TaskRow| app.session_completed.contains(&t.gid);
+    crate::viewopts::arrange(&app.view_opts(), list, &keep, crate::dates::today(), app.lang == crate::i18n::Lang::Ko, NO_SECTION)
 }
 
 pub fn view<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message> {
@@ -135,7 +121,9 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
             }
         }
         let bottom_input = here && !top_input && after.is_none();
-        body = body.push(add_row(app, &section.gid, bottom_input, app.s.add_task_row));
+        if !section.gid.starts_with(crate::viewopts::GROUP_PREFIX) {
+            body = body.push(add_row(app, &section.gid, bottom_input, app.s.add_task_row));
+        }
     }
     container(
         column![
@@ -339,7 +327,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> El
         name = name.push(space().width(8));
     }
     // 끌기 손잡이(행에 마우스가 있을 때만)
-    let handle: Element<Message> = if hovered && app.dragging.is_none() {
+    let handle: Element<Message> = if hovered && app.dragging.is_none() && app.view_opts().custom_order() {
         mouse_area(container(Icon::Grip.view(14.0, pal.icon)).center(Length::Fixed(GUTTER)).height(Length::Fill))
             .on_press(Message::DragStart(task.gid.clone()))
             .interaction(iced::mouse::Interaction::Grab)
@@ -572,7 +560,9 @@ fn board<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
                 .style(widgets::ghost_style(pal, 6.0, pal.text_weak))
                 .into(),
         };
-        cards = cards.push(add);
+        if !section.gid.starts_with(crate::viewopts::GROUP_PREFIX) {
+            cards = cards.push(add);
+        }
         let body = container(scrollable(cards).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)))
             .padding(12)
             .width(Length::Fill)

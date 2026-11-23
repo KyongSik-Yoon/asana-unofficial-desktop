@@ -498,8 +498,8 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         }
     }
 
-    if let Some(c) = &d.created_by {
-        activity = activity.push(system_line(app, &c.name, if app.lang == crate::i18n::Lang::Ko { "님이 이 작업을 생성했습니다" } else { "created this task" }, &d.created_at));
+    if let Some(c) = &d.row.created_by {
+        activity = activity.push(system_line(app, &c.name, if app.lang == crate::i18n::Lang::Ko { "님이 이 작업을 생성했습니다" } else { "created this task" }, &d.row.created_at));
     }
     let mut content = column![];
     if let Some(p) = parent {

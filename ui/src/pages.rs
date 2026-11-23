@@ -120,9 +120,7 @@ fn toolbar<'a>(app: &'a App) -> Element<'a, Message> {
     row![
         add,
         space::horizontal(),
-        tool(Icon::Filter, s.filter),
-        tool(Icon::Sort, s.sort),
-        tool(Icon::Group, s.group),
+        crate::toolbar::tools(app),
         container(widgets::vline(pal.border_strong, 16.0)).padding([0, 4]),
         tool(Icon::Options, s.options),
         widgets::icon_button(pal, Icon::Search, 14.0, 28.0, Message::Find),

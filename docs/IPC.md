@@ -21,9 +21,10 @@ TaskRow    { gid, name, completed, completed_at|null, due_on|null, due_at|null, 
              assignee: UserRef|null, section_gid|null,   // my-tasks: assignee_section, 프로젝트: 해당 프로젝트 membership 의 section
              projects: [ProjectRef], num_subtasks, num_likes, liked, parent: Ref|null,
              custom_status: CustomStatus|null,
-             followers: [UserRef] }                      // 목록용: 최대 8명 (TaskDetail.followers 는 전체)
+             followers: [UserRef],                       // 목록용: 최대 8명 (TaskDetail.followers 는 전체)
+             created_at, modified_at, created_by: UserRef|null }   // 목록 정렬·그룹(만든 날짜·수정 날짜·만든 사람)용
 Story      { gid, type, resource_subtype, text, html_text, created_at, created_by: UserRef|null, num_likes, liked }
-TaskDetail = TaskRow + { notes, html_notes, created_at, modified_at, created_by: UserRef|null,
+TaskDetail = TaskRow + { notes, html_notes,
              followers: [UserRef],                       // TaskRow.followers 를 덮어씀(상한 없음)
              custom_type: {name}|null, permalink_url, memberships: [{project: ProjectRef, section: Ref|null}],
              tags: [Ref], custom_fields: [{gid, name, type, display_value|null, enum_color|null}],
