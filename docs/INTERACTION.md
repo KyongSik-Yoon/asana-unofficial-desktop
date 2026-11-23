@@ -29,3 +29,21 @@
 | 행의 하위 작업 수 | 미완료 하위 작업만 센다(모두 완료면 ▸ 도 없음) | API `num_subtasks` 는 완료 포함 — 맞추려면 작업마다 하위 작업 조회가 필요해 하지 않음 |
 | 행의 댓글 수·첨부 수 | "2 ○" · "1 📎" | 공개 API 에 없음 — 표시 안 함 |
 | 필터·정렬·그룹 저장 | 웹은 저장된 보기(서버)에 남는다 | 앱은 목록마다 `~/.config/asana-desktop/views.json` 에만 저장 — 웹과 동기화하지 않음 |
+
+## 태스크 패널
+| 동작 | 웹 결과 | asana-ui |
+|---|---|---|
+| 제목 편집 중 Enter | 줄바꿈 없이 저장 | 구현 |
+| 댓글 입력 Enter | 줄바꿈 | 구현 |
+| 댓글 입력 Ctrl+Enter | 전송 | 구현 |
+| 댓글 입력 포커스 | 입력하면 서식 도구 줄 `[A≡ Normal text ▾] \| B I S U 링크 강조 코드 인용 ⋯` 이 펼쳐짐(버튼 28×28 간격 4) | 같은 구성. 웹은 바로 서식이 보이는 편집기지만, 앱은 표시(`**굵게**`, `==강조==`, `` `코드` ``, `# 제목`, `> 인용`, ```` ``` ```` 등)를 넣고 보낼 때 html_text 로 바꾼다(iced text_editor 는 서식 편집을 못 함) |
+| 글 스타일 메뉴(Normal text ▾) | 7항목(일반·큰/중간/작은 제목, 글머리표·번호 목록, 코드 블록)과 단축키 키캡. 버튼 이름·아이콘과 메뉴 체크는 **커서 줄의 스타일**을 따름 | 같음(2026-11-24 웹·앱 나란히 확인) |
+| 서식 단축키 | Ctrl+B/I/U, Ctrl+Alt+0~3, Ctrl+Shift+8/7/C | 같음. 실제 창에 키를 보내 확인(`ASANA_UI_SCENARIO=keys` + `scripts/verify/keys.sh`). Ctrl+Alt+숫자는 탭 전환·확대 초기화로 새지 않는다 |
+| ⋯ 메뉴, 아래 줄 | ⋯: AI("Work with Dash")·Copy as Markdown / 아래 줄: + · 이모지 · @ · Appreciations(원 안의 별), 오른쪽 "N people will be notified" | ⋯ 는 복사만(AI 없음). 아래 줄 아이콘은 같은 모양, 아직 동작 없음 |
+| 패널 툴바 좋아요 | 누르면 좋아요, 파란 꽉 찬 엄지 | 같음 |
+| 패널 툴바 ⋯ | Add to projects(Tab P)·Add subtask(Tab S)·Add tags(Tab T)·Attach files·Create follow-up task·Merge duplicate tasks·Summarize·Draft subtasks·Convert to ›·Duplicate task·Print·Make public·Delete task(Tab Bksp) | 같은 항목. 하위 작업 추가·변환(작업·마일스톤·승인)·복제·삭제는 앱에서, 나머지는 아직 브라우저로 연다 |
+| 비공개 안내 띠 | 프로젝트 없는 작업: "This task(milestone/approval) is private to you." + Make public | 같음(Make public 은 브라우저 — 공개 전환 API 없음) |
+| 승인 작업 | Mark complete 대신 Approve · Request changes · Reject, 고른 것은 "Approved/Changes requested/Rejected" 색 바탕 | 같음(다시 누르면 pending) |
+| 마일스톤 | 제목 위 "◇ Milestone" | 같음 |
+| 하위 작업 | "Subtasks 0 / 1 +" 머리글, 맨 끝 "Add subtask" 입력 줄(Enter 로 만들고 다음 줄 유지) | 같음 |
+| 활동 정렬 | 기본 "Newest"(최신 위) | 구현 |
