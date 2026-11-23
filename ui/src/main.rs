@@ -232,6 +232,10 @@ pub struct App {
     pending_create: bool,
     /// 입력 칸을 섹션 맨 위에 연다(툴바·탑바의 작업 추가). false 면 섹션 맨 아래 "작업 추가..." 행.
     pub adding_top: bool,
+    /// 새로 만들 작업 종류("approval"|"milestone", 웹 Add task ▾), 없으면 일반 작업
+    pub add_subtype: Option<&'static str>,
+    /// 섹션 추가 입력(맨 위면 true, 이름)
+    pub adding_section: Option<(bool, String)>,
     /// 이 작업 바로 아래에 새 작업 입력 줄(웹: 이름 편집 중 Enter)
     pub adding_after: Option<String>,
     /// 목록에서 이름을 바로 편집 중인 작업 (gid, 값)
@@ -366,6 +370,13 @@ pub enum Message {
     AddEdited(String),
     AddSubmit,
     AddCancel,
+    /// 웹 "Add task ▾": 작업 종류를 고르고 입력 시작
+    CreateKind(Option<&'static str>),
+    StartAddSection(bool),
+    SectionEdited(String),
+    SectionSubmit,
+    SectionCancel,
+    SectionCreated(Result<ipc::Ref, String>),
     Created(Result<ipc::TaskRow, String>),
     SearchEdited(String),
     NewTab,
@@ -428,6 +439,8 @@ impl App {
             adding: None,
             pending_create: false,
             adding_top: false,
+            add_subtype: None,
+            adding_section: None,
             adding_after: None,
             renaming: None,
             hovered: None,
@@ -1546,7 +1559,46 @@ impl App {
                 }
                 Task::none()
             }
+            Message::CreateKind(kind) => {
+                self.view_menu = None;
+                self.add_subtype = kind;
+                self.update(Message::Create)
+            }
+            Message::StartAddSection(top) => {
+                self.view_menu = None;
+                self.adding = None;
+                self.adding_section = Some((top, String::new()));
+                iced::widget::operation::focus(list::SECTION_INPUT_ID)
+            }
+            Message::SectionEdited(v) => {
+                if let Some(a) = self.adding_section.as_mut() {
+                    a.1 = v;
+                }
+                Task::none()
+            }
+            Message::SectionCancel => {
+                self.adding_section = None;
+                Task::none()
+            }
+            Message::SectionSubmit => {
+                let Some((top, name)) = self.adding_section.take() else { return Task::none() };
+                let name = name.trim().to_string();
+                let Some(list) = self.current_list() else { return Task::none() };
+                if name.is_empty() || list.gid.is_empty() {
+                    return Task::none();
+                }
+                let (before, after) = if top { (list.sections.first().map(|s| s.gid.clone()), None) } else { (None, list.sections.last().map(|s| s.gid.clone())) };
+                Task::perform(ipc::create_section(list.gid.clone(), name, before, after), Message::SectionCreated)
+            }
+            Message::SectionCreated(r) => match r {
+                Ok(_) => self.load_page(),
+                Err(e) => {
+                    self.toast = Some(e);
+                    Task::none()
+                }
+            },
             Message::AddCancel => {
+                self.add_subtype = None;
                 self.adding = None;
                 self.adding_top = false;
                 self.adding_after = None;
@@ -1569,6 +1621,7 @@ impl App {
                     assignee_me: project_gid.is_none(),
                     project_gid,
                     insert_after: self.adding_after.clone(),
+                    resource_subtype: self.add_subtype.map(str::to_string),
                 };
                 // 연속 입력: 같은 섹션에 입력 칸을 다시 연다(Asana 의 Enter 동작)
                 self.adding = Some((section, String::new()));
@@ -1784,6 +1837,30 @@ impl App {
                     "t6-sorted-likes" => {
                         let _ = self.update(Message::ViewSet(viewopts::Change::Group(viewopts::GroupKey::Sections)));
                         self.update(Message::ViewSet(viewopts::Change::Sort(Some(viewopts::SortKey::Likes))))
+                    }
+                    "t7-options" => {
+                        let _ = self.update(Message::ViewSet(viewopts::Change::Sort(None)));
+                        self.update(Message::ViewMenu(Some(viewopts::Menu::Options)))
+                    }
+                    "t8-columns" => self.update(Message::ViewMenu(Some(viewopts::Menu::OptionsColumns))),
+                    "t9-add-menu" => self.update(Message::ViewMenu(Some(viewopts::Menu::AddTask))),
+                    "t10-new-cols" => {
+                        let _ = self.update(Message::ViewMenu(None));
+                        let _ = self.update(Message::ViewSet(viewopts::Change::ToggleCol(viewopts::ColId::CreatedBy, true)));
+                        self.update(Message::ViewSet(viewopts::Change::ToggleCol(viewopts::ColId::CreatedOn, true)))
+                    }
+                    "t11-add-section" => self.update(Message::StartAddSection(true)),
+                    "t12-milestone" => {
+                        let _ = self.update(Message::SectionCancel);
+                        let open = self.update(Message::CreateKind(Some("milestone")));
+                        let _ = self.update(Message::AddEdited("[asana-desktop 테스트] 마일스톤".into()));
+                        Task::batch([open, self.update(Message::AddSubmit)])
+                    }
+                    "t13-approval" => {
+                        let _ = self.update(Message::AddCancel);
+                        let open = self.update(Message::CreateKind(Some("approval")));
+                        let _ = self.update(Message::AddEdited("[asana-desktop 테스트] 승인".into()));
+                        Task::batch([open, self.update(Message::AddSubmit)])
                     }
                     "k0-open" => {
                         // 탭 2개(Ctrl+숫자가 탭을 바꾸면 드러나게) + 내 작업 첫 작업 패널
@@ -2061,7 +2138,10 @@ impl App {
                     "a" => self.target_task().map(Message::OpenAssigneePicker),
                     d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() && d != "0" => Some(Message::MoveToSection((d.as_bytes()[0] - b'1') as usize)),
                     "d" => self.target_task().map(|g| Message::OpenDuePicker(g, if self.tab().pane.is_some() { picker::Anchor::Pane } else { picker::Anchor::Row })),
+                    // 웹: Shift+Tab+M 마일스톤 추가, Tab+M 나에게 할당, Tab+N 섹션 추가
+                    "m" if m.shift() => Some(Message::CreateKind(Some("milestone"))),
                     "m" => Some(Message::AssignMe),
+                    "n" => Some(Message::StartAddSection(true)),
                     "k" => Some(Message::ToggleLike),
                     "c" => Some(Message::FocusComment),
                     "r" => Some(Message::FocusDescription),
@@ -2144,6 +2224,7 @@ impl App {
                         Menu::FilterCompletion | Menu::FilterDue | Menu::FilterAdd => Some(Menu::Filter),
                         Menu::SortField | Menu::SortDir => Some(Menu::Sort),
                         Menu::GroupField | Menu::GroupDir => Some(Menu::Group),
+                        Menu::OptionsColumns => Some(Menu::Options),
                         _ => None,
                     };
                     Task::none()
@@ -2172,6 +2253,8 @@ impl App {
                 } else if self.renaming.is_some() {
                     self.renaming = None;
                     Task::none()
+                } else if self.adding_section.is_some() {
+                    self.update(Message::SectionCancel)
                 } else if self.adding.is_some() {
                     self.update(Message::AddCancel)
                 } else if self.tab().pane.is_some() {

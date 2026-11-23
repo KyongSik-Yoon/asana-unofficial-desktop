@@ -606,3 +606,42 @@ fn toolbar_group_by_project_shows_groups() {
     let _ = app.update(Message::MoveSelected { dir: 1, across: false });
     assert_eq!(app.my_tasks.as_ref().unwrap().tasks[0].gid, "t1");
 }
+
+#[test]
+fn options_show_hide_columns_and_header_plus() {
+    let mut app = fixture();
+    click(&mut app, "Options");
+    assert_eq!(app.view_menu, Some(crate::viewopts::Menu::Options));
+    click(&mut app, "Show/hide columns");
+    assert_eq!(app.view_menu, Some(crate::viewopts::Menu::OptionsColumns));
+    click(&mut app, "Created on");
+    assert!(app.view_opts().columns(true).contains(&crate::viewopts::ColId::CreatedOn));
+    assert_eq!(app.view_menu, Some(crate::viewopts::Menu::OptionsColumns), "toggling keeps the page open");
+    let _ = app.update(Message::ViewMenu(None));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Created on").is_ok(), "new column header");
+    }
+    // 머리글 "+" 도 같은 목록
+    let _ = app.update(Message::ViewMenu(Some(crate::viewopts::Menu::AddColumn)));
+    click(&mut app, "Last modified on");
+    assert!(app.view_opts().columns(true).contains(&crate::viewopts::ColId::Modified));
+}
+
+#[test]
+fn add_task_dropdown_milestone_and_section() {
+    let mut app = fixture();
+    let _ = app.update(Message::ViewMenu(Some(crate::viewopts::Menu::AddTask)));
+    click(&mut app, "Milestone");
+    assert_eq!(app.add_subtype, Some("milestone"));
+    assert!(app.adding.is_some(), "add row opened");
+    let _ = app.update(Message::AddCancel);
+    assert_eq!(app.add_subtype, None);
+    click(&mut app, "Add section");
+    assert_eq!(app.adding_section, Some((false, String::new())));
+    // Tab+N: 맨 위 섹션 입력
+    let _ = app.update(Message::SectionCancel);
+    let _ = app.update(Message::TabKey(true));
+    key(&mut app, Key::Character("n".into()), keyboard::Modifiers::empty());
+    assert_eq!(app.adding_section, Some((true, String::new())));
+}

@@ -98,8 +98,9 @@ fn toolbar<'a>(app: &'a App) -> Element<'a, Message> {
             background: Some(Background::Color(pal.primary_bg_hover)),
             ..Default::default()
         }),
+        crate::popover::popover(
         button(container(Icon::ChevronDown.view(12.0, Color::WHITE)).center(Length::Fill))
-            .on_press(Message::Create)
+            .on_press(Message::ViewMenu(if app.view_menu == Some(crate::viewopts::Menu::AddTask) { None } else { Some(crate::viewopts::Menu::AddTask) }))
             .width(Length::Fixed(22.0))
             .height(Length::Fixed(28.0))
             .padding(0)
@@ -108,21 +109,16 @@ fn toolbar<'a>(app: &'a App) -> Element<'a, Message> {
                 b.border.radius = iced::border::Radius { top_left: 0.0, bottom_left: 0.0, top_right: 6.0, bottom_right: 6.0 };
                 b
             }),
+            crate::toolbar::add_task_menu(app),
+            Message::ViewMenu(None),
+        ),
     ];
-    let tool = |icon: Icon, label: &'a str| -> Element<'a, Message> {
-        button(row![icon.view(12.0, pal.text_weak), t(label, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center).height(Length::Fill))
-            .on_press(Message::Noop)
-            .height(Length::Fixed(28.0))
-            .padding([0, 8])
-            .style(widgets::ghost_style(pal, 6.0, pal.text_weak))
-            .into()
-    };
     row![
         add,
         space::horizontal(),
         crate::toolbar::tools(app),
         container(widgets::vline(pal.border_strong, 16.0)).padding([0, 4]),
-        tool(Icon::Options, s.options),
+        crate::toolbar::options(app),
         widgets::icon_button(pal, Icon::Search, 14.0, 28.0, Message::Find),
     ]
     .spacing(4)

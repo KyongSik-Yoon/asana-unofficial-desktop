@@ -11,6 +11,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 pub const ADD_INPUT_ID: &str = "add-task-input";
 pub const RENAME_ID: &str = "rename-task-input";
+pub const SECTION_INPUT_ID: &str = "add-section-input";
 pub const NO_SECTION: &str = "__none__";
 const ROW_H: f32 = 36.0;
 const COL_DUE: f32 = 119.0;
@@ -25,20 +26,50 @@ pub enum Kind {
     Project,
 }
 
-fn columns(kind: Kind) -> &'static [(Col, f32)] {
-    match kind {
-        Kind::MyTasks => &[(Col::Due, COL_DUE), (Col::Collab, COL_COLLAB), (Col::Projects, COL_PROJECTS), (Col::Visibility, COL_VIS)],
-        Kind::Project => &[(Col::Assignee, COL_ASSIGNEE), (Col::Due, COL_DUE)],
+use crate::viewopts::ColId as Col;
+
+fn col_width(c: Col) -> f32 {
+    match c {
+        Col::Due => COL_DUE,
+        Col::Collab => COL_COLLAB,
+        Col::Projects => COL_PROJECTS,
+        Col::Visibility => COL_VIS,
+        Col::Assignee | Col::CreatedBy => COL_ASSIGNEE,
+        Col::CreatedOn | Col::Modified | Col::CompletedOn => COL_DUE + 21.0,
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Col {
-    Due,
-    Collab,
-    Projects,
-    Visibility,
-    Assignee,
+/// 보기 설정의 열(Options → Show/hide columns)
+fn columns(app: &App, kind: Kind) -> Vec<(Col, f32)> {
+    app.view_opts().columns(kind == Kind::MyTasks).into_iter().map(|c| (c, col_width(c))).collect()
+}
+
+pub fn col_label(app: &App, c: Col) -> &'static str {
+    let s = app.s;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    match c {
+        Col::Due => s.col_due,
+        Col::Collab => s.col_collab,
+        Col::Projects => s.col_projects,
+        Col::Visibility => s.col_visibility,
+        Col::Assignee => s.col_assignee,
+        Col::CreatedBy => if ko { "만든 사람" } else { "Created by" },
+        Col::CreatedOn => if ko { "만든 날짜" } else { "Created on" },
+        Col::Modified => if ko { "마지막 수정 날짜" } else { "Last modified on" },
+        Col::CompletedOn => if ko { "완료 날짜" } else { "Completed on" },
+    }
+}
+
+pub fn col_icon(c: Col) -> Icon {
+    match c {
+        Col::Due => Icon::Calendar,
+        Col::Collab => Icon::Users,
+        Col::Projects => Icon::Clipboard,
+        Col::Visibility => Icon::Lock,
+        Col::Assignee | Col::CreatedBy => Icon::Person,
+        Col::CreatedOn | Col::Modified => Icon::Clock,
+        Col::CompletedOn => Icon::CheckCircle,
+    }
 }
 
 /// 보기 설정(필터·그룹·정렬, viewopts)대로 묶는다. 섹션 그룹이면 섹션이 없는 태스크는 맨 앞 "섹션 없음" 묶음.
@@ -74,19 +105,13 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
     let s = app.s;
     let narrow = app.tab().pane.is_some();
     let mut head = row![space().width(GUTTER), header_cell(app, s.col_name, Length::Fill, 4.0)];
-    for (c, w) in columns(kind) {
-        let label = match c {
-            Col::Due => s.col_due,
-            Col::Collab => s.col_collab,
-            Col::Projects => s.col_projects,
-            Col::Visibility => s.col_visibility,
-            Col::Assignee => s.col_assignee,
-        };
+    for (c, w) in columns(app, kind) {
         head = head.push(widgets::vline(pal.border, ROW_H));
-        head = head.push(header_cell(app, label, Length::Fixed(*w), 8.0));
+        head = head.push(header_cell(app, col_label(app, c), Length::Fixed(w), 8.0));
     }
     head = head.push(widgets::vline(pal.border, ROW_H));
-    head = head.push(container(Icon::Plus.view(14.0, pal.icon)).center(Length::Fixed(PLUS_COL)).height(Length::Fixed(ROW_H)));
+    // 웹: 머리글 "+" → 열 추가(앱은 보이기/숨기기 목록)
+    head = head.push(crate::toolbar::add_column(app, kind == Kind::MyTasks, PLUS_COL, ROW_H));
     if !narrow {
         head = head.push(space().width(TRAIL_COL));
     }
@@ -97,6 +122,9 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
     ];
 
     let mut body = column![];
+    if let Some((true, name)) = &app.adding_section {
+        body = body.push(section_input(app, name));
+    }
     for (section, rows) in grouped(app, list) {
         let collapsed = app.collapsed.contains(&section.gid);
         if section.gid != NO_SECTION {
@@ -125,6 +153,17 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
             body = body.push(add_row(app, &section.gid, bottom_input, app.s.add_task_row));
         }
     }
+    // 웹: 목록 끝 "+ Add section"(섹션 그룹일 때만)
+    if app.view_opts().group == crate::viewopts::GroupKey::Sections {
+        body = body.push(match &app.adding_section {
+            Some((false, name)) => section_input(app, name),
+            _ => button(row![Icon::Plus.view(14.0, pal.text_weak), t(s.add_section, ty::BODY, pal.text_weak, theme::medium())].spacing(6).align_y(Alignment::Center))
+                .on_press(Message::StartAddSection(false))
+                .padding(Padding { left: 8.0 + GUTTER, top: 16.0, bottom: 16.0, right: 8.0 })
+                .style(row_style(Color::TRANSPARENT, None))
+                .into(),
+        });
+    }
     container(
         column![
             head,
@@ -135,6 +174,32 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
         ],
     )
     .padding(Padding { left: 0.0, right: 24.0, ..Padding::ZERO })
+    .into()
+}
+
+/// 새 섹션 이름 입력(Enter 로 만들기, Esc 로 취소)
+fn section_input<'a>(app: &'a App, value: &'a str) -> Element<'a, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    container(
+        text_input(if ko { "섹션 이름" } else { "Untitled section" }, value)
+            .id(SECTION_INPUT_ID)
+            .on_input(Message::SectionEdited)
+            .on_submit(Message::SectionSubmit)
+            .size(16)
+            .padding([4, 8])
+            .font(theme::medium())
+            .style(move |_, _| text_input::Style {
+                background: Background::Color(pal.bg),
+                border: Border { radius: 6.0.into(), width: 1.0, color: pal.primary_bg },
+                icon: pal.icon,
+                placeholder: pal.text_disabled,
+                value: pal.text,
+                selection: pal.selected_bg,
+            }),
+    )
+    .width(Length::Fixed(360.0))
+    .padding(Padding { left: 26.0 + GUTTER, top: 9.0, bottom: 8.0, right: 0.0 })
     .into()
 }
 
@@ -337,8 +402,24 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> El
     };
     let mut r = row![handle, container(name).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).clip(true)];
     let ws_name = app.me.as_ref().map(|m| m.workspace.name.as_str()).unwrap_or("");
-    for (c, w) in columns(kind) {
+    for (c, w) in columns(app, kind) {
+        let date_cell = |d: Option<&str>| -> Element<Message> {
+            match d.and_then(crate::dates::parse) {
+                Some(d) => t(crate::dates::absolute(d, app.lang, crate::dates::today()), ty::SMALL, pal.text, theme::regular()).into(),
+                None => space().into(),
+            }
+        };
         let content: Element<Message> = match c {
+            Col::CreatedBy => match &task.created_by {
+                Some(a) => row![app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0), t(ellipsize(&a.name, 14), ty::BODY, pal.text, theme::regular())]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .into(),
+                None => space().into(),
+            },
+            Col::CreatedOn => date_cell(Some(task.created_at.as_str())),
+            Col::Modified => date_cell(Some(task.modified_at.as_str())),
+            Col::CompletedOn => date_cell(task.completed_at.as_deref()),
             Col::Due => due_cell(app, task, crate::picker::Anchor::Row),
             Col::Collab => {
                 let mut av = row![].spacing(-3.0);
@@ -377,7 +458,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> El
             },
         };
         r = r.push(widgets::vline(pal.border, ROW_H));
-        r = r.push(cell(content, *w));
+        r = r.push(cell(content, w));
     }
     r = r.push(widgets::vline(pal.border, ROW_H));
     r = r.push(space().width(PLUS_COL));
@@ -438,13 +519,13 @@ fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, kind: Kind, narrow: bool)
             name = name.push(space().width(12));
         }
         let mut r = row![container(name).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).clip(true)];
-        for (c, w) in columns(kind) {
+        for (c, w) in columns(app, kind) {
             let content: Element<Message> = match c {
                 Col::Due => due_text(app, st.due_on.as_deref()),
                 _ => space().into(),
             };
             r = r.push(widgets::vline(pal.border, ROW_H));
-            r = r.push(cell(content, *w));
+            r = r.push(cell(content, w));
         }
         r = r.push(widgets::vline(pal.border, ROW_H));
         r = r.push(space().width(PLUS_COL));
@@ -492,8 +573,13 @@ fn add_input<'a>(app: &'a App, value: &'a str) -> Element<'a, Message> {
 
 fn add_input_with<'a>(app: &'a App, value: &'a str, placeholder: &'a str) -> Element<'a, Message> {
     let pal = app.pal;
+    let icon = match app.add_subtype {
+        Some("milestone") => Icon::Milestone,
+        Some("approval") => Icon::Approval,
+        _ => Icon::CheckCircle,
+    };
     row![
-            Icon::CheckCircle.view(16.0, pal.icon),
+            icon.view(16.0, pal.icon),
             text_input(placeholder, value)
                 .id(ADD_INPUT_ID)
                 .on_input(Message::AddEdited)
@@ -570,10 +656,16 @@ fn board<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
         let header = mouse_area(header).on_enter(Message::DragOverSection(section.gid.clone()));
         cols = cols.push(column![header, body].spacing(10).width(Length::Fixed(304.0)).height(Length::Fill));
     }
-    cols = cols.push(
-        container(row![Icon::Plus.view(14.0, pal.text_weak), t(app.s.add_section, (14.0, 20.0), pal.text_weak, theme::regular())].spacing(6).align_y(Alignment::Center))
-            .padding([14, 8]),
-    );
+    if app.view_opts().group == crate::viewopts::GroupKey::Sections {
+        cols = cols.push(match &app.adding_section {
+            Some((false, name)) => section_input(app, name),
+            _ => button(row![Icon::Plus.view(14.0, pal.text_weak), t(app.s.add_section, (14.0, 20.0), pal.text_weak, theme::regular())].spacing(6).align_y(Alignment::Center))
+                .on_press(Message::StartAddSection(false))
+                .padding([14, 8])
+                .style(widgets::ghost_style(pal, 6.0, pal.text_weak))
+                .into(),
+        });
+    }
     scrollable(cols)
         .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(6).scroller_width(6)))
         .style(crate::shell::scroll_style(app.pal))

@@ -19,4 +19,7 @@
 | 툴바 Filter | 패널: 빠른 필터 칩(Incomplete·Completed·Due this week·Due next week), "All filters" 조건 줄(완료 상태·마감일, ▾·×), "+ Add filter", Clear. 걸려 있으면 파란 칩 "Filters: N ×"(내 작업 기본값 Incomplete → "Filters: 1") | 같음. 완료 작업은 데몬이 받는 최근 7일치만(웹 Completed ▾ 의 기간 선택 없음). Add filter 는 완료 상태·마감일만 |
 | 툴바 Sort | 정렬 없으면 9가지 목록(시작일·마감일·만든 사람·만든 날짜·마지막 수정·완료 날짜·좋아요·가나다·프로젝트), 고르면 바로 적용·닫힘. 적용 후 "Sorts: 1 ×" 칩 → 기준·오름/내림 패널. 섹션은 그대로 두고 섹션 안에서 정렬 | 같음. 열 머리글 화살표 표시는 없음 |
 | 툴바 Group | Sections·Custom order 기본. 기준 바꾸면 "Groups: 1 ×". 날짜 기준은 Before M-2 · M-2 · M-1 · Last 30 days · Last 7 days · Yesterday · Today · Tomorrow · Next 7 days · Next 30 days · M+1 · M+2 · After M+2 · No due date(빈 묶음도 보임) | 같음. 빈 묶음의 "Add task" 줄과 ⋯(빈 묶음 숨기기)는 없음. 정렬·다른 그룹 중에는 끌어서 옮기기·Ctrl+↑↓ 가 막힘(웹과 같음) |
+| 툴바 Options | 오른쪽 패널: 보기 이름, Show/hide columns(N hidden), Filters(N applied), Sorts, Groups, Subtasks(Collapsed) | 팝오버로 같은 항목. 열은 기본 4개 + 만든 사람·만든 날짜·마지막 수정·완료 날짜(태그·Blocked by·Blocking·사용자 정의 필드는 없음). 보기 이름 바꾸기·하위 작업 펼침 설정 없음 |
+| 그리드 머리글 "+" | 열(필드) 추가 | 같은 열 보이기/숨기기 목록 |
+| 작업 추가 ▾ | Task(Default) · Approval · Milestone(Shift Tab M) · Section(Tab N) | 같음. 섹션은 맨 위에 이름 입력 칸, 목록·보드 끝 "+ Add section" 은 맨 끝에 추가 |
 | 필터·정렬·그룹 저장 | 웹은 저장된 보기(서버)에 남는다 | 앱은 목록마다 `~/.config/asana-desktop/views.json` 에만 저장 — 웹과 동기화하지 않음 |

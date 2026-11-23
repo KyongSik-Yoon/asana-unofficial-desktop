@@ -359,3 +359,129 @@ pub fn tools(app: &App) -> Element<'_, Message> {
     );
     row![filter, sort, group].spacing(4).align_y(Alignment::Center).into()
 }
+
+/// 열 보이기/숨기기 목록(웹 Options → Show/hide columns, 머리글 "+")
+fn columns_page<'a>(app: &'a App, o: &ViewOpts, my: bool, back: Option<Menu>) -> Element<'a, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let shown = o.columns(my);
+    let mut head = row![].spacing(8).align_y(Alignment::Center);
+    if let Some(b) = back {
+        head = head.push(widgets::icon_button(pal, Icon::ChevronLeft, 16.0, 28.0, Message::ViewMenu(Some(b))));
+    }
+    head = head.push(t(l(ko, "Show/hide columns", "열 표시/숨기기"), ty::LARGE, pal.text, theme::regular()));
+    let mut list = column![t(l(ko, "Show or hide columns in this view", "이 보기에 보일 열을 고릅니다"), ty::SMALL, pal.text_weak, theme::regular())].spacing(4);
+    for c in crate::viewopts::ColId::choices(my) {
+        let on = shown.contains(&c);
+        let msg = Message::ViewSet(Change::ToggleCol(c, my));
+        let sw = iced::widget::toggler(on).on_toggle(move |_| Message::ViewSet(Change::ToggleCol(c, my))).size(16.0);
+        list = list.push(
+            button(
+                row![crate::list::col_icon(c).view(16.0, pal.icon), t(crate::list::col_label(app, c), ty::BODY, pal.text, theme::regular()), space::horizontal(), sw]
+                    .spacing(10)
+                    .align_y(Alignment::Center)
+                    .height(Length::Fill),
+            )
+            .on_press(msg)
+            .width(Length::Fill)
+            .height(Length::Fixed(40.0))
+            .padding([0, 8])
+            .style(widgets::ghost_style(pal, 6.0, pal.text)),
+        );
+    }
+    container(column![head, list].spacing(12).padding(16)).width(Length::Fixed(320.0)).style(widgets::menu_style(pal)).into()
+}
+
+/// Options 패널(웹: 보기 이름 · Show/hide columns · Filters · Sorts · Groups)
+fn options_panel<'a>(app: &'a App, o: &ViewOpts, my: bool) -> Element<'a, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    if app.view_menu == Some(Menu::OptionsColumns) {
+        return columns_page(app, o, my, Some(Menu::Options));
+    }
+    let hidden = crate::viewopts::ColId::choices(my).len() - o.columns(my).len();
+    let link = |icon: Icon, label: &'static str, meta: String, to: Menu| -> Element<'a, Message> {
+        button(
+            row![icon.view(16.0, pal.icon), t(label, ty::BODY, pal.text, theme::regular()), space::horizontal(), t(meta, ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronRight.view(12.0, pal.icon)]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .height(Length::Fill),
+        )
+        .on_press(Message::ViewMenu(Some(to)))
+        .width(Length::Fill)
+        .height(Length::Fixed(36.0))
+        .padding([0, 8])
+        .style(widgets::ghost_style(pal, 6.0, pal.text))
+        .into()
+    };
+    let n = o.filter_count();
+    let view_name = match app.tab().mode {
+        crate::ListMode::List => l(ko, "List", "목록"),
+        crate::ListMode::Board => l(ko, "Board", "보드"),
+    };
+    let body = column![
+        t(view_name, ty::LARGE, pal.text, theme::regular()),
+        space().height(8),
+        link(Icon::Customize, l(ko, "Show/hide columns", "열 표시/숨기기"), if hidden > 0 { if ko { format!("{hidden}개 숨김") } else { format!("{hidden} hidden") } } else { String::new() }, Menu::OptionsColumns),
+        link(Icon::Filter, l(ko, "Filters", "필터"), if n > 0 { if ko { format!("{n}개 적용") } else { format!("{n} applied") } } else { String::new() }, Menu::Filter),
+        link(Icon::Sort, l(ko, "Sorts", "정렬"), if o.sort.is_some() { l(ko, "1 applied", "1개 적용").to_string() } else { String::new() }, Menu::Sort),
+        link(Icon::Group, l(ko, "Groups", "그룹"), String::new(), Menu::Group),
+    ]
+    .spacing(2)
+    .padding(16);
+    container(body).width(Length::Fixed(320.0)).style(widgets::menu_style(pal)).into()
+}
+
+pub fn options(app: &App) -> Element<'_, Message> {
+    let o = app.view_opts();
+    let my = app.list_key() == "my";
+    let open = matches!(app.view_menu, Some(Menu::Options | Menu::OptionsColumns));
+    let b = tool(app, Icon::Options, app.s.options.to_string(), false, Menu::Options, None);
+    popover(b, open.then(|| options_panel(app, &o, my)), Message::ViewMenu(None)).into()
+}
+
+/// 그리드 머리글 오른쪽 "+"
+pub fn add_column(app: &App, my: bool, w: f32, h: f32) -> Element<'_, Message> {
+    let pal = app.pal;
+    let open = app.view_menu == Some(Menu::AddColumn);
+    let b = button(container(Icon::Plus.view(14.0, pal.icon)).center(Length::Fill))
+        .on_press(Message::ViewMenu(if open { None } else { Some(Menu::AddColumn) }))
+        .width(Length::Fixed(w))
+        .height(Length::Fixed(h))
+        .padding(0)
+        .style(widgets::ghost_style(pal, 0.0, pal.icon));
+    let o = app.view_opts();
+    popover(b, open.then(|| columns_page(app, &o, my, None)), Message::ViewMenu(None)).into()
+}
+
+/// 웹 "Add task ▾": Task(Default) · Approval · Milestone(Shift Tab M) · Section(Tab N)
+pub fn add_task_menu(app: &App) -> Option<Element<'_, Message>> {
+    if app.view_menu != Some(Menu::AddTask) {
+        return None;
+    }
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let keycap = |k: &'static str| -> Element<'_, Message> {
+        container(t(k, ty::SMALL, pal.text_weak, iced::Font::MONOSPACE))
+            .padding([1, 5])
+            .style(move |_| container::Style { background: Some(Background::Color(pal.bg_medium)), border: Border { radius: 4.0.into(), ..Border::default() }, ..Default::default() })
+            .into()
+    };
+    let entry = |icon: Icon, label: &'static str, keys: Vec<&'static str>, msg: Message| -> Element<'_, Message> {
+        let mut r = row![icon.view(16.0, pal.icon), t(label, ty::BODY, pal.text, theme::regular()), space::horizontal()].spacing(8).align_y(Alignment::Center);
+        for k in keys {
+            r = r.push(keycap(k));
+        }
+        button(r.spacing(4).height(Length::Fill)).on_press(msg).width(Length::Fill).height(Length::Fixed(36.0)).padding([0, 10]).style(widgets::ghost_style(pal, 6.0, pal.text)).into()
+    };
+    Some(menu(
+        app,
+        vec![
+            entry(Icon::CheckCircle, l(ko, "Task", "작업"), vec![l(ko, "Default", "기본")], Message::CreateKind(None)),
+            entry(Icon::Approval, l(ko, "Approval", "승인"), vec![], Message::CreateKind(Some("approval"))),
+            entry(Icon::Milestone, l(ko, "Milestone", "마일스톤"), vec!["Shift", "Tab", "M"], Message::CreateKind(Some("milestone"))),
+            entry(Icon::Group, l(ko, "Section", "섹션"), vec!["Tab", "N"], Message::StartAddSection(true)),
+        ],
+        260.0,
+    ))
+}

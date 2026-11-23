@@ -278,6 +278,9 @@ pub struct NewTask {
     pub assignee_me: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub insert_after: Option<String>,
+    /// "approval" | "milestone" (웹 "Add task ▾"), 없으면 일반 작업
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_subtype: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -556,6 +559,18 @@ pub async fn patch_task(gid: String, patch: TaskPatch) -> Result<TaskDetail, Str
 pub async fn create_task(new: NewTask) -> Result<TaskRow, String> {
     let body = serde_json::to_vec(&new).map_err(|e| e.to_string())?;
     json("POST", "/v1/tasks", Some(&body)).await
+}
+
+pub async fn create_section(project_gid: String, name: String, insert_before: Option<String>, insert_after: Option<String>) -> Result<Ref, String> {
+    let mut body = serde_json::json!({ "project_gid": project_gid, "name": name });
+    if let Some(b) = insert_before {
+        body["insert_before"] = b.into();
+    }
+    if let Some(a) = insert_after {
+        body["insert_after"] = a.into();
+    }
+    let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
+    json("POST", "/v1/sections", Some(&bytes)).await
 }
 
 pub async fn move_task(gid: String, section_gid: String, insert_before: Option<String>, insert_after: Option<String>) -> Result<(), String> {

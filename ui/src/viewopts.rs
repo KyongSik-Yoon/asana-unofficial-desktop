@@ -90,6 +90,39 @@ pub struct ViewOpts {
     pub group: GroupKey,
     #[serde(default = "yes")]
     pub group_asc: bool,
+    /// 보이는 열(순서대로). None 이면 목록 종류의 기본 열.
+    #[serde(default)]
+    pub cols: Option<Vec<ColId>>,
+}
+
+/// 그리드 열. 웹 "Show/hide columns" 가운데 앱이 데이터를 가진 것.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ColId {
+    Due,
+    Collab,
+    Projects,
+    Visibility,
+    Assignee,
+    CreatedBy,
+    CreatedOn,
+    Modified,
+    CompletedOn,
+}
+
+impl ColId {
+    pub fn defaults(my_tasks: bool) -> Vec<ColId> {
+        if my_tasks { vec![ColId::Due, ColId::Collab, ColId::Projects, ColId::Visibility] } else { vec![ColId::Assignee, ColId::Due] }
+    }
+
+    /// Show/hide columns 목록 순서(웹 내 작업: 기본 4개 → 만든 사람·만든 날짜·마지막 수정·완료 날짜)
+    pub fn choices(my_tasks: bool) -> Vec<ColId> {
+        let mut v = Self::defaults(my_tasks);
+        if !my_tasks {
+            v.extend([ColId::Collab, ColId::Projects]);
+        }
+        v.extend([ColId::CreatedBy, ColId::CreatedOn, ColId::Modified, ColId::CompletedOn]);
+        v
+    }
 }
 
 fn yes() -> bool {
@@ -98,7 +131,7 @@ fn yes() -> bool {
 
 impl Default for ViewOpts {
     fn default() -> Self {
-        Self { completion: Completion::Incomplete, due: None, sort: None, sort_asc: true, group: GroupKey::Sections, group_asc: true }
+        Self { completion: Completion::Incomplete, due: None, sort: None, sort_asc: true, group: GroupKey::Sections, group_asc: true, cols: None }
     }
 }
 
@@ -111,6 +144,10 @@ impl ViewOpts {
     /// 섹션 순서 그대로(끌어서 옮기기·Ctrl+↑↓·섹션 안 작업 추가가 뜻이 있음)
     pub fn custom_order(&self) -> bool {
         self.sort.is_none() && self.group == GroupKey::Sections
+    }
+
+    pub fn columns(&self, my_tasks: bool) -> Vec<ColId> {
+        self.cols.clone().unwrap_or_else(|| ColId::defaults(my_tasks))
     }
 }
 
@@ -128,6 +165,9 @@ pub enum Menu {
     GroupField,
     GroupDir,
     Options,
+    OptionsColumns,
+    /// 그리드 머리글 "+" 에서 연 열 목록
+    AddColumn,
     AddTask,
 }
 
@@ -140,6 +180,8 @@ pub enum Change {
     SortAsc(bool),
     Group(GroupKey),
     GroupAsc(bool),
+    /// 열 보이기/숨기기(내 작업이면 true)
+    ToggleCol(ColId, bool),
 }
 
 impl ViewOpts {
@@ -161,6 +203,21 @@ impl ViewOpts {
                 self.group_asc = true;
             }
             Change::GroupAsc(v) => self.group_asc = v,
+            Change::ToggleCol(c, my) => {
+                let mut cols = self.columns(my);
+                match cols.iter().position(|x| *x == c) {
+                    Some(i) => {
+                        cols.remove(i);
+                    }
+                    // 켜면 목록 순서대로 제자리에
+                    None => {
+                        let rank = |x: &ColId| ColId::choices(my).iter().position(|y| y == x).unwrap_or(usize::MAX);
+                        let at = cols.iter().position(|x| rank(x) > rank(&c)).unwrap_or(cols.len());
+                        cols.insert(at, c);
+                    }
+                }
+                self.cols = Some(cols);
+            }
         }
     }
 }
@@ -434,6 +491,16 @@ mod tests {
 
     fn row(gid: &str, due: Option<&str>, done: bool) -> TaskRow {
         TaskRow { gid: gid.into(), name: gid.into(), due_on: due.map(str::to_string), completed: done, ..Default::default() }
+    }
+
+    #[test]
+    fn toggle_columns_keeps_menu_order() {
+        let mut o = ViewOpts::default();
+        o.apply(Change::ToggleCol(ColId::Collab, true));
+        assert_eq!(o.columns(true), [ColId::Due, ColId::Projects, ColId::Visibility]);
+        o.apply(Change::ToggleCol(ColId::CreatedOn, true));
+        o.apply(Change::ToggleCol(ColId::Collab, true));
+        assert_eq!(o.columns(true), [ColId::Due, ColId::Collab, ColId::Projects, ColId::Visibility, ColId::CreatedOn]);
     }
 
     #[test]

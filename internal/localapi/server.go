@@ -25,9 +25,8 @@ const (
 		"projects.gid,projects.name,projects.color,projects.icon,num_subtasks,num_likes,liked,parent.gid,parent.name," +
 		"memberships.project.gid,memberships.section.gid," +
 		"custom_type.gid,custom_type_status_option.name,custom_type_status_option.color,followers.gid,followers.name,followers.photo.image_60x60," +
-		"created_at,modified_at,created_by.gid,created_by.name"
+		"created_at,modified_at,created_by.gid,created_by.name,created_by.photo.image_60x60"
 	taskDetailFields = taskRowFields + ",notes,html_notes," +
-		"created_by.photo.image_60x60," +
 		"permalink_url,custom_type.name," +
 		"memberships.project.name,memberships.project.color,memberships.project.icon,memberships.section.name," +
 		"tags.gid,tags.name,custom_fields.gid,custom_fields.name,custom_fields.type,custom_fields.display_value," +
@@ -132,6 +131,7 @@ func (s *Server) Handler() http.Handler {
 	v1("DELETE /v1/tasks/{gid}", s.handleDeleteTask)
 	v1("POST /v1/tasks", s.handleCreateTask)
 	v1("POST /v1/tasks/{gid}/move", s.handleMoveTask)
+	v1("POST /v1/sections", s.handleCreateSection)
 	v1("POST /v1/tasks/{gid}/duplicate", s.handleDuplicateTask)
 	v1("POST /v1/tasks/{gid}/comments", s.handleComment)
 	v1("GET /v1/typeahead", s.handleTypeahead)
@@ -644,6 +644,8 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		// InsertAfter/InsertBefore position the task inside section_gid (at most one, section_gid required).
 		InsertAfter  string `json:"insert_after"`
 		InsertBefore string `json:"insert_before"`
+		// ResourceSubtype: "" | "default_task" | "approval" | "milestone" (web "Add task ▾")
+		ResourceSubtype string `json:"resource_subtype"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		badRequest(w, "invalid JSON body")
@@ -651,6 +653,12 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(body.Name) == "" {
 		badRequest(w, "name is required")
+		return
+	}
+	switch body.ResourceSubtype {
+	case "", "default_task", "approval", "milestone":
+	default:
+		badRequest(w, "resource_subtype must be default_task, approval or milestone")
 		return
 	}
 	if body.InsertAfter != "" && body.InsertBefore != "" {
@@ -671,6 +679,9 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		body.Workspace = ws
 	}
 	data := map[string]any{"workspace": body.Workspace, "name": body.Name}
+	if body.ResourceSubtype != "" && body.ResourceSubtype != "default_task" {
+		data["resource_subtype"] = body.ResourceSubtype
+	}
 	if body.AssigneeMe {
 		data["assignee"] = "me"
 	}
@@ -711,6 +722,43 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		sec = myTaskSection(t)
 	}
 	writeJSON(w, 200, toRow(t, sec, s.customTypeOptions(ctx, []aTask{t})))
+}
+
+// handleCreateSection adds a section to a project (my-tasks list gid works too: it is a project).
+// Upstream POST /projects/{gid}/sections {"data":{name, insert_before?|insert_after?}} (section gids).
+func (s *Server) handleCreateSection(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ProjectGID   string `json:"project_gid"`
+		Name         string `json:"name"`
+		InsertBefore string `json:"insert_before"`
+		InsertAfter  string `json:"insert_after"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		badRequest(w, "invalid JSON body")
+		return
+	}
+	if body.ProjectGID == "" || strings.TrimSpace(body.Name) == "" {
+		badRequest(w, "project_gid and name are required")
+		return
+	}
+	if body.InsertAfter != "" && body.InsertBefore != "" {
+		badRequest(w, "insert_after and insert_before are mutually exclusive")
+		return
+	}
+	data := map[string]any{"name": body.Name}
+	if body.InsertBefore != "" {
+		data["insert_before"] = body.InsertBefore
+	} else if body.InsertAfter != "" {
+		data["insert_after"] = body.InsertAfter
+	}
+	var sec aRef
+	err := s.ac.Post(r.Context(), "/projects/"+url.PathEscape(body.ProjectGID)+"/sections", url.Values{"opt_fields": {"gid,name"}}, data, &sec)
+	s.invalidateMutation("")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, Ref{GID: sec.GID, Name: sec.Name})
 }
 
 // handleMoveTask moves a task into a section (my-tasks or project) via POST /sections/{gid}/addTask.

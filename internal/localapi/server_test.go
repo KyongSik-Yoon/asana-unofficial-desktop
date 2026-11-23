@@ -119,6 +119,13 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 		f.mu.Unlock()
 		data(w, `{"gid":"n1","name":"New"}`)
 	})
+	mux.HandleFunc("POST /projects/L1/sections", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.posts = append(f.posts, r.URL.Path+" "+string(b))
+		f.mu.Unlock()
+		data(w, `{"gid":"s9","name":"New section"}`)
+	})
 	mux.HandleFunc("POST /sections/s2/addTask", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -710,6 +717,35 @@ func TestCreateTaskInsertPosition(t *testing.T) {
 		`/sections/s2/addTask {"data":{"insert_after":"t1","task":"n1"}}`,
 		`/tasks {"data":{"name":"X","workspace":"w1"}}`,
 		`/sections/s2/addTask {"data":{"insert_before":"t1","task":"n1"}}`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestCreateSubtypeAndSection(t *testing.T) {
+	f, _, api := newTestServer(t)
+	if code, b := doReq(t, "POST", api.URL+"/v1/tasks", `{"workspace":"w1","name":"M","resource_subtype":"milestone"}`); code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, _ := doReq(t, "POST", api.URL+"/v1/tasks", `{"workspace":"w1","name":"M","resource_subtype":"section"}`); code != 400 {
+		t.Fatalf("bad subtype must be 400, got %d", code)
+	}
+	code, b := doReq(t, "POST", api.URL+"/v1/sections", `{"project_gid":"L1","name":"New section","insert_before":"s1"}`)
+	if code != 200 || strings.TrimSpace(b) != `{"gid":"s9","name":"New section"}` {
+		t.Fatalf("%d %s", code, b)
+	}
+	for _, body := range []string{`{"name":"x"}`, `{"project_gid":"L1","name":" "}`, `{"project_gid":"L1","name":"x","insert_before":"a","insert_after":"b"}`} {
+		if code, _ := doReq(t, "POST", api.URL+"/v1/sections", body); code != 400 {
+			t.Fatalf("%s: %d", body, code)
+		}
+	}
+	f.mu.Lock()
+	got := append([]string(nil), f.posts...)
+	f.mu.Unlock()
+	want := []string{
+		`/tasks {"data":{"name":"M","resource_subtype":"milestone","workspace":"w1"}}`,
+		`/projects/L1/sections {"data":{"insert_before":"s1","name":"New section"}}`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("got %q", got)
