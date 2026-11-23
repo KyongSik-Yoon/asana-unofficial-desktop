@@ -194,7 +194,7 @@ pub fn project<'a>(app: &'a App, gid: &'a str, name: &'a str) -> Element<'a, Mes
         Some(l) => column![toolbar(app), list::view(app, l, Kind::Project)].into(),
         None => loading(app),
     };
-    column![page_header(app, icon.into(), name.to_string(), Some(tabs), Some(base.clone())), body].into()
+    column![page_header(app, icon, name.to_string(), Some(tabs), Some(base.clone())), body].into()
 }
 
 // ---------- 수신함 (웹 실측: 가운데 800px 열, 날짜 묶음, 항목 사이 전체 폭 구분선) ----------
