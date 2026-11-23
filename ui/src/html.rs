@@ -252,7 +252,8 @@ fn spans<'a>(app: &'a App, inlines: &'a [Inline], size: f32, base_bold: bool) ->
         .iter()
         .map(|i| {
             let mut font = if i.bold || base_bold { theme::font(Weight::Bold) } else { theme::regular() };
-            if i.italic {
+            // 한글 등 기울임꼴이 없는 글자에 Italic 을 주면 글자가 사라진다 — 라틴 글자만 기울인다
+            if i.italic && i.text.chars().all(|c| (c as u32) < 0x0250 || !c.is_alphanumeric()) {
                 font.style = FontStyle::Italic;
             }
             if i.code {
@@ -357,5 +358,107 @@ mod tests {
         let b = parse("<body>a\n\nb</body>");
         assert_eq!(b.len(), 3);
         assert_eq!(b[1], Block::Para(vec![]));
+    }
+}
+
+/// 설명 편집용: 블록을 댓글과 같은 표시 문법으로 바꾼다(fmt.rs 의 반대).
+/// 반환: (표시 글, 멘션·작업 링크(이름, gid), 되돌려도 잃는 것이 없는지).
+/// 표·이미지·중첩 목록·강조(mark)·h3 이상은 작업 설명 html 로 되돌릴 수 없어 false.
+pub fn to_markup(raw: &str, blocks: &[Block]) -> (String, Vec<(String, String)>, bool) {
+    let mut ok = !["<img", "<table", "<object", "<iframe"].iter().any(|t| raw.contains(t));
+    let mut mentions: Vec<(String, String)> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    let mut inl = |items: &[Inline], ok: &mut bool| -> String {
+        let mut s = String::new();
+        for i in items {
+            let mut t = i.text.clone();
+            match &i.link {
+                Some(Link::User(g)) | Some(Link::Task(g)) => {
+                    // 웹 알약 글("@Sam", 작업 이름) → "@이름"(저장할 때 <a data-asana-gid/> 로 돌아간다)
+                    let name = t.trim_start_matches('@').trim().to_string();
+                    if !mentions.iter().any(|(_, x)| x == g) {
+                        mentions.push((name.clone(), g.clone()));
+                    }
+                    t = format!("@{name}");
+                }
+                Some(Link::Url(u)) => t = if t == *u { u.clone() } else { format!("[{t}]({u})") },
+                None => {}
+            }
+            if i.code {
+                t = format!("`{t}`");
+            }
+            if i.mark {
+                *ok = false;
+            }
+            if i.strike {
+                t = format!("~~{t}~~");
+            }
+            if i.underline {
+                t = format!("__{t}__");
+            }
+            if i.italic {
+                t = format!("*{t}*");
+            }
+            if i.bold {
+                t = format!("**{t}**");
+            }
+            s.push_str(&t);
+        }
+        s
+    };
+    for b in blocks {
+        match b {
+            Block::Para(c) => lines.push(inl(c, &mut ok)),
+            Block::Heading(h, c) => {
+                if *h > 2 {
+                    ok = false;
+                }
+                lines.push(format!("{} {}", "#".repeat((*h).min(2) as usize), inl(c, &mut ok)));
+            }
+            Block::Item { ordered, index, level, content } => {
+                if *level > 0 {
+                    ok = false;
+                }
+                let m = if *ordered { format!("{index}. ") } else { "- ".into() };
+                lines.push(format!("{m}{}", inl(content, &mut ok)));
+            }
+            Block::Quote(c) => lines.push(format!("> {}", inl(c, &mut ok))),
+            Block::Pre(t) => {
+                lines.push("```".into());
+                lines.extend(t.lines().map(str::to_string));
+                lines.push("```".into());
+            }
+            Block::Rule => lines.push("---".into()),
+        }
+    }
+    (lines.join("\n"), mentions, ok)
+}
+
+#[cfg(test)]
+mod markup_tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_through_notes_html() {
+        let raw = r#"<body><h1>제목</h1>첫 줄 <strong>굵게</strong> <em>기울임</em> <a href="https://x.io">링크</a>
+<ul><li>하나</li><li>둘 <code>c</code></li></ul><blockquote>인용</blockquote><a href="https://app.asana.com/0/0/9/f" data-asana-gid="9" data-asana-type="task">작업 A</a> <a data-asana-gid="7" data-asana-type="user">@Sam</a><hr/></body>"#;
+        let blocks = parse(raw);
+        let (md, mentions, ok) = to_markup(raw, &blocks);
+        assert!(ok, "{md}");
+        assert!(md.contains("# 제목") && md.contains("**굵게**") && md.contains("[링크](https://x.io)") && md.contains("- 하나") && md.contains("> 인용") && md.contains("@작업 A") && md.contains("@Sam") && md.contains("---"), "{md}");
+        assert_eq!(mentions, vec![("작업 A".to_string(), "9".to_string()), ("Sam".to_string(), "7".to_string())]);
+        let back = crate::fmt::to_notes_html(&md, &mentions).unwrap();
+        assert!(back.contains("<h1>제목</h1>") && back.contains("<strong>굵게</strong>") && back.contains(r#"<a data-asana-gid="9"/>"#) && back.contains("<hr/>") && back.contains("<li>하나</li>"), "{back}");
+        // 다시 읽은 글은 같은 표시 글
+        let (md2, _, _) = to_markup(&back, &parse(&back));
+        assert_eq!(md2.replace("@작업 A", "").replace("@Sam", ""), md.replace("@작업 A", "").replace("@Sam", ""));
+    }
+
+    #[test]
+    fn lossy_content_stays_read_only() {
+        for raw in [r#"<body><table><tr><td>a</td></tr></table></body>"#, "<body><ul><li>a<ul><li>b</li></ul></li></ul></body>", "<body><mark>m</mark></body>", "<body><h3>x</h3></body>"] {
+            let (_, _, ok) = to_markup(raw, &parse(raw));
+            assert!(!ok, "{raw}");
+        }
     }
 }

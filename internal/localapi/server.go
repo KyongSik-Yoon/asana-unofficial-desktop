@@ -586,6 +586,8 @@ func (s *Server) handlePatchTask(w http.ResponseWriter, r *http.Request) {
 		Completed *bool   `json:"completed"`
 		Name      *string `json:"name"`
 		Notes     *string `json:"notes"`
+		// HTMLNotes replaces the rich description; must be <body>…</body> (Asana rejects other shapes with 400)
+		HTMLNotes *string `json:"html_notes"`
 		DueOn     *string `json:"due_on"`
 		DueAt     *string `json:"due_at"`
 		StartOn   *string `json:"start_on"`
@@ -654,6 +656,14 @@ func (s *Server) handlePatchTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Notes != nil {
 		data["notes"] = *body.Notes
+	}
+	if body.HTMLNotes != nil {
+		h := strings.TrimSpace(*body.HTMLNotes)
+		if !strings.HasPrefix(h, "<body>") || !strings.HasSuffix(h, "</body>") {
+			badRequest(w, "html_notes must be wrapped in <body>…</body>")
+			return
+		}
+		data["html_notes"] = h
 	}
 	if body.DueOn != nil {
 		if *body.DueOn == "" {

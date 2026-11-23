@@ -40,6 +40,7 @@
 | 글 스타일 메뉴(Normal text ▾) | 7항목(일반·큰/중간/작은 제목, 글머리표·번호 목록, 코드 블록)과 단축키 키캡. 버튼 이름·아이콘과 메뉴 체크는 **커서 줄의 스타일**을 따름 | 같음(2026-11-24 웹·앱 나란히 확인) |
 | 서식 단축키 | Ctrl+B/I/U, Ctrl+Alt+0~3, Ctrl+Shift+8/7/C | 같음. 실제 창에 키를 보내 확인(`ASANA_UI_SCENARIO=keys` + `scripts/verify/keys.sh`). Ctrl+Alt+숫자는 탭 전환·확대 초기화로 새지 않는다 |
 | ⋯ 메뉴, 아래 줄 | ⋯: AI("Work with Dash")·Copy as Markdown / 아래 줄: + · 이모지 · @ · Appreciations(원 안의 별), 오른쪽 "N people will be notified" | ⋯ 는 복사만(AI 없음). "+" 는 파일 첨부, "@" 는 멘션 시작. 이모지·Appreciations 는 아직 동작 없음 |
+| 서식 있는 설명 | 서식대로 보이고, 누르면 그 자리에서 서식 편집 | 서식대로 그려 두고, 누르면 표시 문법(`**굵게**`·`# 제목`·`- 목록`·`> 인용`·`[글](주소)`·`@이름`·`---`) 편집기로 바뀐다. 저장하면 html_notes 로 되돌린다(멘션·작업 링크 유지). "브라우저에서 서식 편집" 링크는 선택. 표·이미지·여러 단계 목록·강조·h3 이 있으면 되돌릴 때 잃으므로 읽기 전용 + 브라우저 편집 |
 | 패널 툴바 좋아요 | 누르면 좋아요, 파란 꽉 찬 엄지 | 같음 |
 | 패널 툴바 ⋯ | Add to projects(Tab P)·Add subtask(Tab S)·Add tags(Tab T)·Attach files·Create follow-up task·Merge duplicate tasks·Summarize·Draft subtasks·Convert to ›·Duplicate task·Print·Make public·Delete task(Tab Bksp) | 같은 항목. 하위 작업 추가·변환(작업·마일스톤·승인)·복제·삭제는 앱에서, 나머지는 아직 브라우저로 연다 |
 | 비공개 안내 띠 | 프로젝트 없는 작업: "This task(milestone/approval) is private to you." + Make public | 같음(Make public 은 브라우저 — 공개 전환 API 없음) |

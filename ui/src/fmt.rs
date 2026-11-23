@@ -81,6 +81,22 @@ pub fn to_html_with(text: &str, mentions: &[(String, String)]) -> Option<String>
     Some(html)
 }
 
+/// 작업 설명용(html_notes): 받는 태그가 댓글과 달라 h3 → h2, 강조(mark)는 글만 남기고, "---" 줄은 <hr/>.
+pub fn to_notes_html(text: &str, mentions: &[(String, String)]) -> Option<String> {
+    let lines: Vec<String> = text.lines().map(|l| if l.trim() == "---" { "\u{E002}".to_string() } else { l.to_string() }).collect();
+    let html = to_html_with(&lines.join("\n"), mentions).or_else(|| lines.iter().any(|l| l == "\u{E002}").then(|| format!("<body>{}</body>", esc(&lines.join("\n")))))?;
+    Some(
+        html.replace("<h3>", "<h2>")
+            .replace("</h3>", "</h2>")
+            .replace("<mark>", "")
+            .replace("</mark>", "")
+            .replace("\n\u{E002}\n", "<hr/>")
+            .replace("\n\u{E002}", "<hr/>")
+            .replace("\u{E002}\n", "<hr/>")
+            .replace("\u{E002}", "<hr/>"),
+    )
+}
+
 fn to_html_inner(text: &str, force: bool) -> Option<String> {
     let mut changed = force;
     let mut out = String::from("<body>");
@@ -173,6 +189,11 @@ mod tests {
         assert_eq!(to_html_with("hi @Sam Kim and @Sam", &m).unwrap(), "<body>hi <a data-asana-gid=\"123\"/> and <a data-asana-gid=\"9\"/></body>");
         assert_eq!(to_html_with("**@Sam** look", &m).unwrap(), "<body><strong><a data-asana-gid=\"9\"/></strong> look</body>");
         assert_eq!(to_html_with("no mention", &m), None, "plain text stays plain");
+    }
+
+    #[test]
+    fn notes_rule_and_heading() {
+        assert_eq!(super::to_notes_html("a\n---\n### b", &[]).unwrap(), "<body>a<hr/><h2>b</h2></body>");
     }
 
     #[test]

@@ -778,7 +778,20 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         ]
         .spacing(8)
         .into(),
-        Some(dr) => text_editor(&dr.notes)
+        Some(dr) if dr.notes_rich && !dr.notes_editing => button(match app.rich.get(&format!("notes:{}", d.row.gid)) {
+            Some(blocks) => crate::html::view(app, blocks),
+            None => t(d.notes.as_str(), ty::BODY_LOOSE, pal.text, theme::regular()).into(),
+        })
+        .on_press(Message::EditNotes)
+        .width(Length::Fill)
+        .padding(8)
+        .style(move |_, st| button::Style {
+            border: Border { radius: 6.0.into(), width: 1.0, color: if matches!(st, button::Status::Hovered) { pal.border_hover } else { Color::TRANSPARENT } },
+            ..Default::default()
+        })
+        .into(),
+        Some(dr) => {
+            let ed: Element<Message> = text_editor(&dr.notes)
             .id(NOTES_ID)
             .placeholder(match (d.row.resource_subtype.as_str(), app.lang == crate::i18n::Lang::Ko) {
                 ("approval", false) => "What is this approval about?",
@@ -805,7 +818,23 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
                 value: pal.text,
                 selection: pal.selected_bg,
             })
-            .into(),
+            .into();
+            if dr.notes_rich {
+                // 서식 있는 설명: 표시 문법(**굵게**, # 제목, - 목록, [글](주소), @이름)으로 편집, 브라우저 편집은 고를 때만
+                let ko = app.lang == crate::i18n::Lang::Ko;
+                column![
+                    ed,
+                    button(row![Icon::Open.view(12.0, pal.text_weak), t(if ko { "브라우저에서 서식 편집" } else { "Edit formatting in browser" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center))
+                        .on_press(Message::OpenUrl(d.permalink_url.clone()))
+                        .padding([2, 8])
+                        .style(widgets::ghost_style(pal, 4.0, pal.text_weak)),
+                ]
+                .spacing(4)
+                .into()
+            } else {
+                ed
+            }
+        }
         None => t(d.notes.as_str(), ty::BODY_LOOSE, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word).into(),
     };
 

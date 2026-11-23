@@ -118,8 +118,13 @@ pub struct Draft {
     /// 서버에서 받은 원본(변경이 없으면 저장하지 않는다)
     pub orig_title: String,
     pub orig_notes: String,
-    /// 서식 있는 설명은 평문 저장으로 서식이 지워지므로 편집을 막는다
+    /// 표시 문법으로 옮길 수 없는 서식(표·이미지·중첩 목록 등)이 있으면 편집을 막는다
     pub notes_locked: bool,
+    /// 서식 있는 설명을 표시 문법으로 편집 중(저장할 때 html_notes 로 되돌린다), 그 안의 멘션·작업 링크
+    pub notes_rich: bool,
+    pub notes_mentions: Vec<(String, String)>,
+    /// 서식 있는 설명은 평소 서식대로 그리고, 누르면 표시 문법 편집기로(웹은 그 자리에서 편집)
+    pub notes_editing: bool,
     pub title: String,
     pub title_editor: text_editor::Content,
     pub title_dirty: bool,
@@ -401,6 +406,8 @@ pub enum Message {
     TitleEdited(String),
     TitleAction(text_editor::Action),
     NotesAction(text_editor::Action),
+    /// 서식대로 그려 둔 설명을 눌러 편집 시작
+    EditNotes,
     FlushDraft,
     CommentAction(text_editor::Action),
     CommentFormat(Fmt),
@@ -728,15 +735,25 @@ impl App {
             .map(|x| x.comment.text())
             .unwrap_or_default();
         let keep_mentions = self.draft.as_ref().filter(|x| x.gid == d.row.gid).map(|x| x.mentions.clone()).unwrap_or_default();
+        // 서식 있는 설명: 표시 문법으로 바꿔 편집(되돌려도 잃는 것이 없을 때만)
+        let (notes_text, notes_rich, notes_locked, notes_mentions) = if d.has_rich_notes() {
+            let (md, mentions, ok) = html::to_markup(&d.html_notes, &html::parse(&d.html_notes));
+            if ok { (md, true, false, mentions) } else { (d.notes.clone(), false, true, Vec::new()) }
+        } else {
+            (d.notes.clone(), false, false, Vec::new())
+        };
         self.draft = Some(Draft {
             gid: d.row.gid.clone(),
             orig_title: d.row.name.clone(),
-            orig_notes: d.notes.clone(),
-            notes_locked: d.has_rich_notes(),
+            orig_notes: notes_text.clone(),
+            notes_locked,
+            notes_rich,
+            notes_mentions,
+            notes_editing: false,
             title: d.row.name.clone(),
             title_editor: text_editor::Content::with_text(&d.row.name),
             title_dirty: false,
-            notes: text_editor::Content::with_text(&d.notes),
+            notes: text_editor::Content::with_text(&notes_text),
             notes_dirty: false,
             comment: text_editor::Content::with_text(keep_comment.trim_end_matches('\n')),
             mentions: keep_mentions,
@@ -760,12 +777,17 @@ impl App {
             let text = d.notes.text().trim_end_matches('\n').to_string();
             if text != d.orig_notes.trim_end_matches('\n') {
                 d.orig_notes = text.clone();
-                patch.notes = Some(text);
+                // 서식 있는 설명이었거나 표시 문법을 쓰면 html_notes 로, 아니면 평문
+                match fmt::to_notes_html(&text, &d.notes_mentions) {
+                    Some(h) => patch.html_notes = Some(h),
+                    None if d.notes_rich => patch.html_notes = Some(format!("<body>{}</body>", text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"))),
+                    None => patch.notes = Some(text),
+                }
             }
         }
         d.title_dirty = false;
         d.notes_dirty = false;
-        if patch.name.is_none() && patch.notes.is_none() {
+        if patch.name.is_none() && patch.notes.is_none() && patch.html_notes.is_none() {
             return Task::none();
         }
         let gid = d.gid.clone();
@@ -1137,6 +1159,7 @@ impl App {
             Message::Patched(gid, r) => match r {
                 Ok(d) => {
                     self.set_completed_everywhere(&gid, d.row.completed);
+                    self.cache_rich(&d);
                     self.details.insert(gid, d);
                     Task::none()
                 }
@@ -1178,6 +1201,12 @@ impl App {
                 Task::none()
             }
             Message::FlushDraft => self.flush_draft(),
+            Message::EditNotes => {
+                if let Some(d) = self.draft.as_mut() {
+                    d.notes_editing = true;
+                }
+                iced::widget::operation::focus(pane::NOTES_ID)
+            }
             Message::FmtMenu(v) => {
                 self.fmt_menu = v;
                 Task::none()
@@ -2500,7 +2529,24 @@ impl App {
                         self.pane_picker = None;
                         self.update(Message::AttachFiles)
                     }
-                    "v0-open" | "p0-open" => match std::env::var("ASANA_UI_WATCH_TASK") {
+                    "r1-edited" => {
+                        use iced::widget::text_editor::{Action, Edit, Motion};
+                        let _ = self.update(Message::NotesAction(Action::Move(Motion::DocumentEnd)));
+                        let _ = self.update(Message::NotesAction(Action::Edit(Edit::Enter)));
+                        for ch in "앱에서 덧붙인 **굵은** 줄".chars() {
+                            let _ = self.update(Message::NotesAction(Action::Edit(Edit::Insert(ch))));
+                        }
+                        self.update(Message::FlushDraft)
+                    }
+                    "r2-reload" => match self.tab().pane.clone() {
+                        Some(g) => {
+                            self.details.remove(&g);
+                            self.draft = None;
+                            self.load_task(g)
+                        }
+                        None => Task::none(),
+                    },
+                    "v0-open" | "p0-open" | "r0-open" => match std::env::var("ASANA_UI_WATCH_TASK") {
                         Ok(g) => self.update(Message::OpenTask(g)),
                         Err(_) => Task::none(),
                     },

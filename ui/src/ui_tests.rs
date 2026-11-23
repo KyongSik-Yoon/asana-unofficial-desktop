@@ -974,3 +974,50 @@ fn opening_inbox_card_marks_its_notifications_read() {
     assert!(app.inbox.as_ref().unwrap().iter().all(|n| n.is_read), "both notifications of the task are read");
     assert_eq!(app.tab().pane.as_deref(), Some("t1"));
 }
+
+#[test]
+fn rich_description_is_editable_and_saves_html_notes() {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let detail = TaskDetail {
+        row: row("t1", "Write spec"),
+        notes: "Plan\nstep".into(),
+        html_notes: "<body><strong>Plan</strong>\n<ul><li>step</li></ul></body>".into(),
+        permalink_url: "https://app.asana.com/0/0/t1/f".into(),
+        ..Default::default()
+    };
+    let _ = app.update(Message::TaskLoaded("t1".into(), Ok(detail)));
+    let d = app.draft.as_ref().unwrap();
+    assert!(d.notes_rich && !d.notes_locked);
+    assert_eq!(d.notes.text().trim_end(), "**Plan**\n- step");
+    // 평소엔 서식대로(편집기 없음), 누르면 편집기 + 브라우저 링크(선택)
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Edit formatting in browser").is_err());
+    }
+    // 서식 글은 rich_text 조각이라 시뮬레이터 글 찾기에 안 잡힌다 — 누름은 메시지로
+    let _ = app.update(Message::EditNotes);
+    assert!(app.draft.as_ref().unwrap().notes_editing);
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Edit formatting in browser").is_ok(), "browser editing stays optional");
+    }
+    // 편집 → 저장 패치는 html_notes
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(iced::widget::Id::new(pane::NOTES_ID)).expect("notes editor");
+        ui.tap_key(Key::Named(Named::End));
+        ui.typewrite(" two");
+        ui.into_messages().collect()
+    };
+    apply(&mut app, msgs);
+    assert!(app.draft.as_ref().unwrap().notes_dirty);
+    let d = app.draft.as_ref().unwrap();
+    let html = crate::fmt::to_notes_html(&d.notes.text(), &d.notes_mentions).unwrap();
+    assert!(html.contains("<strong>Plan</strong>") && html.contains("<li>step") , "{html}");
+    // 표가 있는 설명은 잠근다
+    let _ = app.update(Message::OpenTask("t2".into()));
+    let t = TaskDetail { row: row("t2", "Review PR"), html_notes: "<body><table><tr><td>a</td></tr></table></body>".into(), ..Default::default() };
+    let _ = app.update(Message::TaskLoaded("t2".into(), Ok(t)));
+    assert!(app.draft.as_ref().unwrap().notes_locked);
+}

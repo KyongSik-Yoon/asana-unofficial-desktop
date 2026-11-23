@@ -277,6 +277,9 @@ pub struct TaskPatch {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// 서식 있는 설명 전체(<body>…</body>)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub html_notes: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub due_on: Option<String>,
     /// "me" | "" (해제) | 사용자 gid

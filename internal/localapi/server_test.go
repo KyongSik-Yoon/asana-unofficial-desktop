@@ -850,6 +850,21 @@ func TestRenameDeleteSection(t *testing.T) {
 	}
 }
 
+func TestPatchHTMLNotes(t *testing.T) {
+	f, _, api := newTestServer(t)
+	if code, b := doReq(t, "PATCH", api.URL+"/v1/tasks/t1", `{"html_notes":"<body><strong>x</strong></body>"}`); code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, _ := doReq(t, "PATCH", api.URL+"/v1/tasks/t1", `{"html_notes":"<b>x</b>"}`); code != 400 {
+		t.Fatalf("unwrapped html must be 400")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if last := f.puts[len(f.puts)-1]; last != `{"data":{"html_notes":"\u003cbody\u003e\u003cstrong\u003ex\u003c/strong\u003e\u003c/body\u003e"}}` {
+		t.Fatalf("put %s", last)
+	}
+}
+
 func TestSubtaskConvertApprove(t *testing.T) {
 	f, _, api := newTestServer(t)
 	code, b := doReq(t, "POST", api.URL+"/v1/tasks/t1/subtasks", `{"name":"Sub"}`)
