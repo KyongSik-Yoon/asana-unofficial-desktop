@@ -1012,6 +1012,16 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
 fn system_line<'a>(app: &'a App, who: &str, what: &str, at: &str) -> Element<'a, Message> {
     let pal = app.pal;
     // 시스템 스토리 text 는 행위자 이름으로 시작하는 경우가 있다("Sam changed ...").
+    // 한국어 화면이면 영어 활동 문구를 옮긴다(i18n::activity)
+    let what_owned;
+    let what = if app.lang == crate::i18n::Lang::Ko {
+        let rest = if !who.is_empty() { what.strip_prefix(who).unwrap_or(what).trim() } else { what };
+        let k = crate::i18n::activity(app.lang, rest);
+        what_owned = if k != rest { format!("{who}님이 {k}") } else { what.to_string() };
+        what_owned.as_str()
+    } else {
+        what
+    };
     let line = if who.is_empty() || what.starts_with(who) {
         what.to_string()
     } else {

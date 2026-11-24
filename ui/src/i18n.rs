@@ -292,3 +292,89 @@ pub fn strings(lang: Lang) -> &'static S {
         Lang::En => &EN,
     }
 }
+
+/// Asana 시스템 활동 문구(영어로만 온다)를 한국어로. 행위자 이름을 뺀 나머지("completed this task" 등)를 받는다.
+/// 모르는 문구는 그대로 둔다.
+pub fn activity(lang: Lang, rest: &str) -> String {
+    if lang != Lang::Ko {
+        return rest.to_string();
+    }
+    let r = rest.trim();
+    let fixed = [
+        ("completed this task", "이 작업을 완료했습니다"),
+        ("marked this task incomplete", "이 작업을 미완료로 표시했습니다"),
+        ("marked incomplete", "미완료로 표시했습니다"),
+        ("created this task", "이 작업을 만들었습니다"),
+        ("assigned to you", "나에게 배정했습니다"),
+        ("unassigned this task", "배정을 해제했습니다"),
+        ("removed the due date", "마감일을 지웠습니다"),
+        ("changed the description", "설명을 바꿨습니다"),
+        ("liked this task", "이 작업을 좋아합니다"),
+        ("liked your comment", "내 댓글을 좋아합니다"),
+        ("liked your task", "내 작업을 좋아합니다"),
+        ("requested changes on this request", "변경을 요청했습니다"),
+        ("approved this request", "승인했습니다"),
+        ("rejected this request", "거절했습니다"),
+        ("attached", "파일을 첨부했습니다"),
+        ("reacted to your comment", "내 댓글에 반응했습니다"),
+        ("completed this milestone", "이 마일스톤을 완료했습니다"),
+    ];
+    if let Some((_, k)) = fixed.iter().find(|(e, _)| *e == r) {
+        return k.to_string();
+    }
+    let pat = |pre: &str, suf: &str| -> Option<String> { r.strip_prefix(pre).and_then(|x| x.strip_suffix(suf).or(Some(x)).filter(|_| suf.is_empty() || r.ends_with(suf))).map(|x| x.trim().to_string()) };
+    if let Some(x) = pat("assigned this task to ", "").or_else(|| pat("assigned to ", "")) {
+        return format!("{x} 님에게 배정했습니다");
+    }
+    if let Some(x) = pat("changed the due date to ", "") {
+        return format!("마감일을 {x}(으)로 바꿨습니다");
+    }
+    if let Some(x) = pat("changed the name to ", "") {
+        return format!("이름을 {x}(으)로 바꿨습니다");
+    }
+    if let Some(x) = pat("added subtask ", "") {
+        return format!("하위 작업 {x} 을(를) 추가했습니다");
+    }
+    if let Some(x) = pat("added ", " as a collaborator") {
+        return format!("{x} 님을 협업자로 추가했습니다");
+    }
+    if let Some(x) = pat("removed this task from ", "") {
+        return format!("{x}에서 이 작업을 뺐습니다");
+    }
+    if let Some(x) = pat("added this task to ", "").or_else(|| pat("added to ", "")) {
+        return format!("{x}에 추가했습니다");
+    }
+    // moved this task from "A" to "B" in P
+    if let Some(x) = pat("moved this task from ", "")
+        && let Some((from_to, project)) = x.rsplit_once(" in ")
+        && let Some((a, b)) = from_to.split_once(" to ")
+    {
+        return format!("{project}에서 {a} → {b}(으)로 옮겼습니다");
+    }
+    // changed Field from "A" to "B"
+    if let Some(x) = pat("changed ", "")
+        && let Some((field, ab)) = x.split_once(" from ")
+        && let Some((a, b)) = ab.split_once(" to ")
+    {
+        return format!("{field} 을(를) {a}에서 {b}(으)로 바꿨습니다");
+    }
+    rest.to_string()
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+
+    #[test]
+    fn korean_activity_lines() {
+        let ko = |s: &str| activity(Lang::Ko, s);
+        assert_eq!(ko("completed this task"), "이 작업을 완료했습니다");
+        assert_eq!(ko("assigned to Alvin"), "Alvin 님에게 배정했습니다");
+        assert_eq!(ko("changed the due date to Nov 30"), "마감일을 Nov 30(으)로 바꿨습니다");
+        assert_eq!(ko(r#"moved this task from "TODO" to "DONE" in Website Redesign"#), r#"Website Redesign에서 "TODO" → "DONE"(으)로 옮겼습니다"#);
+        assert_eq!(ko("changed Issue from Open to Closed"), "Issue 을(를) Open에서 Closed(으)로 바꿨습니다");
+        assert_eq!(ko("added Alex as a collaborator"), "Alex 님을 협업자로 추가했습니다");
+        assert_eq!(ko("did something new"), "did something new", "unknown stays");
+        assert_eq!(activity(Lang::En, "completed this task"), "completed this task");
+    }
+}

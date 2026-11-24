@@ -430,7 +430,7 @@ fn inbox_item<'a>(app: &'a App, n: &'a crate::ipc::Notification) -> Element<'a, 
         .spacing(4)
         .into()
     } else {
-        let rest = n.story_text.strip_prefix(who_name).unwrap_or(&n.story_text).trim().to_string();
+        let rest = crate::i18n::activity(app.lang, n.story_text.strip_prefix(who_name).unwrap_or(&n.story_text).trim());
         row![
             t(who_name, (14.0, 20.0), pal.text, theme::semibold()),
             t(format!(" {rest}"), (14.0, 20.0), pal.text, theme::regular()),
