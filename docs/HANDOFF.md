@@ -41,14 +41,11 @@
 읽음↔안 읽음을 확인하고 원상태로 돌렸다. 아직 안 한 것: 태그(워크스페이스에 태그가 없고, 만들면 모두에게 보임), 동료 협업자 추가(알림).
 시험 프로젝트가 필요하면 asana-v2 MCP `create_project`(privacy private)로 만들고, 지우기는 웹 프로젝트 ▾ → Delete project.
 
-## 남은 일 (우선순위 순 제안)
+## 남은 일
 
-1. 아직 안 본 화면의 웹 대조: 보드(카드 ⋯·열 머리글 ⋯·열 추가), 프로젝트 페이지(제목 ▾ = Edit project settings · Manage project
-   permissions · Set color & icon › · Copy project link · Duplicate · Save as template · Add to portfolio · Create table from project ·
-   Import › · Export or sync › · Archive · Delete project, Share·Customize·보기 탭 "+", 웹은 빈 "Untitled section" 을 숨김),
-   셸(사이드바 Work "+"·항목 ⋯, 탑바 도움말·프로필 메뉴), 홈 위젯 ⋯.
-4. 알려진 차이: 하위 작업 수(웹은 미완료만, 맞추려면 작업마다 조회), 댓글·첨부 수(API 없음), 수신함 프로젝트 이름,
-   활동 문구 한국어화, 첨부 이미지 미리보기, 트레이·알림음.
+웹과 맞출 수 있는 화면 대조는 모두 끝났다(목록·패널·수신함·홈·보드·프로젝트 페이지·셸, 2026-11-24). 표는 INTERACTION.md.
+남은 것은 공개 API 가 없거나 웹 대화상자라 브라우저로 넘기는 항목과 알려진 차이뿐이다 — PARITY.md "남은 차이"와 INTERACTION.md 의
+"브라우저" 표기. 확인 덜 한 것: 태그 실계정(워크스페이스에 태그 없음), hover·우클릭 메뉴의 실제 마우스 조작(시뮬레이터·메시지로만).
 
 ## 검증 환경 (이전 세션의 임시 폴더는 사라지니 다시 만든다)
 
