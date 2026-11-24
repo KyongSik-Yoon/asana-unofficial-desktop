@@ -1272,3 +1272,48 @@ fn inbox_unread_badge_counts_cards() {
     let mut ui = sim(&app);
     assert!(ui.find("2").is_ok(), "two unread cards");
 }
+
+#[test]
+fn local_star_and_inbox_archive_bookmark() {
+    use crate::ipc::{Notification, ProjectRef, WorkObject};
+    let mut app = fixture();
+    app.sidebar.projects = vec![ProjectRef { gid: "p1".into(), name: "Alpha".into(), ..Default::default() }];
+    // 사이드바 우클릭 → 즐겨찾기에 추가(이 PC) → Starred 에 "· PC"
+    let _ = app.update(Message::ShellProject("p1".into(), false));
+    click(&mut app, "Add to starred (this PC)");
+    assert!(app.local.is_starred("p1"));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Alpha · PC").is_ok());
+    }
+    // 수신함: 카드 hover → 보관 → Activity 에서 사라지고 Archive 탭에
+    let n = |gid: &str, task: &str| Notification {
+        gid: gid.into(),
+        created_at: "2026-11-24T01:00:00Z".into(),
+        work_objects: vec![WorkObject { gid: task.into(), name: format!("Task {task}"), resource_type: "task".into() }],
+        ..Default::default()
+    };
+    app.inbox = Some(vec![n("1", "A"), n("2", "B")]);
+    let _ = app.update(Message::Navigate(Page::Inbox));
+    let _ = app.update(Message::Hover(Some("1".into())));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Bookmark").is_ok(), "hover shows card buttons");
+    }
+    // "Archive" 는 탭 글과 겹쳐 메시지로
+    let _ = app.update(Message::ArchiveCard("A".into()));
+    assert_eq!(app.local.archived, vec!["1".to_string()]);
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Task A").is_err() && ui.find("Task B").is_ok());
+    }
+    let _ = app.update(Message::InboxLocalTab(Some(2)));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Task A").is_ok() && ui.find("Task B").is_err());
+    }
+    let _ = app.update(Message::BookmarkCard("B".into()));
+    let _ = app.update(Message::InboxLocalTab(Some(1)));
+    let mut ui = sim(&app);
+    assert!(ui.find("Task B").is_ok());
+}

@@ -64,7 +64,7 @@
 | Filter | 빠른 필터: Mentioned · Assigned to me · Assigned by me · Unread only · For me · From(자주 보낸 3명), "Filters: N" | 같음(받아 둔 알림에서 거름). Add filter 없음 |
 | Sort / Density | Newest·Oldest / Detailed·Compact | 같음 |
 | ⋯ | Inbox AI summary · Expand notifications · Archive all | 펼치기는 앱에서, AI·모두 보관은 브라우저(보관 API 없음) |
-| 탭 | Activity · Bookmarks · Archive · @Mentioned | Activity·@Mentioned 는 앱, Bookmarks·Archive 는 브라우저(API 없음) |
+| 탭 | Activity · Bookmarks · Archive · @Mentioned | 모두 앱. Bookmarks·Archive 는 공개 API 가 없어 **이 PC 에만** 저장(카드 hover 의 북마크·보관), 탭 위에 안내 문구 |
 | 새 알림 | 데스크톱 알림·Dock 배지(맥 앱) | 앱이 켜져 있는 동안(데몬이 수신함 변화를 SSE 로 알림) 새 안 읽은 알림을 데스크톱 알림(notify-send)으로, 넷 이상이면 묶어서. 사이드바 Inbox 옆에 안 읽은 카드 수. `ASANA_UI_NOTIFY=0` 이면 끔 |
 | 읽음 처리 | 카드를 열면 그 작업의 알림이 읽음 | 같음(`POST /users/me/notifications/markRead`, 실제 알림 하나로 읽음↔안 읽음 확인 후 원상태) |
 
@@ -84,6 +84,7 @@
 | 보드 카드의 프로젝트 칩 | 프로젝트 보드에서는 그 프로젝트 칩을 숨김 | 같음 |
 | 보드 열 머리글 | 마우스를 올리면 ⇤(열 접기) · + · ⋯, 이름을 누르면 이름 바꾸기, 접은 열은 좁은 세로 띠 | 같음(⋯ 메뉴는 목록 섹션 메뉴와 같은 항목, 문구만 "열") |
 | 프로젝트 제목 ▾ | Edit project settings · Manage permissions · Set color & icon › · Copy project link · Duplicate · Save as template · Add to portfolio · Create table · Import › · Export or sync › · Archive · Delete project | 같은 항목. 설정(이름·소유자·마감일·설명)·권한(멤버·공개 범위)·색과 아이콘·링크 복사·복제(끝나면 새 프로젝트로)·템플릿 저장·포트폴리오 추가·보관·삭제는 앱 대화상자로, Export or sync › 의 CSV 저장(포털 저장 창)·인쇄(인쇄용 화면을 브라우저 인쇄 창으로)는 앱, 표 만들기·가져오기·시트 동기화와 설정의 의존 관계·일정·알림 탭은 브라우저 |
+| 즐겨찾기 ☆ | 즐겨찾기(사이드바 Starred) | Asana 즐겨찾기는 그대로 보이고(해제는 브라우저), 그 밖의 프로젝트는 ☆·사이드바 우클릭으로 **이 PC 즐겨찾기**에 넣고 뺀다(Starred 에 "· PC") |
 | 제목 옆 ☆ · 상태 | 즐겨찾기 · "● On track" 칩(없으면 Set status) → 상태 업데이트 | 상태 칩·상태 업데이트 대화상자(5가지 상태·제목·요약)는 앱, ☆ 는 브라우저(즐겨찾기 API 없음) |
 | Share | 멤버·초대·볼 수 있는 사람 | 공유 대화상자(멤버 추가·빼기, 공개 범위 나만·팀·워크스페이스) |
 | 보기 탭 | Overview · List · Board · Timeline · Dashboard · Calendar · Messages · Knowledge · + | 같은 탭(List·Board 는 앱, 나머지와 + 는 브라우저) |

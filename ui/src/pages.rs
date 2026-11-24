@@ -191,12 +191,25 @@ fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs
         (_, Some(url)) => crate::popover::popover(caret, open.then(|| my_tasks_menu(app, url)), Message::HeaderMenu(false)).into(),
         _ => Icon::ChevronDown.view(16.0, pal.icon).into(),
     };
-    let mut title_row = row![icon, t(title, ty::H5, pal.text, theme::medium()), caret]
+    let mut title_row = row![icon, t(title.clone(), ty::H5, pal.text, theme::medium()), caret]
         .spacing(12)
         .align_y(Alignment::Center)
         .height(Length::Fixed(28.0));
     if let (Some(_), Some(url)) = (project, link.clone()) {
-        title_row = title_row.push(widgets::icon_button(pal, Icon::PStar, 14.0, 24.0, Message::OpenUrl(url.clone())));
+        // ☆: Asana 즐겨찾기면 채운 별(해제는 브라우저 — API 없음), 아니면 이 PC 즐겨찾기 토글
+        let gid0 = project.unwrap_or_default();
+        let fav = app.sidebar.favorites.iter().any(|p| p.gid == gid0);
+        let local = app.local.is_starred(gid0);
+        let pref = app.projects.get(gid0).map(|p| crate::ipc::ProjectRef { gid: p.gid.clone(), name: p.name.clone(), color: p.color.clone(), icon: p.icon.clone() }).unwrap_or_else(|| crate::ipc::ProjectRef { gid: gid0.to_string(), name: title.clone(), ..Default::default() });
+        let star_msg = if fav { Message::OpenUrl(url.clone()) } else { Message::ToggleLocalStar(pref) };
+        title_row = title_row.push(
+            button(container(Icon::PStar.view(14.0, if fav || local { pal.warning_text } else { pal.icon })).center(Length::Fill))
+                .on_press(star_msg)
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(24.0))
+                .padding(0)
+                .style(widgets::ghost_style(pal, 6.0, pal.icon)),
+        );
         // 웹: 상태가 있으면 "● On track" 칩, 없으면 "Set status" — 누르면 상태 업데이트 대화상자
         let gid = project.unwrap_or_default().to_string();
         let status = app.projects.get(&gid).and_then(|p| p.status.clone());
@@ -363,10 +376,10 @@ pub fn inbox(app: &App) -> Element<'_, Message> {
                 .into()
         };
         row![
-            pill(s.activity, !app.inbox_view.mentioned_tab, Message::InboxTab(false)),
-            // 북마크·보관함은 공개 API 가 없어 브라우저로, @Mentioned 는 받아 둔 알림에서 거른다
-            pill(s.bookmarks, false, Message::OpenUrl("https://app.asana.com/0/inbox/bookmarks".into())),
-            pill(s.archive, false, Message::OpenUrl("https://app.asana.com/0/inbox/archive".into())),
+            pill(s.activity, !app.inbox_view.mentioned_tab && app.inbox_view.local_tab.is_none(), Message::InboxTab(false)),
+            // 북마크·보관함은 공개 API 가 없어 이 PC 에만 저장한다(웹과 동기화 안 됨), @Mentioned 는 받아 둔 알림에서 거른다
+            pill(s.bookmarks, app.inbox_view.local_tab == Some(1), Message::InboxLocalTab(Some(1))),
+            pill(s.archive, app.inbox_view.local_tab == Some(2), Message::InboxLocalTab(Some(2))),
             pill(s.mentioned, app.inbox_view.mentioned_tab, Message::InboxTab(true)),
             container(Icon::Plus.view(16.0, pal.icon)).center(Length::Fixed(28.0)),
         ]
@@ -396,7 +409,15 @@ pub fn inbox(app: &App) -> Element<'_, Message> {
             let mut col = column![];
             let mut last_group = String::new();
             let me = app.me.as_ref().map(|m| m.gid.as_str()).unwrap_or("");
-            for n in crate::inbox::visible(&app.inbox_view, items, me) {
+            if app.inbox_view.local_tab.is_some() {
+                let ko = app.lang == crate::i18n::Lang::Ko;
+                col = col.push(
+                    container(t(if ko { "이 PC 에만 저장된 목록입니다 — 웹·다른 기기의 북마크·보관함과 다를 수 있습니다." } else { "Saved on this PC only — may differ from bookmarks/archive on the web." }, ty::SMALL, pal.text_weak, theme::regular()))
+                        .center_x(Length::Fill)
+                        .padding([8, 0]),
+                );
+            }
+            for n in crate::inbox::visible_local(&app.inbox_view, items, me, &app.local) {
                 let group = dates::day_group(&n.created_at, app.lang);
                 if group != last_group {
                     col = col.push(
@@ -456,6 +477,24 @@ fn inbox_item<'a>(app: &'a App, n: &'a crate::ipc::Notification) -> Element<'a, 
     ]
     .spacing(8)
     .align_y(Alignment::Center);
+    // 웹: 카드에 마우스를 올리면 북마크·보관(✓). 이 PC 에만 저장된다.
+    if let Some(o) = obj.filter(|_| app.hovered.as_deref() == Some(n.gid.as_str())) {
+        let ko = app.lang == crate::i18n::Lang::Ko;
+        let marked = app.local.bookmarks.contains(&n.gid);
+        let archived = app.local.archived.contains(&n.gid);
+        head = head.push(
+            button(row![Icon::PStar.view(12.0, if marked { pal.primary_text } else { pal.icon }), t(if ko { "북마크" } else { "Bookmark" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center))
+                .on_press(Message::BookmarkCard(o.gid.clone()))
+                .padding([2, 6])
+                .style(widgets::ghost_style(pal, 4.0, pal.text_weak)),
+        );
+        head = head.push(
+            button(row![Icon::Check.view(12.0, pal.icon), t(if archived { if ko { "보관 해제" } else { "Unarchive" } } else if ko { "보관" } else { "Archive" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center))
+                .on_press(Message::ArchiveCard(o.gid.clone()))
+                .padding([2, 6])
+                .style(widgets::ghost_style(pal, 4.0, pal.text_weak)),
+        );
+    }
     if !n.is_read {
         head = head.push(container(space()).width(Length::Fixed(12.0)).height(Length::Fixed(12.0)).style(move |_| container::Style {
             background: Some(Background::Color(pal.primary_bg_hover)),
@@ -489,7 +528,7 @@ fn inbox_item<'a>(app: &'a App, n: &'a crate::ipc::Notification) -> Element<'a, 
     if let Some(m) = target {
         b = b.on_press(m);
     }
-    b.into()
+    iced::widget::mouse_area(b).on_enter(Message::Hover(Some(n.gid.clone()))).on_exit(Message::Hover(None)).into()
 }
 
 // ---------- 홈 (웹 실측: 1200 폭 가운데, My tasks 위젯 전체 폭 400, 아래 2열 위젯) ----------

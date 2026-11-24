@@ -36,6 +36,8 @@ pub struct View {
     pub expand: bool,
     /// @Mentioned 탭
     pub mentioned_tab: bool,
+    /// 이 PC 탭: Some(1) Bookmarks, Some(2) Archive
+    pub local_tab: Option<u8>,
     pub menu: Option<Menu>,
 }
 
@@ -60,10 +62,21 @@ fn passes(f: &Filter, n: &Notification, me: &str) -> bool {
 }
 
 /// 보일 알림: 필터 → 작업별 최신 하나(웹은 같은 작업의 알림을 한 카드로) → 정렬
+#[cfg(test)]
 pub fn visible<'a>(v: &View, items: &'a [Notification], me: &str) -> Vec<&'a Notification> {
+    visible_local(v, items, me, &crate::localstore::Local::default())
+}
+
+/// 보관한 알림은 Activity 에서 빼고 Archive 탭에, 북마크는 Bookmarks 탭에(이 PC 에만 저장)
+pub fn visible_local<'a>(v: &View, items: &'a [Notification], me: &str, local: &crate::localstore::Local) -> Vec<&'a Notification> {
     let mut seen = std::collections::HashSet::new();
     let mut out: Vec<&Notification> = items
         .iter()
+        .filter(|n| match v.local_tab {
+            Some(1) => local.bookmarks.contains(&n.gid),
+            Some(2) => local.archived.contains(&n.gid),
+            _ => !local.archived.contains(&n.gid),
+        })
         .filter(|n| !v.mentioned_tab || is_mention(n))
         .filter(|n| v.filters.iter().all(|f| passes(f, n, me)))
         .filter(|n| match n.work_objects.first() {

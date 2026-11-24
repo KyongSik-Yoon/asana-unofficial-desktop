@@ -436,6 +436,22 @@ fn unread_cards(app: &App) -> Option<usize> {
     (n > 0).then_some(n)
 }
 
+fn local_star_entry<'a>(app: &'a App, lp: &'a crate::localstore::LocalProject) -> Element<'a, Message> {
+    let active = matches!(&app.tab().page, Page::Project { gid, .. } if *gid == lp.gid);
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let item = nav_item(
+        app,
+        container(project_icon(lp.color.as_deref(), lp.icon.as_deref(), 20.0, 12.0, 6.0)).padding(Padding { left: -2.0, ..Padding::ZERO }).into(),
+        format!("{} · {}", lp.name, if ko { "이 PC" } else { "PC" }),
+        active,
+        Message::Navigate(Page::Project { gid: lp.gid.clone(), name: lp.name.clone() }),
+        None,
+    );
+    let open = app.shell_menu == Some(ShellMenu::Project(format!("local:{}", lp.gid)));
+    let menu = open.then(|| sm_card(app, vec![sm_item(app, Icon::PStar, if ko { "이 PC 즐겨찾기에서 빼기" } else { "Remove from starred (this PC)" }, Message::ToggleLocalStar(lp.to_ref()))], 260.0));
+    crate::popover::context_area(item, menu, Message::ShellMenu(Some(ShellMenu::Project(format!("local:{}", lp.gid)))), Message::ShellMenu(None)).into()
+}
+
 /// 사이드바 프로젝트 항목(웹: 우클릭 메뉴)
 fn project_entry<'a>(app: &'a App, p: &'a crate::ipc::ProjectRef, starred: bool) -> Element<'a, Message> {
     let active = matches!(&app.tab().page, Page::Project { gid, .. } if *gid == p.gid);
@@ -473,6 +489,10 @@ fn sidebar(app: &App) -> Element<'_, Message> {
     if !app.collapsed.contains("nav:starred") {
         for p in &app.sidebar.favorites {
             col = col.push(project_entry(app, p, true));
+        }
+        // 이 PC 에만 저장한 즐겨찾기(웹과 동기화 안 됨) — 이름 뒤 "· PC"
+        for lp in app.local.starred.iter().filter(|lp| !app.sidebar.favorites.iter().any(|p| p.gid == lp.gid)) {
+            col = col.push(local_star_entry(app, lp));
         }
     }
     col = col.push(space().height(12));
@@ -652,6 +672,14 @@ fn project_menu<'a>(app: &'a App, p: &'a crate::ipc::ProjectRef, starred: bool) 
     ];
     if starred {
         items.push(sm_item(app, Icon::PStar, l("Remove from starred", "즐겨찾기에서 빼기"), Message::OpenUrl(url.clone())));
+    } else if !app.sidebar.favorites.iter().any(|f| f.gid == p.gid) {
+        let local = app.local.is_starred(&p.gid);
+        items.push(sm_item(
+            app,
+            Icon::PStar,
+            if local { l("Remove from starred (this PC)", "이 PC 즐겨찾기에서 빼기") } else { l("Add to starred (this PC)", "즐겨찾기에 추가(이 PC)") },
+            Message::ToggleLocalStar(p.clone()),
+        ));
     }
     items.push(sm_item(app, Icon::Plus, l("Add to portfolio", "포트폴리오에 추가"), Message::OpenDialog(crate::dialogs::Kind::Portfolio, p.gid.clone())));
     let _ = url;

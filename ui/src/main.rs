@@ -9,6 +9,7 @@ mod icons;
 mod inbox;
 mod ipc;
 mod list;
+mod localstore;
 mod pages;
 mod pane;
 mod picker;
@@ -381,6 +382,8 @@ pub struct App {
     pub pane_picker: Option<PanePicker>,
     pub mention: Option<Mention>,
     pub inbox_view: inbox::View,
+    /// 이 PC 에만 저장하는 즐겨찾기·수신함 보관·북마크(localstore.rs)
+    pub local: localstore::Local,
     /// 홈 My tasks 위젯 탭(0 Upcoming, 1 Overdue, 2 Completed)
     pub home_tab: usize,
     /// 캘린더 보기의 달(1일)
@@ -578,6 +581,11 @@ pub enum Message {
     LikeTask(String),
     ActivityTab(bool),
     InboxMenu(Option<inbox::Menu>),
+    /// 이 PC 즐겨찾기 토글, 수신함 카드 보관·북마크(그 작업의 알림 전부), Bookmarks·Archive 탭
+    ToggleLocalStar(ipc::ProjectRef),
+    ArchiveCard(String),
+    BookmarkCard(String),
+    InboxLocalTab(Option<u8>),
     HomeTab(usize),
     /// 캘린더 달 옮기기(-1 이전, +1 다음, 0 오늘)
     CalMonth(i32),
@@ -724,6 +732,7 @@ impl App {
             pane_picker: None,
             mention: None,
             inbox_view: inbox::View::default(),
+            local: if cfg!(test) || shots::dir().is_some() { localstore::Local::default() } else { localstore::load() },
             home_tab: 0,
             calendar_month: {
                 use chrono::Datelike;
@@ -939,6 +948,12 @@ impl App {
 
     pub fn find_row_mut(&mut self, gid: &str) -> Option<&mut ipc::TaskRow> {
         self.my_tasks.iter_mut().chain(self.projects.values_mut()).flat_map(|l| l.tasks.iter_mut()).find(|t| t.gid == gid)
+    }
+
+    fn save_local(&self) {
+        if !cfg!(test) && shots::dir().is_none() {
+            localstore::save(&self.local);
+        }
     }
 
     pub fn workspace_pub(&self) -> String {
@@ -1900,6 +1915,38 @@ impl App {
                 self.home_tab = i;
                 Task::none()
             }
+            Message::ToggleLocalStar(p) => {
+                self.shell_menu = None;
+                self.local.toggle_star(&p);
+                self.save_local();
+                Task::none()
+            }
+            Message::ArchiveCard(_) | Message::BookmarkCard(_) => {
+                let (archive, task) = match msg {
+                    Message::ArchiveCard(t) => (true, t),
+                    Message::BookmarkCard(t) => (false, t),
+                    _ => unreachable!(),
+                };
+                let gids: Vec<String> = self.inbox.iter().flatten().filter(|n| n.work_objects.first().is_some_and(|o| o.gid == task)).map(|n| n.gid.clone()).collect();
+                let list = if archive { &mut self.local.archived } else { &mut self.local.bookmarks };
+                // 하나라도 없으면 모두 넣고, 모두 있으면 모두 뺀다(카드 단위)
+                let all_in = gids.iter().all(|g| list.contains(g));
+                for g in &gids {
+                    let has = list.contains(g);
+                    if all_in == has {
+                        localstore::Local::toggle(list, g);
+                    }
+                }
+                self.save_local();
+                Task::none()
+            }
+            Message::InboxLocalTab(t) => {
+                self.inbox_view.local_tab = t;
+                if t.is_some() {
+                    self.inbox_view.mentioned_tab = false;
+                }
+                Task::none()
+            }
             Message::InboxMenu(m) => {
                 self.inbox_view.menu = m;
                 Task::none()
@@ -1935,6 +1982,7 @@ impl App {
             }
             Message::InboxTab(m) => {
                 self.inbox_view.mentioned_tab = m;
+                self.inbox_view.local_tab = None;
                 Task::none()
             }
             Message::ActivityTab(all) => {
