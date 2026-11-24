@@ -407,6 +407,9 @@ pub fn socket_path() -> PathBuf {
 }
 
 fn resolve_socket_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("ASANA_DESKTOP_SOCKET").filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR")
         && !dir.is_empty()
     {
@@ -421,7 +424,11 @@ fn resolve_socket_path() -> PathBuf {
 }
 
 /// 데몬이 떠 있지 않으면 `asanad serve` 를 띄운다(같은 디렉터리의 바이너리 우선, 없으면 PATH).
+/// ASANA_UI_NO_SPAWN=1(데모 등)이면 띄우지 않는다 — 데모 데몬이 죽었을 때 실제 계정 데몬이 대신 뜨지 않게.
 pub fn spawn_daemon() -> bool {
+    if std::env::var_os("ASANA_UI_NO_SPAWN").is_some() {
+        return false;
+    }
     let sibling = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("asanad")))

@@ -40,6 +40,9 @@ func Dir() string {
 
 // SocketPath returns the daemon socket path per docs/IPC.md.
 func SocketPath() string {
+	if p := os.Getenv("ASANA_DESKTOP_SOCKET"); p != "" {
+		return p
+	}
 	if rd := os.Getenv("XDG_RUNTIME_DIR"); rd != "" {
 		if st, err := os.Stat(rd); err == nil && st.IsDir() {
 			return filepath.Join(rd, "asana-desktop.sock")

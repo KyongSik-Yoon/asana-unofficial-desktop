@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -15,10 +16,11 @@ import (
 
 	"github.com/KyongSik-Yoon/asana-unofficial-desktop/internal/asana"
 	"github.com/KyongSik-Yoon/asana-unofficial-desktop/internal/config"
+	demoapi "github.com/KyongSik-Yoon/asana-unofficial-desktop/internal/demo"
 	"github.com/KyongSik-Yoon/asana-unofficial-desktop/internal/localapi"
 )
 
-const usage = `usage: asanad [serve | doctor | service install | service uninstall]`
+const usage = `usage: asanad [serve | demo | doctor | service install | service uninstall]`
 
 func main() {
 	args := os.Args[1:]
@@ -30,6 +32,8 @@ func main() {
 	switch cmd {
 	case "serve":
 		err = serve()
+	case "demo":
+		err = demo()
 	case "doctor":
 		err = doctor()
 	case "service":
@@ -73,6 +77,24 @@ func serve() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	fmt.Fprintln(os.Stderr, "asanad: listening on", sock)
+	return srv.Serve(ctx, sock)
+}
+
+// demo serves the IPC API backed by an in-memory fictional workspace (internal/demo) instead of
+// Asana — no token, nothing sent anywhere. Run it with its own XDG_RUNTIME_DIR (scripts/demo.sh)
+// so it does not take the real daemon's socket.
+func demo() error {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	go func() { _ = http.Serve(ln, demoapi.New()) }()
+	ac := asana.NewWithBase("demo", "http://"+ln.Addr().String())
+	srv := localapi.New(ac, "")
+	sock := config.SocketPath()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	fmt.Fprintln(os.Stderr, "asanad: demo workspace (no Asana account), listening on", sock)
 	return srv.Serve(ctx, sock)
 }
 

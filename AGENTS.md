@@ -28,5 +28,7 @@ Go 데몬(`asanad`: `cmd/`, `internal/`) + Rust iced UI(`asana-ui`: `ui/`). 계�
   헤드리스 출력에서 창 영역만 찍는다(`hyprctl clients -j` 의 at/size). 헤드리스 출력은 배율이 2로 돌아가곤 하므로 캡처 전에 매번 scale=1 로 맞춘다.
 - 웹 비교: 전용 프로필 Chrome 을 `--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1` 로 띄워 CDP 로 뷰포트 1896×990 고정,
   DOM 실측과 스크린샷을 asana-ui 캡처와 비교한다. 체크리스트·결과: `docs/PARITY.md`.
+- 공개용 화면(README 스크린샷 등)은 실제 계정이 아닌 데모 데이터로만 찍는다: `asanad demo`(internal/demo, 가상 워크스페이스)를
+  `ASANA_DESKTOP_SOCKET`(짧은 경로 — Unix 소켓은 108바이트 제한)과 `ASANA_UI_NO_SPAWN=1` 로 띄우고 시나리오를 돌린다. 직접 써 보기는 `sh scripts/demo.sh`.
 - 쓰기 검증: `ASANA_UI_SCENARIO=write`(생성→제목→설명→댓글→완료), `ASANA_UI_SCENARIO=watch ASANA_UI_WATCH_TASK=<gid>`(웹 변경의 실시간 반영).
   실제 계정에 쓰므로 이름이 `[asana-desktop 테스트]` 로 시작하는 작업만 만들고 끝나면 지운다.

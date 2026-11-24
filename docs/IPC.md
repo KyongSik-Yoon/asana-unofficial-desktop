@@ -1,7 +1,7 @@
 # asanad ↔ asana-ui IPC 계약
 
-전송: Unix 도메인 소켓 위 HTTP/1.1 + JSON. 소켓 경로는 `$XDG_RUNTIME_DIR/asana-desktop.sock`
-(없으면 `~/.config/asana-desktop/daemon.sock`). 권한 0600. 오류는 `{"error": "...", "status": <asana http status>}` 와 해당 HTTP 코드.
+전송: Unix 도메인 소켓 위 HTTP/1.1 + JSON. 소켓 경로는 `$ASANA_DESKTOP_SOCKET`(데모 등), 없으면 `$XDG_RUNTIME_DIR/asana-desktop.sock`
+(그것도 없으면 `~/.config/asana-desktop/daemon.sock`). 권한 0600. 오류는 `{"error": "...", "status": <asana http status>}` 와 해당 HTTP 코드.
 
 시각은 RFC3339 문자열, 날짜는 `YYYY-MM-DD`. 빈 값은 필드 생략이 아니라 `null`/`""`/`[]`.
 
