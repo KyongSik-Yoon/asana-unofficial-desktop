@@ -126,10 +126,20 @@ pub struct Attachment {
     pub host: String,
     #[serde(default)]
     pub view_url: String,
+    /// 짧게 유효한 서명 주소(이미지 미리보기용, 프록시로 받는다)
+    #[serde(default)]
+    pub download_url: String,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub size: u64,
+}
+
+impl Attachment {
+    pub fn is_image(&self) -> bool {
+        let ext = self.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]

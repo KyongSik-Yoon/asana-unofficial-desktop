@@ -52,7 +52,7 @@
 | 의존 관계 | "Add dependencies" → 작업 찾기, "⧖ Blocked by · FS ▾ ◯ 작업". 웹은 처음에 "Show hidden dependencies" 뒤에 숨기기도 함 | 찾기·붙이기·빼기 같음. FS(관계 종류) ▾ 는 없음 |
 | 협업자 "+" | 협업자 목록(빼기) + 이름·이메일로 추가 | 같음 |
 | 댓글 @멘션 | "@" 입력(또는 아래 줄 @) → 사람 목록, Enter·Tab·클릭으로 고르면 이름 알약 | 목록·고르기 같음. 입력 칸에는 "@이름" 글자로 보이고, 보낼 때 멘션 링크(`<a data-asana-gid/>`)로 바뀌어 웹에서 알약으로 보인다 |
-| 첨부 파일 | "Attachments N +", 카드(파일 아이콘·이름·"Text File · Download"), 점선 "+" 카드, 패널에 파일 끌어 놓기, ⋯ Attach files, 댓글 칸 "+" | 같음. 파일 선택은 xdg 데스크톱 포털, 카드를 누르면 Asana 에서 열림(이미지 미리보기 없음), × 로 지우기 |
+| 첨부 파일 | "Attachments N +", 카드(파일 아이콘·이름·"Text File · Download"), 점선 "+" 카드, 패널에 파일 끌어 놓기, ⋯ Attach files, 댓글 칸 "+" | 같음. 파일 선택은 xdg 데스크톱 포털, 이미지는 썸네일, 카드를 누르면 Asana 에서 열림, × 로 지우기 |
 | 활동 탭·정렬 | Comments(댓글·완료·승인 등) / All activity, 오른쪽 "⇅ Newest"(누르면 Oldest) | 같음 |
 | 담당자 옆 섹션 ▾ | 내 작업 섹션 목록 → 옮기기 | 같음 |
 

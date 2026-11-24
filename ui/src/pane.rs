@@ -137,9 +137,14 @@ fn attachments_section<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Messa
             (_, false) => "File",
             (_, true) => "파일",
         };
+        // 이미지면 받아 둔 미리보기(웹: 썸네일), 아니면 파일 아이콘
+        let thumb: Element<Message> = match app.images.get(&a.download_url).filter(|_| a.is_image()) {
+            Some(h) => container(iced::widget::image(h.clone()).width(Length::Fixed(36.0)).height(Length::Fixed(36.0)).content_fit(iced::ContentFit::Cover)).clip(true).into(),
+            None => container(Icon::Attach.view(16.0, pal.icon)).center(Length::Fixed(36.0)).style(move |_| container::Style { background: Some(Background::Color(pal.bg_medium)), border: Border { radius: 6.0.into(), ..Border::default() }, ..Default::default() }).into(),
+        };
         let card = button(
             row![
-                container(Icon::Attach.view(16.0, pal.icon)).center(Length::Fixed(36.0)).style(move |_| container::Style { background: Some(Background::Color(pal.bg_medium)), border: Border { radius: 6.0.into(), ..Border::default() }, ..Default::default() }),
+                thumb,
                 column![t(ellipsize(&a.name, 18), ty::BODY, pal.text, theme::regular()), t(format!("{kind} · {}", if ko { "다운로드" } else { "Download" }), ty::SMALL, pal.text_weak, theme::regular())].spacing(2),
                 space::horizontal(),
                 icon_button(pal, Icon::Close, 12.0, 22.0, Message::DeleteAttachment(d.row.gid.clone(), a.gid.clone())),

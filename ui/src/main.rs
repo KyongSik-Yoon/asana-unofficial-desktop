@@ -1170,6 +1170,8 @@ impl App {
                     let mut photos: Vec<Option<String>> = d.row.followers.iter().map(|u| u.photo.clone()).collect();
                     photos.extend(d.stories.iter().map(|s| s.created_by.as_ref().and_then(|u| u.photo.clone())));
                     photos.push(d.row.assignee.as_ref().and_then(|a| a.photo.clone()));
+                    // 첨부 이미지 미리보기
+                    photos.extend(d.attachments.iter().filter(|a| a.is_image() && !a.download_url.is_empty()).map(|a| Some(a.download_url.clone())));
                     let editing = self.draft.as_ref().is_some_and(|x| x.gid == gid && (x.title_dirty || x.notes_dirty));
                     if self.tab().pane.as_deref() == Some(gid.as_str()) && !editing {
                         self.set_draft_from(&d);
