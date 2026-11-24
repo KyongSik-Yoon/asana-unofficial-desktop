@@ -429,7 +429,7 @@ pub fn project_icon<'a>(color: Option<&str>, icon: Option<&str>, size: f32, glyp
 }
 
 /// 안 읽은 수(작업별 한 카드로 센다, 수신함 카드와 같은 기준). 없으면 None.
-fn unread_cards(app: &App) -> Option<usize> {
+pub fn unread_cards(app: &App) -> Option<usize> {
     let items = app.inbox.as_ref()?;
     let mut seen = std::collections::HashSet::new();
     let n = items.iter().filter(|x| !x.is_read).filter(|x| seen.insert(x.work_objects.first().map(|o| o.gid.clone()).unwrap_or_else(|| x.gid.clone()))).count();

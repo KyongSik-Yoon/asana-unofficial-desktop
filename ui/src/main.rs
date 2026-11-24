@@ -24,6 +24,7 @@ mod shell;
 mod session;
 mod shots;
 mod theme;
+mod tray;
 mod toolbar;
 mod viewopts;
 mod widgets;
@@ -383,6 +384,8 @@ pub struct App {
     pub pane_picker: Option<PanePicker>,
     pub mention: Option<Mention>,
     pub inbox_view: inbox::View,
+    /// 시스템 트레이(없으면 None — 트레이 호스트가 없는 데스크톱)
+    pub tray: Option<tray::Handle>,
     /// 목록 행 옆 숫자(웹: 💬 · 📎 · 미완료 하위 작업)
     pub counts: HashMap<String, ipc::Counts>,
     /// 이 PC 에만 저장하는 즐겨찾기·수신함 보관·북마크(localstore.rs)
@@ -585,6 +588,8 @@ pub enum Message {
     LikeTask(String),
     ActivityTab(bool),
     InboxMenu(Option<inbox::Menu>),
+    Tray(tray::Event),
+    TrayReady(tray::Handle),
     CountsLoaded(Result<HashMap<String, ipc::Counts>, String>),
     /// 이 PC 즐겨찾기 토글, 수신함 카드 보관·북마크(그 작업의 알림 전부), Bookmarks·Archive 탭
     ToggleLocalStar(ipc::ProjectRef),
@@ -740,6 +745,7 @@ impl App {
             pane_picker: None,
             mention: None,
             inbox_view: inbox::View::default(),
+            tray: None,
             counts: HashMap::new(),
             local: if cfg!(test) || shots::dir().is_some() { localstore::Local::default() } else { localstore::load() },
             home_tab: 0,
@@ -958,6 +964,18 @@ impl App {
 
     pub fn find_row_mut(&mut self, gid: &str) -> Option<&mut ipc::TaskRow> {
         self.my_tasks.iter_mut().chain(self.projects.values_mut()).flat_map(|l| l.tasks.iter_mut()).find(|t| t.gid == gid)
+    }
+
+    /// 트레이 제목·아이콘 점을 안 읽은 수에 맞춘다
+    fn sync_tray(&self) -> Task<Message> {
+        let Some(h) = self.tray.clone() else { return Task::none() };
+        let n = shell::unread_cards(self).unwrap_or(0);
+        Task::perform(
+            async move {
+                h.0.update(move |t| t.unread = n).await;
+            },
+            |_| Message::Noop,
+        )
     }
 
     fn save_local(&self) {
@@ -1243,7 +1261,7 @@ impl App {
                         notify_desktop(&fresh, self.lang);
                     }
                     self.inbox = Some(n);
-                    self.want_images(photos.iter().map(|p| p.as_deref()))
+                    Task::batch([self.want_images(photos.iter().map(|p| p.as_deref())), self.sync_tray()])
                 }
                 Err(e) => {
                     self.error = Some(e);
@@ -1899,7 +1917,7 @@ impl App {
                 if gids.is_empty() {
                     return open;
                 }
-                Task::batch([open, Task::perform(ipc::inbox_read(ws, gids, false), Message::InboxReadDone)])
+                Task::batch([open, self.sync_tray(), Task::perform(ipc::inbox_read(ws, gids, false), Message::InboxReadDone)])
             }
             Message::InboxReadDone(r) => {
                 if let Err(e) = r {
@@ -1988,6 +2006,23 @@ impl App {
                     self.counts.extend(m);
                 }
                 Task::none()
+            }
+            Message::TrayReady(h) => {
+                self.tray = Some(h);
+                self.sync_tray()
+            }
+            Message::Tray(e) => {
+                // 창을 앞으로(최소화돼 있으면 되살림)
+                let focus = window::latest().and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)]));
+                match e {
+                    tray::Event::Open => focus,
+                    tray::Event::Inbox => Task::batch([focus, self.navigate(Page::Inbox)]),
+                    tray::Event::NewTask => {
+                        self.pending_create = true;
+                        Task::batch([focus, self.navigate(Page::MyTasks)])
+                    }
+                    tray::Event::Quit => iced::exit(),
+                }
             }
             Message::InboxMenu(m) => {
                 self.inbox_view.menu = m;
@@ -3608,6 +3643,8 @@ impl App {
     fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
             iced::system::theme_changes().map(Message::SystemTheme),
+            // 트레이(테스트·캡처 실행에서는 띄우지 않음)
+            if cfg!(test) || shots::dir().is_some() { Subscription::none() } else { tray::subscription(self.lang == i18n::Lang::Ko) },
             event::listen_with(|ev, status, _| match ev {
                 Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
                 Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),

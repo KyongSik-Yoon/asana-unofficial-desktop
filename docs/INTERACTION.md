@@ -64,6 +64,7 @@
 | Sort / Density | Newest·Oldest / Detailed·Compact | 같음 |
 | ⋯ | Inbox AI summary · Expand notifications · Archive all | 펼치기는 앱에서, AI·모두 보관은 브라우저(보관 API 없음) |
 | 탭 | Activity · Bookmarks · Archive · @Mentioned | 모두 앱. Bookmarks·Archive 는 공개 API 가 없어 **이 PC 에만** 저장(카드 hover 의 북마크·보관), 탭 위에 안내 문구 |
+| 트레이 | (맥 앱: Dock 아이콘·배지) | 시스템 트레이(StatusNotifierItem): 누르면 창 열기, 메뉴 = Asana 열기 · 수신함(안 읽은 수) · 새 작업 · 종료, 안 읽은 알림이 있으면 아이콘에 빨간 점·제목 "Asana (N)". 아이콘은 앱 고유 그림(Asana 로고 아님) |
 | 새 알림 | 데스크톱 알림·Dock 배지(맥 앱) | 앱이 켜져 있는 동안(데몬이 수신함 변화를 SSE 로 알림) 새 안 읽은 알림을 데스크톱 알림(notify-send)으로, 넷 이상이면 묶어서. 사이드바 Inbox 옆에 안 읽은 카드 수. `ASANA_UI_NOTIFY=0` 이면 끔 |
 | 읽음 처리 | 카드를 열면 그 작업의 알림이 읽음 | 같음(`POST /users/me/notifications/markRead`, 실제 알림 하나로 읽음↔안 읽음 확인 후 원상태) |
 
