@@ -1134,3 +1134,24 @@ fn home_widget_menus_size_and_starred_projects() {
     let msgs = press(&app, "View all my tasks");
     assert!(msgs.iter().any(|m| matches!(m, Message::Navigate(Page::MyTasks))), "{msgs:?}");
 }
+
+#[test]
+fn home_tasks_i_assigned_tabs() {
+    let mut app = fixture();
+    let mk = |gid: &str, name: &str, due: Option<&str>, who: &str| TaskRow {
+        gid: gid.into(),
+        name: name.into(),
+        due_on: due.map(str::to_string),
+        assignee: Some(crate::ipc::UserRef { gid: who.into(), name: who.into(), photo: None }),
+        ..Default::default()
+    };
+    let _ = app.update(Message::Navigate(Page::Home));
+    let _ = app.update(Message::AssignedLoaded(Ok(vec![mk("a1", "Overdue thing", Some("2020-01-01"), "u2"), mk("a2", "Mine", Some("2020-01-01"), "me"), mk("a3", "No date", None, "u3")])));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Overdue (1)").is_ok(), "own tasks and undated tasks are not counted");
+    }
+    click(&mut app, "Overdue (1)");
+    let mut ui = sim(&app);
+    assert!(ui.find("Overdue thing").is_ok());
+}

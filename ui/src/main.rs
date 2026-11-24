@@ -353,6 +353,9 @@ pub struct App {
     pub inbox_view: inbox::View,
     /// 홈 My tasks 위젯 탭(0 Upcoming, 1 Overdue, 2 Completed)
     pub home_tab: usize,
+    /// 홈 "Tasks I've assigned"(None = 아직, Some(Err) = 못 받음 — 검색 API 가 유료 전용) 과 탭
+    pub assigned: Option<Result<Vec<ipc::TaskRow>, String>>,
+    pub assigned_tab: usize,
     /// 홈 위젯 메뉴(0 My tasks ⋯, 1 Projects Recents ▾, 2 Projects ⋯, 3 Tasks I've assigned ⋯), 프로젝트 위젯 보기(0 최근, 1 즐겨찾기),
     /// 위젯 크기(절반이면 true: My tasks · Projects · Tasks I've assigned) — 앱 안에서만(웹 홈 배치와 동기화 안 함)
     pub home_menu: Option<u8>,
@@ -523,6 +526,8 @@ pub enum Message {
     ActivityTab(bool),
     InboxMenu(Option<inbox::Menu>),
     HomeTab(usize),
+    AssignedLoaded(Result<Vec<ipc::TaskRow>, String>),
+    AssignedTab(usize),
     HomeMenu(Option<u8>),
     HomeProjStarred(bool),
     HomeSize(usize, bool),
@@ -664,6 +669,8 @@ impl App {
             mention: None,
             inbox_view: inbox::View::default(),
             home_tab: 0,
+            assigned: None,
+            assigned_tab: 0,
             home_menu: None,
             home_proj_starred: false,
             home_half: [false, true, true],
@@ -736,7 +743,8 @@ impl App {
             return Task::none();
         }
         let page_task = match &self.tab().page {
-            Page::Home | Page::MyTasks => Task::perform(ipc::my_tasks(ws.clone()), Message::MyTasksLoaded),
+            Page::Home => Task::batch([Task::perform(ipc::my_tasks(ws.clone()), Message::MyTasksLoaded), Task::perform(ipc::assigned_by_me(ws.clone()), Message::AssignedLoaded)]),
+            Page::MyTasks => Task::perform(ipc::my_tasks(ws.clone()), Message::MyTasksLoaded),
             Page::Inbox => Task::perform(ipc::inbox(ws.clone()), Message::InboxLoaded),
             Page::Project { gid, .. } => {
                 let g = gid.clone();
@@ -1577,6 +1585,15 @@ impl App {
                     *x = half;
                 }
                 self.home_menu = None;
+                Task::none()
+            }
+            Message::AssignedLoaded(r) => {
+                let photos: Vec<Option<String>> = r.as_ref().map(|v| v.iter().map(|t| t.assignee.as_ref().and_then(|a| a.photo.clone())).collect()).unwrap_or_default();
+                self.assigned = Some(r);
+                self.want_images(photos.iter().map(|x| x.as_deref()))
+            }
+            Message::AssignedTab(i) => {
+                self.assigned_tab = i;
                 Task::none()
             }
             Message::HomeTab(i) => {

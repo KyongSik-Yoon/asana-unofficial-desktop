@@ -44,6 +44,7 @@ Notification { gid, created_at, is_read, created_by: UserRef|null, story_resourc
 | GET /v1/me | `{gid, name, email, photo, workspaces:[Ref], workspace: Ref}` (Ref.name 포함; workspace = 기본, 설정에서 고른 것 또는 첫 번째) |
 | GET /v1/sidebar?workspace= | `{favorites:[ProjectRef], projects:[ProjectRef], teams:[Ref]}` (projects = 내가 속한 팀들의 비보관 프로젝트, 최대 50) |
 | GET /v1/my-tasks?workspace= | `{list_gid, sections:[Ref], tasks:[TaskRow]}` (미완료 + 최근 완료) |
+| GET /v1/assigned-by-me?workspace= | `{tasks:[TaskRow]}` — 내가 배정한 작업(홈 위젯). 업스트림 검색 `GET /workspaces/{ws}/tasks/search?assigned_by.any=me`(유료 요금제 전용, 아니면 402 전달), 미완료 50 + 최근 7일 완료 20 을 병렬로. 60초 캐시, 작업 변경 시 무효화 |
 | GET /v1/projects/{gid} | `{gid, name, color, icon, sections:[Ref], tasks:[TaskRow], permalink_url}` |
 | GET /v1/tasks/{gid} | TaskDetail |
 | PATCH /v1/tasks/{gid} | body `{completed?, name?, notes?, due_on?, due_at?, start_on?, assignee?, liked?, resource_subtype?, approval_status?, html_notes?}` (html_notes: 서식 있는 설명 전체, `<body>…</body>` 아니면 400; resource_subtype: default_task\|milestone\|approval — 웹 "Convert to"; approval_status: pending\|approved\|rejected\|changes_requested — 그 밖은 400) (due_on/due_at/start_on "" = 지움; due_at 은 RFC3339, 아니면 400; assignee "me" \| "" = 해제 \| user gid; liked: bool — Asana `liked` 는 PUT /tasks 에서 쓰기 가능) → TaskDetail |

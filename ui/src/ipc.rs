@@ -644,6 +644,18 @@ pub async fn delete_project(gid: String) -> Result<(), String> {
     request("DELETE", &format!("/v1/projects/{}", enc(&gid)), None).await.map(|_| ())
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+struct TasksResponse {
+    #[serde(default)]
+    tasks: Vec<TaskRow>,
+}
+
+/// 홈 "Tasks I've assigned"(검색 API, 유료 요금제)
+pub async fn assigned_by_me(ws: String) -> Result<Vec<TaskRow>, String> {
+    let r: TasksResponse = json("GET", &format!("/v1/assigned-by-me?workspace={}", enc(&ws)), None).await?;
+    Ok(r.tasks)
+}
+
 pub async fn create_subtask(parent: String, name: String) -> Result<TaskRow, String> {
     let bytes = serde_json::to_vec(&serde_json::json!({ "name": name })).map_err(|e| e.to_string())?;
     json("POST", &format!("/v1/tasks/{}/subtasks", enc(&parent)), Some(&bytes)).await

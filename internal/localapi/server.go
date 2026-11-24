@@ -54,6 +54,7 @@ type Server struct {
 	project     *ttlMap[*ProjectView]
 	task        *ttlMap[*TaskDetail]
 	inbox       *ttlMap[[]Notification]
+	assigned    *ttlMap[[]TaskRow]
 	typeahead   *ttlMap[*Typeahead]
 	listGIDs    *ttlMap[string]
 	customTypes *ttlMap[[]string]
@@ -84,6 +85,7 @@ func New(ac *asana.Client, workspaceGID string) *Server {
 		myTasks:     newTTLMap[*MyTasks](30 * time.Second),
 		project:     newTTLMap[*ProjectView](30 * time.Second),
 		task:        newTTLMap[*TaskDetail](15 * time.Second),
+		assigned:    newTTLMap[[]TaskRow](60 * time.Second),
 		inbox:       newTTLMap[[]Notification](30 * time.Second),
 		typeahead:   newTTLMap[*Typeahead](typeaheadTTL),
 		listGIDs:    newTTLMap[string](10 * time.Minute),
@@ -128,6 +130,7 @@ func (s *Server) Handler() http.Handler {
 	v1("GET /v1/me", s.handleMe)
 	v1("GET /v1/sidebar", s.handleSidebar)
 	v1("GET /v1/my-tasks", s.handleMyTasks)
+	v1("GET /v1/assigned-by-me", s.handleAssignedByMe)
 	v1("GET /v1/projects/{gid}", s.handleProject)
 	v1("GET /v1/tasks/{gid}", s.handleTask)
 	v1("PATCH /v1/tasks/{gid}", s.handlePatchTask)
@@ -486,6 +489,7 @@ func (s *Server) invalidateMutation(taskGID string) {
 	if taskGID != "" {
 		s.task.Invalidate(taskGID)
 	}
+	s.assigned.InvalidateAll()
 	s.myTasks.InvalidateAll()
 	s.project.InvalidateAll()
 }
@@ -558,6 +562,45 @@ func (s *Server) handleMyTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, v)
+}
+
+// handleAssignedByMe lists tasks I assigned to others (home "Tasks I've assigned"):
+// GET /workspaces/{ws}/tasks/search?assigned_by.any=me (search is a paid-plan API; 402 is passed on). 60s cache.
+func (s *Server) handleAssignedByMe(w http.ResponseWriter, r *http.Request) {
+	ws, err := s.workspaceFor(r.Context(), r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	rows, err := s.assigned.Get(r.Context(), ws, func(ctx context.Context) ([]TaskRow, error) {
+		// 검색 API 는 completed_since 를 받지 않는다: 미완료 + 최근 7일 완료를 따로 받는다
+		var open, done []aTask
+		p := "/workspaces/" + url.PathEscape(ws) + "/tasks/search"
+		if err := par(
+			func() error {
+				return s.ac.Get(ctx, p, url.Values{"assigned_by.any": {"me"}, "completed": {"false"}, "sort_by": {"due_date"}, "sort_ascending": {"true"},
+					"limit": {"50"}, "opt_fields": {taskRowFields}}, &open)
+			},
+			func() error {
+				return s.ac.Get(ctx, p, url.Values{"assigned_by.any": {"me"}, "completed_at.after": {completedSince(recentCompleted)},
+					"limit": {"20"}, "opt_fields": {taskRowFields}}, &done)
+			},
+		); err != nil {
+			return nil, err
+		}
+		raw := append(open, done...)
+		out := make([]TaskRow, 0, len(raw))
+		ab := s.customTypeOptions(ctx, raw)
+		for _, t := range raw {
+			out = append(out, toRow(t, nil, ab))
+		}
+		return out, nil
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"tasks": rows})
 }
 
 func (s *Server) handleProject(w http.ResponseWriter, r *http.Request) {

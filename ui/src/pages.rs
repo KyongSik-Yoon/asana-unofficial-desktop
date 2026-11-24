@@ -517,36 +517,22 @@ fn widget_more<'a>(app: &'a App, id: u8, extra: Vec<(Icon, &'a str, Message)>) -
     crate::popover::popover(b, menu, Message::HomeMenu(None)).into()
 }
 
-/// 홈 My tasks 위젯 탭(누르면 바뀜)
+/// 홈 위젯 탭(누르면 바뀜)
 fn home_tabs<'a>(app: &'a App, labels: Vec<String>) -> Element<'a, Message> {
+    tab_pills(app, labels, app.home_tab, Message::HomeTab)
+}
+
+fn tab_pills<'a>(app: &'a App, labels: Vec<String>, current: usize, msg: fn(usize) -> Message) -> Element<'a, Message> {
     let pal = app.pal;
     let mut r = row![].spacing(4).align_y(Alignment::Center);
     for (i, label) in labels.into_iter().enumerate() {
-        let on = i == app.home_tab;
+        let on = i == current;
         r = r.push(
             button(t(label, (14.0, 20.0), if on { pal.selected_text } else { pal.text_weak }, theme::regular()))
-                .on_press(Message::HomeTab(i))
+                .on_press(msg(i))
                 .padding([4, 8])
                 .style(move |_, st| button::Style {
                     background: if on { Some(Background::Color(pal.selected_bg)) } else if matches!(st, button::Status::Hovered) { Some(Background::Color(pal.bg_hover)) } else { None },
-                    border: Border { radius: 6.0.into(), ..Border::default() },
-                    ..Default::default()
-                }),
-        );
-    }
-    r.into()
-}
-
-fn pill_tabs<'a>(app: &'a App, labels: Vec<String>, active: usize) -> Element<'a, Message> {
-    let pal = app.pal;
-    let mut r = row![].spacing(4).align_y(Alignment::Center);
-    for (i, label) in labels.into_iter().enumerate() {
-        let on = i == active;
-        r = r.push(
-            container(t(label, (14.0, 20.0), if on { pal.selected_text } else { pal.text_weak }, theme::regular()))
-                .padding([4, 8])
-                .style(move |_| container::Style {
-                    background: on.then_some(Background::Color(pal.selected_bg)),
                     border: Border { radius: 6.0.into(), ..Border::default() },
                     ..Default::default()
                 }),
@@ -732,32 +718,64 @@ pub fn home(app: &App) -> Element<'_, Message> {
         grid = grid.push(row![container(a).width(Length::FillPortion(1)), container(b).width(Length::FillPortion(1))].spacing(8));
     }
 
-    // Tasks I've assigned 위젯 (공개 API 로는 내가 배정한 작업 목록을 가볍게 얻을 수 없어 빈 상태로 둔다)
+    // Tasks I've assigned 위젯(웹: This week · Upcoming · Overdue · Completed, 마감일 없는 작업은 어느 탭에도 없음, 다른 사람에게 배정한 것만)
+    let me_gid = app.me.as_ref().map(|m| m.gid.as_str()).unwrap_or("");
+    let week_end = {
+        use chrono::Datelike;
+        today + chrono::Duration::days(6 - today.weekday().num_days_from_sunday() as i64)
+    };
+    let mine: Vec<&TaskRow> = match &app.assigned {
+        Some(Ok(v)) => v.iter().filter(|t| t.assignee.as_ref().is_some_and(|a| a.gid != me_gid)).collect(),
+        _ => Vec::new(),
+    };
+    let due = |t: &TaskRow| t.due_on.as_deref().and_then(dates::parse);
+    let bucket = |i: usize, t: &TaskRow| match i {
+        0 => !t.completed && due(t).is_some_and(|d| d >= today && d <= week_end),
+        1 => !t.completed && due(t).is_some_and(|d| d > week_end),
+        2 => !t.completed && due(t).is_some_and(|d| d < today),
+        _ => t.completed,
+    };
+    let counts: Vec<usize> = (0..4).map(|i| mine.iter().filter(|t| bucket(i, t)).count()).collect();
+    let labels: Vec<String> = if ko {
+        vec![format!("이번 주 ({})", counts[0]), format!("예정 ({})", counts[1]), format!("기한 지남 ({})", counts[2]), "완료됨".into()]
+    } else {
+        vec![format!("This week ({})", counts[0]), format!("Upcoming ({})", counts[1]), format!("Overdue ({})", counts[2]), "Completed".into()]
+    };
     let assigned_head = column![
         row![t(if ko { "내가 배정한 작업" } else { "Tasks I've assigned" }, ty::H5, pal.text, theme::medium()), space::horizontal(), widget_more(app, 3, vec![(Icon::Plus, if ko { "작업 배정" } else { "Assign task" }, Message::Create)])].align_y(Alignment::Center),
-        pill_tabs(app, if ko { vec!["이번 주".into(), "예정".into(), "기한 지남".into(), "완료됨".into()] } else { vec!["This week".into(), "Upcoming".into(), "Overdue".into(), "Completed".into()] }, 0),
+        tab_pills(app, labels, app.assigned_tab, Message::AssignedTab),
         widgets::divider(pal.border),
     ]
     .spacing(8);
-    let assigned_body = container(
-        column![
-            container(Icon::Check.view(28.0, pal.icon)).center(Length::Fixed(52.0)).style(move |_| container::Style {
-                border: Border { radius: 26.0.into(), width: 1.5, color: pal.border_hover },
-                ..Default::default()
-            }),
-            t(if ko { "이번 주 마감인 배정한 작업이 여기에 표시됩니다." } else { "Tasks you assign that are due this week will show up here." }, (14.0, 20.0), pal.text_weak, theme::regular()),
-            button(t(if ko { "작업 배정" } else { "Assign task" }, (14.0, 20.0), pal.text, theme::regular())).on_press(Message::Create).padding([6, 12]).style(widgets::secondary_style(pal)),
-        ]
-        .spacing(20)
-        .align_x(Alignment::Center),
-    )
-    .center(Length::Fill);
+    let shown: Vec<&TaskRow> = mine.iter().copied().filter(|t| bucket(app.assigned_tab, t)).collect();
+    let assigned_body: Element<Message> = if shown.is_empty() {
+        container(
+            column![
+                container(Icon::Check.view(28.0, pal.icon)).center(Length::Fixed(52.0)).style(move |_| container::Style {
+                    border: Border { radius: 26.0.into(), width: 1.5, color: pal.border_hover },
+                    ..Default::default()
+                }),
+                t(if ko { "이번 주 마감인 배정한 작업이 여기에 표시됩니다." } else { "Tasks you assign that are due this week will show up here." }, (14.0, 20.0), pal.text_weak, theme::regular()),
+                button(t(if ko { "작업 배정" } else { "Assign task" }, (14.0, 20.0), pal.text, theme::regular())).on_press(Message::Create).padding([6, 12]).style(widgets::secondary_style(pal)),
+            ]
+            .spacing(20)
+            .align_x(Alignment::Center),
+        )
+        .center(Length::Fill)
+        .into()
+    } else {
+        let mut col = column![];
+        for task in shown.into_iter().take(8) {
+            col = col.push(mini_task(app, task));
+        }
+        scrollable(col).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)).into()
+    };
 
     // 웹: 위젯마다 절반/전체 크기. 절반 위젯은 이웃 절반과 한 줄에.
     let widgets_all: Vec<Element<Message>> = vec![
         widget(app, me_head.into(), tasks_body, 400.0),
         widget(app, proj_head.into(), scrollable(grid).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)).into(), 400.0),
-        widget(app, assigned_head.into(), assigned_body.into(), 400.0),
+        widget(app, assigned_head.into(), assigned_body, 400.0),
     ];
     let mut page = column![head].spacing(16).max_width(1200);
     let mut pending: Option<Element<Message>> = None;

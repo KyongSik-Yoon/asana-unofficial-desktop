@@ -74,7 +74,7 @@
 | 위젯 ⋯ | My tasks: Create task · View all my tasks · Half/Full size · Remove widget / Projects: New project · 크기 · 제거 | 같은 항목. 크기는 앱 안에서만(웹 홈 배치와 동기화 안 함), 위젯 제거는 브라우저 |
 | Projects "Recents ▾" | Recents · Starred · Recommended | Recents·Starred 는 앱, Recommended 는 브라우저(추천 API 없음) |
 | Create task / Browse projects / Add widgets | 위젯 안 새 작업 줄 / 프로젝트 둘러보기 / 위젯 추가 | 내 작업 새 작업 줄 / 브라우저 / 브라우저 |
-| Tasks I've assigned | 내가 배정한 작업 | 비어 있음(검색 API 가 유료 전용) |
+| Tasks I've assigned | 다른 사람에게 배정한 작업, This week · Upcoming · Overdue(개수) · Completed, 마감일 없는 것은 안 보임 | 같음(검색 API — 이 계정은 유료 요금제라 됨) |
 
 ## 보드·프로젝트 페이지
 | 동작 | 웹 결과 | asana-ui |
