@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Asana
-Comment=Native Linux client for Asana
+Name=Asana Unofficial
+Comment=Unofficial Linux client for Asana (not affiliated with Asana, Inc.)
 Exec=asana-ui
 Icon=asana-ui
 Terminal=false

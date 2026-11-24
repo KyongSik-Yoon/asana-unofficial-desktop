@@ -77,7 +77,7 @@ impl ksni::Tray for AsanaTray {
     }
 
     fn title(&self) -> String {
-        if self.unread > 0 { format!("Asana ({})", self.unread) } else { "Asana".into() }
+        if self.unread > 0 { format!("{} ({})", crate::APP, self.unread) } else { crate::APP.into() }
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -90,7 +90,7 @@ impl ksni::Tray for AsanaTray {
             (n, true) => format!("안 읽은 알림 {n}개"),
             (n, false) => format!("{n} unread notifications"),
         };
-        ksni::ToolTip { title: "Asana".into(), description: desc, ..Default::default() }
+        ksni::ToolTip { title: crate::APP.into(), description: desc, ..Default::default() }
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
@@ -102,7 +102,7 @@ impl ksni::Tray for AsanaTray {
         let l = |en: &str, k: &str| if self.ko { k.to_string() } else { en.to_string() };
         let inbox = if self.unread > 0 { format!("{} ({})", l("Inbox", "수신함"), self.unread) } else { l("Inbox", "수신함") };
         vec![
-            StandardItem { label: l("Open Asana", "Asana 열기"), activate: Box::new(|t: &mut Self| t.send(Event::Open)), ..Default::default() }.into(),
+            StandardItem { label: l("Open window", "창 열기"), activate: Box::new(|t: &mut Self| t.send(Event::Open)), ..Default::default() }.into(),
             StandardItem { label: inbox, activate: Box::new(|t: &mut Self| t.send(Event::Inbox)), ..Default::default() }.into(),
             StandardItem { label: l("New task", "새 작업"), activate: Box::new(|t: &mut Self| t.send(Event::NewTask)), ..Default::default() }.into(),
             ksni::MenuItem::Separator,

@@ -26,6 +26,9 @@ mod session;
 mod shots;
 mod theme;
 mod tray;
+
+/// 사용자에게 보이는 앱 이름. Asana 공식 앱으로 오해하지 않게 "Unofficial" 을 붙인다(Asana 브랜드 가이드라인).
+pub const APP: &str = "Asana Unofficial";
 mod toolbar;
 mod viewopts;
 mod widgets;
@@ -166,15 +169,15 @@ fn notify_desktop(fresh: &[&ipc::Notification], lang: i18n::Lang) {
         return;
     }
     let send = |title: &str, body: &str| {
-        let _ = std::process::Command::new("notify-send").args(["-a", "Asana", "-i", "mail-unread", title, body]).spawn();
+        let _ = std::process::Command::new("notify-send").args(["-a", APP, "-i", "mail-unread", title, body]).spawn();
     };
     if fresh.len() > 3 {
         let ko = lang == i18n::Lang::Ko;
-        send("Asana", &if ko { format!("새 알림 {}개", fresh.len()) } else { format!("{} new notifications", fresh.len()) });
+        send(APP, &if ko { format!("새 알림 {}개", fresh.len()) } else { format!("{} new notifications", fresh.len()) });
         return;
     }
     for n in fresh {
-        let task = n.work_objects.first().map(|o| o.name.clone()).unwrap_or_else(|| "Asana".into());
+        let task = n.work_objects.first().map(|o| o.name.clone()).unwrap_or_else(|| APP.into());
         let who = n.created_by.as_ref().map(|u| u.name.as_str()).unwrap_or("");
         let what = i18n::activity(lang, n.story_text.strip_prefix(who).unwrap_or(&n.story_text).trim());
         let body: String = format!("{who} {what}").chars().take(200).collect();
@@ -800,10 +803,10 @@ impl App {
 
     fn title(&self) -> String {
         match &self.tab().page {
-            Page::Home => format!("{} - Asana", self.s.home),
-            Page::MyTasks => format!("{} - Asana", self.s.my_tasks),
-            Page::Inbox => format!("{} - Asana", self.s.inbox),
-            Page::Project { name, .. } => format!("{name} - Asana"),
+            Page::Home => format!("{} - {APP}", self.s.home),
+            Page::MyTasks => format!("{} - {APP}", self.s.my_tasks),
+            Page::Inbox => format!("{} - {APP}", self.s.inbox),
+            Page::Project { name, .. } => format!("{name} - {APP}"),
         }
     }
 

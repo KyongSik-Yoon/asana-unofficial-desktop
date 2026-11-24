@@ -1,4 +1,7 @@
-# asana-desktop-linux
+# asana-unofficial-desktop
+
+> **비공식 프로젝트입니다.** Asana, Inc. 가 만들거나 후원·보증하지 않으며 관계가 없습니다.
+> Asana 는 Asana, Inc. 의 상표입니다. Unofficial client — not affiliated with, sponsored or endorsed by Asana, Inc.
 
 Linux 용 비공식 네이티브 Asana 클라이언트. 맥 Asana.app 과 같은 외형·사용성을 목표로 하되,
 웹앱/Electron 대신 **Rust `iced` UI(`asana-ui`) + Go 데몬(`asanad`)** 으로 만든다

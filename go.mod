@@ -1,3 +1,3 @@
-module github.com/sam/asana-desktop-linux
+module github.com/KyongSik-Yoon/asana-unofficial-desktop
 
 go 1.27.3

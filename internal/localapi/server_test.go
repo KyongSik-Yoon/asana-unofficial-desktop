@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sam/asana-desktop-linux/internal/asana"
+	"github.com/KyongSik-Yoon/asana-unofficial-desktop/internal/asana"
 )
 
 type fake struct {

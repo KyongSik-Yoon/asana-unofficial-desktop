@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sam/asana-desktop-linux/internal/asana"
-	"github.com/sam/asana-desktop-linux/internal/config"
-	"github.com/sam/asana-desktop-linux/internal/localapi"
+	"github.com/KyongSik-Yoon/asana-unofficial-desktop/internal/asana"
+	"github.com/KyongSik-Yoon/asana-unofficial-desktop/internal/config"
+	"github.com/KyongSik-Yoon/asana-unofficial-desktop/internal/localapi"
 )
 
 const usage = `usage: asanad [serve | doctor | service install | service uninstall]`

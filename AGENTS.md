@@ -1,4 +1,6 @@
-# asana-desktop-linux 하네스
+# asana-unofficial-desktop 하네스
+
+앱 이름은 "Asana Unofficial"(`ui/src/main.rs` `APP`). 사용자에게 보이는 이름에 "Asana" 만 단독으로 쓰지 않는다(Asana 브랜드 가이드라인 — 공식 앱으로 오해 금지).
 
 Go 데몬(`asanad`: `cmd/`, `internal/`) + Rust iced UI(`asana-ui`: `ui/`). 계약은 `docs/IPC.md` — 한쪽을 바꾸면 문서와 반대쪽을 같이 바꾼다.
 
