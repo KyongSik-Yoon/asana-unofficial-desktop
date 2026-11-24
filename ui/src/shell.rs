@@ -3,7 +3,7 @@
 use crate::icons::Icon;
 use crate::theme::{self, ty};
 use crate::widgets::{self, ellipsize, ghost_style, t};
-use crate::{App, Conn, Message, Page};
+use crate::{App, Conn, Message, Page, ShellMenu};
 use iced::widget::{button, column, container, mouse_area, row, scrollable, space, stack};
 #[allow(unused_imports)]
 use iced::widget::text;
@@ -204,7 +204,7 @@ fn topbar(app: &App) -> Element<'_, Message> {
         .height(Length::Fill)
         .align_y(Alignment::Center),
     )
-    .on_press(Message::Create)
+    .on_press(Message::ShellMenu(if app.shell_menu == Some(ShellMenu::Create) { None } else { Some(ShellMenu::Create) }))
     .height(Length::Fixed(32.0))
     .padding(Padding { top: 0.0, bottom: 0.0, left: 6.0, right: 12.0 })
     .style(move |_, status| iced::widget::button::Style {
@@ -246,6 +246,7 @@ fn topbar(app: &App) -> Element<'_, Message> {
         .height(Length::Fixed(28.0))
         .style(ghost_style(pal, 6.0, pal.text_weak));
 
+    let create = crate::popover::popover(create, (app.shell_menu == Some(ShellMenu::Create)).then(|| create_menu(app)), Message::ShellMenu(None));
     let left = row![hamburger, space().width(18), create]
         .align_y(Alignment::Center)
         .padding(Padding { left: 18.0, ..Padding::ZERO })
@@ -301,7 +302,6 @@ fn rail(app: &App) -> Element<'_, Message> {
             })
             .into()
     };
-    let web = |path: &str| Message::OpenUrl(format!("https://app.asana.com/{path}"));
     let avatar = match app.me.as_ref() {
         Some(m) => app.avatar(&m.gid, &m.name, m.photo.as_deref(), 28.0),
         None => app.empty_avatar(28.0),
@@ -316,9 +316,17 @@ fn rail(app: &App) -> Element<'_, Message> {
         space::vertical(),
         circle(Icon::UserPlus, web("0/invite")),
         space().height(16),
-        circle(Icon::Question, Message::OpenUrl("https://help.asana.com".into())),
+        crate::popover::popover(
+            circle(Icon::Question, Message::ShellMenu(if app.shell_menu == Some(ShellMenu::Help) { None } else { Some(ShellMenu::Help) })),
+            (app.shell_menu == Some(ShellMenu::Help)).then(|| help_menu(app)),
+            Message::ShellMenu(None),
+        ),
         space().height(16),
-        avatar,
+        crate::popover::popover(
+            button(avatar).on_press(Message::ShellMenu(if app.shell_menu == Some(ShellMenu::Profile) { None } else { Some(ShellMenu::Profile) })).padding(0).style(ghost_style(pal, 14.0, pal.nav_icon)),
+            (app.shell_menu == Some(ShellMenu::Profile)).then(|| profile_menu(app)),
+            Message::ShellMenu(None),
+        ),
         space().height(19),
     ]
     .align_x(Alignment::Center)
@@ -371,7 +379,26 @@ fn group_header<'a>(app: &'a App, key: &'static str, label: &'a str, plus: bool)
     ]
     .align_y(Alignment::Center);
     if plus {
-        r = r.push(container(Icon::Plus.view(12.0, pal.nav_icon)).center(Length::Fixed(20.0)));
+        // 웹 Work "+": New project · New portfolio(둘 다 웹 대화상자라 브라우저)
+        let ko = app.lang == crate::i18n::Lang::Ko;
+        let open = app.shell_menu == Some(ShellMenu::WorkPlus);
+        let b = button(container(Icon::Plus.view(12.0, pal.nav_icon)).center(Length::Fill))
+            .on_press(Message::ShellMenu(if open { None } else { Some(ShellMenu::WorkPlus) }))
+            .width(Length::Fixed(20.0))
+            .height(Length::Fixed(20.0))
+            .padding(0)
+            .style(ghost_style(pal, 4.0, pal.nav_icon));
+        let menu = open.then(|| {
+            sm_card(
+                app,
+                vec![
+                    sm_item(app, Icon::Clipboard, if ko { "새 프로젝트" } else { "New project" }, web("0/projects/new")),
+                    sm_item(app, Icon::Folder, if ko { "새 포트폴리오" } else { "New portfolio" }, web("0/portfolios")),
+                ],
+                200.0,
+            )
+        });
+        r = r.push(crate::popover::popover(b, menu, Message::ShellMenu(None)));
     }
     button(r.height(Length::Fill))
         .on_press(Message::ToggleSection(key.to_string()))
@@ -398,6 +425,21 @@ pub fn project_icon<'a>(color: Option<&str>, icon: Option<&str>, size: f32, glyp
         .into()
 }
 
+/// 사이드바 프로젝트 항목(웹: 우클릭 메뉴)
+fn project_entry<'a>(app: &'a App, p: &'a crate::ipc::ProjectRef, starred: bool) -> Element<'a, Message> {
+    let active = matches!(&app.tab().page, Page::Project { gid, .. } if *gid == p.gid);
+    let item = nav_item(
+        app,
+        container(project_icon(p.color.as_deref(), p.icon.as_deref(), 20.0, 12.0, 6.0)).padding(Padding { left: -2.0, ..Padding::ZERO }).into(),
+        p.name.clone(),
+        active,
+        Message::Navigate(Page::Project { gid: p.gid.clone(), name: p.name.clone() }),
+        None,
+    );
+    let open = matches!(&app.shell_menu, Some(ShellMenu::Project(g) | ShellMenu::ProjectColor(g)) if *g == p.gid) && app.shell_starred == starred;
+    crate::popover::context_area(item, open.then(|| project_menu(app, p, starred)), Message::ShellProject(p.gid.clone(), starred), Message::ShellMenu(None)).into()
+}
+
 fn sidebar(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
     let s = app.s;
@@ -417,27 +459,16 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         space().height(12),
         group_header(app, "nav:starred", s.starred, false),
     ];
-    let project_entry = |p: &crate::ipc::ProjectRef| {
-        let active = matches!(page, Page::Project { gid, .. } if *gid == p.gid);
-        nav_item(
-            app,
-            container(project_icon(p.color.as_deref(), p.icon.as_deref(), 20.0, 12.0, 6.0)).padding(Padding { left: -2.0, ..Padding::ZERO }).into(),
-            p.name.clone(),
-            active,
-            Message::Navigate(Page::Project { gid: p.gid.clone(), name: p.name.clone() }),
-            None,
-        )
-    };
     if !app.collapsed.contains("nav:starred") {
         for p in &app.sidebar.favorites {
-            col = col.push(project_entry(p));
+            col = col.push(project_entry(app, p, true));
         }
     }
     col = col.push(space().height(12));
     col = col.push(group_header(app, "nav:work", s.work, true));
     if !app.collapsed.contains("nav:work") {
         for p in &app.sidebar.projects {
-            col = col.push(project_entry(p));
+            col = col.push(project_entry(app, p, false));
         }
     }
 
@@ -501,4 +532,116 @@ pub fn scroll_style(pal: crate::theme::Palette) -> impl Fn(&iced::Theme, scrolla
 
 pub fn thin_scrollbar() -> scrollable::Direction {
     scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(6).scroller_width(6).margin(1))
+}
+
+// ---------- 셸 메뉴(웹 실측 2026-11-24) ----------
+
+fn sm_item<'a>(app: &'a App, icon: Icon, label: &'a str, msg: Message) -> Element<'a, Message> {
+    let pal = app.pal;
+    button(row![icon.view(16.0, pal.icon), t(label, (14.0, 20.0), pal.text, theme::regular())].spacing(10).align_y(Alignment::Center).height(Length::Fill))
+        .on_press(msg)
+        .width(Length::Fill)
+        .height(Length::Fixed(32.0))
+        .padding([0, 10])
+        .style(ghost_style(pal, 6.0, pal.text))
+        .into()
+}
+
+fn sm_card<'a>(app: &'a App, items: Vec<Element<'a, Message>>, width: f32) -> Element<'a, Message> {
+    container(column(items).padding(4)).width(Length::Fixed(width)).style(widgets::menu_style(app.pal)).into()
+}
+
+fn web(path: &str) -> Message {
+    Message::OpenUrl(format!("https://app.asana.com/{path}"))
+}
+
+/// 탑바 Create: Task 는 앱, 나머지(프로젝트·페이지·메시지·팀·포트폴리오·목표·AI 팀원·표·초대)는 웹 대화상자라 브라우저
+fn create_menu(app: &App) -> Element<'_, Message> {
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let l = |en: &'static str, k: &'static str| if ko { k } else { en };
+    sm_card(
+        app,
+        vec![
+            sm_item(app, Icon::CheckCircle, l("Task", "작업"), Message::Create),
+            sm_item(app, Icon::Clipboard, l("Project", "프로젝트"), web("0/projects/new")),
+            sm_item(app, Icon::Comment2, l("Page", "페이지"), web("0/home")),
+            sm_item(app, Icon::Comment, l("Message", "메시지"), web("0/home")),
+            sm_item(app, Icon::Users, l("Team", "팀"), web("0/home")),
+            sm_item(app, Icon::Folder, l("Portfolio", "포트폴리오"), web("0/portfolios")),
+            sm_item(app, Icon::Triangle, l("Goal", "목표"), web("0/goals")),
+            sm_item(app, Icon::ModeAgents, l("AI Teammate", "AI 팀원"), web("0/ai")),
+            sm_item(app, Icon::List, l("Table", "표"), web("0/home")),
+            container(widgets::divider(app.pal.border)).padding([4, 0]).into(),
+            sm_item(app, Icon::UserPlus, l("Invite", "초대"), web("0/invite")),
+        ],
+        220.0,
+    )
+}
+
+fn help_menu(app: &App) -> Element<'_, Message> {
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let l = |en: &'static str, k: &'static str| if ko { k } else { en };
+    let url = |u: &str| Message::OpenUrl(u.to_string());
+    sm_card(
+        app,
+        vec![
+            sm_item(app, Icon::Question, l("Help with features", "기능 도움말"), url("https://help.asana.com")),
+            sm_item(app, Icon::Comment2, l("Contact support", "지원 문의"), url("https://asana.com/support")),
+            sm_item(app, Icon::Lock, l("Privacy statement", "개인정보 처리방침"), url("https://asana.com/terms")),
+            sm_item(app, Icon::Customize, l("Apps and integrations", "앱·연동"), url("https://asana.com/apps")),
+            sm_item(app, Icon::List, l("Keyboard shortcuts", "키보드 단축키"), url("https://help.asana.com")),
+        ],
+        240.0,
+    )
+}
+
+fn profile_menu(app: &App) -> Element<'_, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let l = |en: &'static str, k: &'static str| if ko { k } else { en };
+    let (name, email, gid) = app.me.as_ref().map(|m| (m.name.clone(), m.email.clone(), m.gid.clone())).unwrap_or_default();
+    let mut items: Vec<Element<Message>> = vec![
+        container(column![t(name, (14.0, 20.0), pal.text, theme::medium()), t(email, ty::SMALL, pal.text_weak, theme::regular())].spacing(2)).padding([6, 10]).into(),
+        container(widgets::divider(pal.border)).padding([4, 0]).into(),
+    ];
+    // 웹 항목 그대로. 모두 웹 설정 화면이라 브라우저. 로그아웃은 앱이 토큰을 쓰므로 없음.
+    items.push(sm_item(app, Icon::Clock, l("Set out of office", "부재 설정"), web(&format!("0/profile/{gid}"))));
+    items.push(sm_item(app, Icon::Building, l("My organization", "내 조직"), web("0/admin")));
+    items.push(sm_item(app, Icon::UserPlus, l("Invite to Asana", "Asana 에 초대"), web("0/invite")));
+    items.push(container(widgets::divider(pal.border)).padding([4, 0]).into());
+    items.push(sm_item(app, Icon::Person, l("Profile", "프로필"), web(&format!("0/profile/{gid}"))));
+    items.push(sm_item(app, Icon::Customize, l("Settings", "설정"), web("0/settings")));
+    items.push(sm_item(app, Icon::UserPlus, l("Add another account", "다른 계정 추가"), web("")));
+    sm_card(app, items, 260.0)
+}
+
+/// 사이드바 프로젝트 우클릭(웹): Share project · Open in new tab · Copy link · Set color & icon › · Remove from starred · Add to portfolio
+fn project_menu<'a>(app: &'a App, p: &'a crate::ipc::ProjectRef, starred: bool) -> Element<'a, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let l = |en: &'static str, k: &'static str| if ko { k } else { en };
+    let url = format!("https://app.asana.com/0/{}/list", p.gid);
+    if app.shell_menu == Some(ShellMenu::ProjectColor(p.gid.clone())) {
+        let names = ["dark-red", "dark-orange", "light-orange", "dark-brown", "light-green", "dark-green", "light-teal", "dark-teal", "light-blue", "dark-blue", "light-purple", "dark-purple", "light-pink", "dark-pink", "light-red", "light-warm-gray", "dark-warm-gray", "none"];
+        let mut grid = column![].spacing(6);
+        for chunk in names.chunks(6) {
+            let mut r = row![].spacing(6);
+            for c in chunk {
+                r = r.push(button(widgets::swatch(Some(c), 20.0, 4.0)).on_press(Message::ProjectColor(p.gid.clone(), c.to_string())).padding(2).style(ghost_style(pal, 4.0, pal.text)));
+            }
+            grid = grid.push(r);
+        }
+        return container(column![t(l("Set color", "색 설정"), ty::SMALL, pal.text_weak, theme::regular()), grid].spacing(8).padding(8)).style(widgets::menu_style(pal)).into();
+    }
+    let mut items = vec![
+        sm_item(app, Icon::Users, l("Share project", "프로젝트 공유"), Message::OpenUrl(url.clone())),
+        sm_item(app, Icon::Open, l("Open in new tab", "새 탭에서 열기"), Message::ProjectNewTab(p.gid.clone(), p.name.clone())),
+        sm_item(app, Icon::Link, l("Copy link", "링크 복사"), Message::CopyText(url.clone())),
+        sm_item(app, Icon::Square, l("Set color & icon", "색과 아이콘 설정"), Message::ShellMenu(Some(ShellMenu::ProjectColor(p.gid.clone())))),
+    ];
+    if starred {
+        items.push(sm_item(app, Icon::PStar, l("Remove from starred", "즐겨찾기에서 빼기"), Message::OpenUrl(url.clone())));
+    }
+    items.push(sm_item(app, Icon::Plus, l("Add to portfolio", "포트폴리오에 추가"), Message::OpenUrl(url)));
+    sm_card(app, items, 230.0)
 }

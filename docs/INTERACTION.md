@@ -86,3 +86,13 @@
 | 내 작업 제목 ▾ | Add tasks via AI · Add tasks via email · Sync/Export › | 같은 항목, 모두 브라우저(API 없음) |
 | 프로젝트 기본 필터 | 없음(완료 작업도 보임) | 같음(내 작업만 기본 Incomplete) |
 
+## 셸(탑바·사이드바·레일)
+| 동작 | 웹 결과 | asana-ui |
+|---|---|---|
+| Create | Task · Project · Page · Message · Team · Portfolio · Goal · AI Teammate · Table · Invite | 같은 항목. Task 는 앱, 나머지는 브라우저(웹 대화상자) |
+| 사이드바 Work "+" | New project · New portfolio | 같음(브라우저) |
+| 사이드바 프로젝트 우클릭 | Share project · Open in new tab · Copy link · Set color & icon › · Remove from starred · Add to portfolio | 같음. 새 탭·링크 복사·색은 앱, 나머지 브라우저 |
+| 도움말 ? | Help & getting started 창(도움말·지원·개인정보·앱 연동·단축키·데스크톱 앱) | 같은 항목 메뉴(외부 도움말 사이트로) |
+| 프로필 아바타 | 이름·이메일, Set out of office · My organization · Invite · Profile · Settings · Add another account · Log out | 로그아웃 빼고 같음(앱은 토큰을 써서 로그아웃 개념이 없음), 모두 브라우저 |
+| 프로젝트 목록 | 비어 있는 "Untitled section" 숨김(보드는 보임) | 같음 |
+

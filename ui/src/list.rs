@@ -149,6 +149,10 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
     }
     let real_sections = list.sections.len();
     for (section, rows) in grouped(app, list) {
+        // 웹 목록: 비어 있는 기본 섹션 "Untitled section" 은 숨긴다(보드에서는 보임)
+        if rows.is_empty() && section.name == "Untitled section" && app.adding.as_ref().is_none_or(|(s, _)| *s != section.gid) {
+            continue;
+        }
         let collapsed = app.collapsed.contains(&section.gid);
         if let Some(name) = new_section(&crate::SecPos::Before(section.gid.clone())) {
             body = body.push(section_input(app, name));

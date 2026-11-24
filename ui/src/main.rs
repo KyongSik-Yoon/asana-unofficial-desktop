@@ -199,6 +199,17 @@ impl Fmt {
     }
 }
 
+/// 셸 메뉴(탑바 Create, 사이드바 Work +, 도움말, 프로필, 사이드바 프로젝트 우클릭·색)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellMenu {
+    Create,
+    WorkPlus,
+    Help,
+    Profile,
+    Project(String),
+    ProjectColor(String),
+}
+
 /// 새 섹션을 넣을 자리(웹 Add task ▾ Section = 맨 위, 목록 끝 "+ Add section" = 맨 끝, 섹션 ⋯ 위·아래)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecPos {
@@ -333,6 +344,9 @@ pub struct App {
     pub pane_menu: bool,
     /// 페이지 제목 ▾ 메뉴: 0 메뉴, 1 색 고르기, 2 삭제 확인
     pub header_menu: Option<u8>,
+    pub shell_menu: Option<ShellMenu>,
+    /// 우클릭 메뉴를 연 사이드바 항목이 즐겨찾기 묶음인지(같은 프로젝트가 두 묶음에 있을 수 있다)
+    pub shell_starred: bool,
     pub subtask_input: Option<String>,
     pub pane_picker: Option<PanePicker>,
     pub mention: Option<Mention>,
@@ -488,6 +502,12 @@ pub enum Message {
     StartAddTop(String),
     PaneMenu(bool),
     HeaderMenu(bool),
+    ShellMenu(Option<ShellMenu>),
+    ShellProject(String, bool),
+    /// 사이드바 프로젝트 "Open in new tab"
+    ProjectNewTab(String, String),
+    /// 글을 클립보드에 넣고 알림
+    CopyText(String),
     HeaderSub(u8),
     ProjectColor(String, String),
     ArchiveProject(String),
@@ -629,6 +649,8 @@ impl App {
             header_hover: None,
             pane_menu: false,
             header_menu: None,
+            shell_menu: None,
+            shell_starred: false,
             subtask_input: None,
             pane_picker: None,
             mention: None,
@@ -1397,6 +1419,27 @@ impl App {
                 let g = gid.clone();
                 Task::perform(ipc::patch_task(gid, ipc::TaskPatch { liked: Some(!liked), ..Default::default() }), move |r| Message::Patched(g.clone(), r))
             }
+            Message::ShellMenu(m) => {
+                self.shell_menu = m;
+                Task::none()
+            }
+            Message::ShellProject(gid, starred) => {
+                self.shell_menu = Some(ShellMenu::Project(gid));
+                self.shell_starred = starred;
+                Task::none()
+            }
+            Message::ProjectNewTab(gid, name) => {
+                self.shell_menu = None;
+                let flush = self.flush_draft();
+                self.tabs.insert(self.active + 1, Tab::new(Page::Project { gid, name }));
+                self.active += 1;
+                Task::batch([flush, self.after_tab_switch()])
+            }
+            Message::CopyText(text) => {
+                self.shell_menu = None;
+                self.toast = Some(text.clone());
+                Task::batch([iced::clipboard::write(text), Task::perform(tokio::time::sleep(Duration::from_secs(3)), |_| Message::DismissToast)])
+            }
             Message::HeaderMenu(open) => {
                 self.header_menu = open.then_some(0);
                 Task::none()
@@ -1407,6 +1450,10 @@ impl App {
             }
             Message::ProjectColor(gid, color) => {
                 self.header_menu = None;
+                self.shell_menu = None;
+                for p in self.sidebar.projects.iter_mut().chain(self.sidebar.favorites.iter_mut()).filter(|p| p.gid == gid) {
+                    p.color = Some(color.clone());
+                }
                 if let Some(l) = self.projects.get_mut(&gid) {
                     l.color = Some(color.clone());
                 }
@@ -1686,6 +1733,7 @@ impl App {
                 iced::widget::operation::focus(list::ADD_INPUT_ID)
             }
             Message::Create => {
+                self.shell_menu = None;
                 let first = match &self.tab().page {
                     Page::MyTasks => self.my_tasks.as_ref().map(|l| l.sections.first().map(|s| s.gid.clone()).unwrap_or_else(|| list::NO_SECTION.into())),
                     Page::Project { gid, .. } => self.projects.get(gid).map(|l| l.sections.first().map(|s| s.gid.clone()).unwrap_or_else(|| list::NO_SECTION.into())),
@@ -2527,6 +2575,14 @@ impl App {
                         }
                     }
                     "j4-header-menu" => self.update(Message::HeaderMenu(true)),
+                    "s0-home" => self.navigate(Page::MyTasks),
+                    "s1-create" => self.update(Message::ShellMenu(Some(ShellMenu::Create))),
+                    "s2-work-plus" => self.update(Message::ShellMenu(Some(ShellMenu::WorkPlus))),
+                    "s3-profile" => self.update(Message::ShellMenu(Some(ShellMenu::Profile))),
+                    "s4-project-menu" => match self.sidebar.projects.first().map(|p| p.gid.clone()) {
+                        Some(g) => self.update(Message::ShellProject(g, false)),
+                        None => Task::none(),
+                    },
                     "t0-my-tasks" => self.navigate(Page::MyTasks),
                     "t1-filter-panel" => self.update(Message::ViewMenu(Some(viewopts::Menu::Filter))),
                     "t2-sort-menu" => self.update(Message::ViewMenu(Some(viewopts::Menu::Sort))),
@@ -3028,6 +3084,9 @@ impl App {
                 } else if self.pane_picker.is_some() || self.pane_section_menu.is_some() {
                     self.pane_picker = None;
                     self.pane_section_menu = None;
+                    Task::none()
+                } else if self.shell_menu.is_some() {
+                    self.shell_menu = None;
                     Task::none()
                 } else if self.header_menu.is_some() {
                     self.header_menu = None;

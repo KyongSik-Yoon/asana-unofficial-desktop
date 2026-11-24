@@ -1074,3 +1074,32 @@ fn project_header_menu_color_archive_delete_confirm() {
     let msgs = press(&app, "Delete");
     assert!(msgs.iter().any(|m| matches!(m, Message::DeleteProject(g) if g == "p9")), "{msgs:?}");
 }
+
+#[test]
+fn shell_create_help_profile_and_sidebar_project_menus() {
+    use crate::ShellMenu;
+    let mut app = fixture();
+    app.sidebar.projects = vec![crate::ipc::ProjectRef { gid: "p1".into(), name: "Alpha".into(), ..Default::default() }];
+    click(&mut app, "Create");
+    assert_eq!(app.shell_menu, Some(ShellMenu::Create));
+    {
+        let mut ui = sim(&app);
+        for x in ["Task", "Project", "Portfolio", "Goal", "Invite"] {
+            assert!(ui.find(x).is_ok(), "{x}");
+        }
+    }
+    let msgs = press(&app, "Task");
+    assert!(msgs.iter().any(|m| matches!(m, Message::Create)), "{msgs:?}");
+    // 사이드바 프로젝트 우클릭 메뉴(메시지로 연다 — 시뮬레이터에 우클릭이 없다)
+    let _ = app.update(Message::ShellProject("p1".into(), false));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Open in new tab").is_ok() && ui.find("Remove from starred").is_err(), "not starred → no remove item");
+    }
+    click(&mut app, "Open in new tab");
+    assert_eq!(app.tabs.len(), 2);
+    assert!(matches!(&app.tab().page, Page::Project { gid, .. } if gid == "p1"));
+    let _ = app.update(Message::ShellMenu(Some(ShellMenu::Profile)));
+    let mut ui = sim(&app);
+    assert!(ui.find("Set out of office").is_ok() && ui.find("Settings").is_ok());
+}
