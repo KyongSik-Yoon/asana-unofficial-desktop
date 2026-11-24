@@ -428,6 +428,14 @@ pub fn project_icon<'a>(color: Option<&str>, icon: Option<&str>, size: f32, glyp
         .into()
 }
 
+/// 안 읽은 수(작업별 한 카드로 센다, 수신함 카드와 같은 기준). 없으면 None.
+fn unread_cards(app: &App) -> Option<usize> {
+    let items = app.inbox.as_ref()?;
+    let mut seen = std::collections::HashSet::new();
+    let n = items.iter().filter(|x| !x.is_read).filter(|x| seen.insert(x.work_objects.first().map(|o| o.gid.clone()).unwrap_or_else(|| x.gid.clone()))).count();
+    (n > 0).then_some(n)
+}
+
 /// 사이드바 프로젝트 항목(웹: 우클릭 메뉴)
 fn project_entry<'a>(app: &'a App, p: &'a crate::ipc::ProjectRef, starred: bool) -> Element<'a, Message> {
     let active = matches!(&app.tab().page, Page::Project { gid, .. } if *gid == p.gid);
@@ -454,7 +462,7 @@ fn sidebar(app: &App) -> Element<'_, Message> {
             .height(Length::Fixed(30.0))
             .padding(Padding { top: 4.0, left: 8.0, ..Padding::ZERO }),
         nav_item(app, icon(Icon::Home), s.home.into(), *page == Page::Home, Message::Navigate(Page::Home), None),
-        nav_item(app, icon(Icon::Bell), s.inbox.into(), *page == Page::Inbox, Message::Navigate(Page::Inbox), None),
+        nav_item(app, icon(Icon::Bell), s.inbox.into(), *page == Page::Inbox, Message::Navigate(Page::Inbox), unread_cards(app)),
         separator(app),
         nav_item(app, icon(Icon::CheckCircle), s.my_tasks.into(), *page == Page::MyTasks, Message::Navigate(Page::MyTasks), None),
         nav_item(app, icon(Icon::Clipboard), s.projects.into(), false, Message::OpenUrl("https://app.asana.com/0/projects".into()), None),

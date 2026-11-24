@@ -65,6 +65,7 @@
 | Sort / Density | Newest·Oldest / Detailed·Compact | 같음 |
 | ⋯ | Inbox AI summary · Expand notifications · Archive all | 펼치기는 앱에서, AI·모두 보관은 브라우저(보관 API 없음) |
 | 탭 | Activity · Bookmarks · Archive · @Mentioned | Activity·@Mentioned 는 앱, Bookmarks·Archive 는 브라우저(API 없음) |
+| 새 알림 | 데스크톱 알림·Dock 배지(맥 앱) | 앱이 켜져 있는 동안(데몬이 수신함 변화를 SSE 로 알림) 새 안 읽은 알림을 데스크톱 알림(notify-send)으로, 넷 이상이면 묶어서. 사이드바 Inbox 옆에 안 읽은 카드 수. `ASANA_UI_NOTIFY=0` 이면 끔 |
 | 읽음 처리 | 카드를 열면 그 작업의 알림이 읽음 | 같음(`POST /users/me/notifications/markRead`, 실제 알림 하나로 읽음↔안 읽음 확인 후 원상태) |
 
 ## 홈

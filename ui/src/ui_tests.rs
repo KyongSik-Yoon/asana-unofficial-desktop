@@ -1251,3 +1251,24 @@ fn calendar_and_dashboard_views() {
     let mut ui = sim(&app);
     assert!(ui.find("Incomplete tasks").is_ok() && ui.find("Overdue tasks").is_ok());
 }
+
+#[test]
+fn inbox_unread_badge_counts_cards() {
+    use crate::ipc::{Notification, WorkObject};
+    let mut app = fixture();
+    let n = |gid: &str, task: &str, read: bool| Notification {
+        gid: gid.into(),
+        is_read: read,
+        work_objects: vec![WorkObject { gid: task.into(), name: task.into(), resource_type: "task".into() }],
+        ..Default::default()
+    };
+    let _ = app.update(Message::InboxLoaded(Ok(vec![n("1", "A", false), n("2", "A", false), n("3", "B", true)])));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("1").is_ok(), "one unread card (task A)");
+    }
+    // 두 번째 목록에 새 안 읽은 알림 — 알림은 테스트에서 꺼져 있고 목록만 바뀐다
+    let _ = app.update(Message::InboxLoaded(Ok(vec![n("4", "C", false), n("1", "A", false), n("2", "A", false), n("3", "B", true)])));
+    let mut ui = sim(&app);
+    assert!(ui.find("2").is_ok(), "two unread cards");
+}

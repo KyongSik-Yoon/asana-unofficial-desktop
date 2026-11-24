@@ -156,6 +156,28 @@ impl Mention {
     }
 }
 
+/// 새 알림을 데스크톱 알림으로(notify-send). 셋까지는 하나씩, 그보다 많으면 묶어서 하나. 테스트·캡처·ASANA_UI_NOTIFY=0 이면 끈다.
+fn notify_desktop(fresh: &[&ipc::Notification], lang: i18n::Lang) {
+    if fresh.is_empty() || cfg!(test) || shots::dir().is_some() || std::env::var("ASANA_UI_NOTIFY").is_ok_and(|v| v == "0") {
+        return;
+    }
+    let send = |title: &str, body: &str| {
+        let _ = std::process::Command::new("notify-send").args(["-a", "Asana", "-i", "mail-unread", title, body]).spawn();
+    };
+    if fresh.len() > 3 {
+        let ko = lang == i18n::Lang::Ko;
+        send("Asana", &if ko { format!("새 알림 {}개", fresh.len()) } else { format!("{} new notifications", fresh.len()) });
+        return;
+    }
+    for n in fresh {
+        let task = n.work_objects.first().map(|o| o.name.clone()).unwrap_or_else(|| "Asana".into());
+        let who = n.created_by.as_ref().map(|u| u.name.as_str()).unwrap_or("");
+        let what = i18n::activity(lang, n.story_text.strip_prefix(who).unwrap_or(&n.story_text).trim());
+        let body: String = format!("{who} {what}").chars().take(200).collect();
+        send(&task, body.trim());
+    }
+}
+
 /// 커서 앞 "@검색어"(앞이 줄 처음이나 공백, 검색어에 공백 없음)
 pub fn mention_query(content: &text_editor::Content) -> Option<String> {
     let pos = content.cursor().position;
@@ -1176,6 +1198,11 @@ impl App {
                 Ok(n) => {
                     let photos: Vec<Option<String>> =
                         n.iter().map(|x| x.created_by.as_ref().and_then(|u| u.photo.clone())).collect();
+                    // 새로 온 안 읽은 알림은 데스크톱 알림(맥 앱의 알림처럼). 처음 받은 목록은 기준으로만 쓴다.
+                    if let Some(old) = self.inbox.as_ref() {
+                        let fresh: Vec<&ipc::Notification> = n.iter().filter(|x| !x.is_read && !old.iter().any(|o| o.gid == x.gid)).collect();
+                        notify_desktop(&fresh, self.lang);
+                    }
                     self.inbox = Some(n);
                     self.want_images(photos.iter().map(|p| p.as_deref()))
                 }
