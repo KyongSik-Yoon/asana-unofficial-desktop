@@ -353,6 +353,11 @@ pub struct App {
     pub inbox_view: inbox::View,
     /// 홈 My tasks 위젯 탭(0 Upcoming, 1 Overdue, 2 Completed)
     pub home_tab: usize,
+    /// 홈 위젯 메뉴(0 My tasks ⋯, 1 Projects Recents ▾, 2 Projects ⋯, 3 Tasks I've assigned ⋯), 프로젝트 위젯 보기(0 최근, 1 즐겨찾기),
+    /// 위젯 크기(절반이면 true: My tasks · Projects · Tasks I've assigned) — 앱 안에서만(웹 홈 배치와 동기화 안 함)
+    pub home_menu: Option<u8>,
+    pub home_proj_starred: bool,
+    pub home_half: [bool; 3],
     /// 활동: All activity 탭, 오래된 순
     pub activity_all: bool,
     pub activity_oldest: bool,
@@ -518,6 +523,9 @@ pub enum Message {
     ActivityTab(bool),
     InboxMenu(Option<inbox::Menu>),
     HomeTab(usize),
+    HomeMenu(Option<u8>),
+    HomeProjStarred(bool),
+    HomeSize(usize, bool),
     /// 수신함 카드 열기: 그 작업으로 가고, 그 작업의 알림을 읽음으로(웹과 같음)
     OpenNotification(String),
     InboxReadDone(Result<(), String>),
@@ -656,6 +664,9 @@ impl App {
             mention: None,
             inbox_view: inbox::View::default(),
             home_tab: 0,
+            home_menu: None,
+            home_proj_starred: false,
+            home_half: [false, true, true],
             activity_all: false,
             activity_oldest: false,
             pane_section_menu: None,
@@ -1550,6 +1561,22 @@ impl App {
                 if let Err(e) = r {
                     self.toast = Some(e);
                 }
+                Task::none()
+            }
+            Message::HomeMenu(m) => {
+                self.home_menu = m;
+                Task::none()
+            }
+            Message::HomeProjStarred(v) => {
+                self.home_proj_starred = v;
+                self.home_menu = None;
+                Task::none()
+            }
+            Message::HomeSize(i, half) => {
+                if let Some(x) = self.home_half.get_mut(i) {
+                    *x = half;
+                }
+                self.home_menu = None;
                 Task::none()
             }
             Message::HomeTab(i) => {
@@ -3084,6 +3111,9 @@ impl App {
                 } else if self.pane_picker.is_some() || self.pane_section_menu.is_some() {
                     self.pane_picker = None;
                     self.pane_section_menu = None;
+                    Task::none()
+                } else if self.home_menu.is_some() {
+                    self.home_menu = None;
                     Task::none()
                 } else if self.shell_menu.is_some() {
                     self.shell_menu = None;

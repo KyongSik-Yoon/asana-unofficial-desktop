@@ -473,6 +473,50 @@ fn widget<'a>(app: &'a App, header: Element<'a, Message>, body: Element<'a, Mess
         .into()
 }
 
+fn home_item<'a>(app: &'a App, checked: bool, label: &'a str, msg: Message) -> Element<'a, Message> {
+    let pal = app.pal;
+    button(
+        row![container(if checked { Element::from(Icon::Check.view(12.0, pal.text)) } else { space().width(12).into() }).width(Length::Fixed(14.0)), t(label, ty::BODY, pal.text, theme::regular())]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .height(Length::Fill),
+    )
+    .on_press(msg)
+    .width(Length::Fill)
+    .height(Length::Fixed(32.0))
+    .padding([0, 10])
+    .style(widgets::ghost_style(pal, 6.0, pal.text))
+    .into()
+}
+
+/// 홈 위젯 ⋯(웹): 위젯별 항목 · Half size / Full size · Remove widget(웹 홈 배치라 브라우저)
+fn widget_more<'a>(app: &'a App, id: u8, extra: Vec<(Icon, &'a str, Message)>) -> Element<'a, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let open = app.home_menu == Some(id);
+    let idx = match id {
+        0 => 0,
+        2 => 1,
+        _ => 2,
+    };
+    let half = app.home_half[idx];
+    let b = widgets::icon_button(pal, Icon::More, 16.0, 28.0, Message::HomeMenu(if open { None } else { Some(id) }));
+    let menu = open.then(|| {
+        let mut col = column![].padding(4);
+        for (icon, label, msg) in extra {
+            col = col.push(menu_item(app, icon, label, msg, false));
+        }
+        col = col
+            .push(container(widgets::divider(pal.border)).padding([4, 0]))
+            .push(home_item(app, half, if ko { "절반 크기" } else { "Half size" }, Message::HomeSize(idx, true)))
+            .push(home_item(app, !half, if ko { "전체 크기" } else { "Full size" }, Message::HomeSize(idx, false)))
+            .push(container(widgets::divider(pal.border)).padding([4, 0]))
+            .push(menu_item(app, Icon::Trash, if ko { "위젯 제거" } else { "Remove widget" }, Message::OpenUrl("https://app.asana.com/0/home".into()), true));
+        container(col).width(Length::Fixed(220.0)).style(widgets::menu_style(pal)).into()
+    });
+    crate::popover::popover(b, menu, Message::HomeMenu(None)).into()
+}
+
 /// 홈 My tasks 위젯 탭(누르면 바뀜)
 fn home_tabs<'a>(app: &'a App, labels: Vec<String>) -> Element<'a, Message> {
     let pal = app.pal;
@@ -577,7 +621,10 @@ pub fn home(app: &App) -> Element<'_, Message> {
             button(t(s.my_tasks, ty::H5, pal.text, theme::medium())).on_press(Message::Navigate(Page::MyTasks)).padding(0).style(row_style(Color::TRANSPARENT, None)),
             Icon::Lock.view(12.0, pal.icon),
             space::horizontal(),
-            Icon::More.view(16.0, pal.icon),
+            widget_more(app, 0, vec![
+                (Icon::Plus, if ko { "작업 생성" } else { "Create task" }, Message::Create),
+                (Icon::CheckCircle, if ko { "내 작업 모두 보기" } else { "View all my tasks" }, Message::Navigate(Page::MyTasks)),
+            ]),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -621,14 +668,36 @@ pub fn home(app: &App) -> Element<'_, Message> {
     let proj_head = row![
         t(s.projects, ty::H5, pal.text, theme::medium()),
         space().width(16),
-        row![t(s.recents, ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronDown.view(12.0, pal.text_weak)].spacing(4).align_y(Alignment::Center),
+        {
+            // 웹 "Recents ▾": Recents · Starred · Recommended(추천은 API 가 없어 브라우저)
+            let open = app.home_menu == Some(1);
+            let label = if app.home_proj_starred { s.starred } else { s.recents };
+            let b = button(row![t(label, ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronDown.view(12.0, pal.text_weak)].spacing(4).align_y(Alignment::Center))
+                .on_press(Message::HomeMenu(if open { None } else { Some(1) }))
+                .padding([2, 4])
+                .style(widgets::ghost_style(pal, 4.0, pal.text_weak));
+            let menu = open.then(|| {
+                container(
+                    column![
+                        home_item(app, !app.home_proj_starred, s.recents, Message::HomeProjStarred(false)),
+                        home_item(app, app.home_proj_starred, s.starred, Message::HomeProjStarred(true)),
+                        home_item(app, false, if ko { "추천" } else { "Recommended" }, Message::OpenUrl("https://app.asana.com/0/home".into())),
+                    ]
+                    .padding(4),
+                )
+                .width(Length::Fixed(200.0))
+                .style(widgets::menu_style(pal))
+                .into()
+            });
+            crate::popover::popover(b, menu, Message::HomeMenu(None))
+        },
         space().width(24),
         button(row![Icon::List.view(12.0, pal.text_weak), t(if ko { "프로젝트 둘러보기" } else { "Browse projects" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center))
             .on_press(Message::OpenUrl("https://app.asana.com/0/projects".into()))
             .padding([2, 4])
             .style(widgets::ghost_style(pal, 4.0, pal.text_weak)),
         space::horizontal(),
-        Icon::More.view(16.0, pal.icon),
+        widget_more(app, 2, vec![(Icon::Plus, if ko { "새 프로젝트" } else { "New project" }, Message::OpenUrl("https://app.asana.com/0/projects/new".into()))]),
     ]
     .align_y(Alignment::Center);
     let tile = |icon: Element<'static, Message>, label: String, msg: Message| -> Element<'static, Message> {
@@ -645,7 +714,8 @@ pub fn home(app: &App) -> Element<'_, Message> {
     });
     let mut items: Vec<Element<Message>> = vec![tile(create_tile.into(), if ko { "프로젝트 생성".into() } else { "Create project".into() }, Message::OpenUrl("https://app.asana.com/0/projects/new".into()))];
     let mut seen = std::collections::HashSet::new();
-    for p in app.sidebar.favorites.iter().chain(app.sidebar.projects.iter()) {
+    let starred_only = app.home_proj_starred;
+    for p in app.sidebar.favorites.iter().chain(app.sidebar.projects.iter().filter(|_| !starred_only)) {
         if items.len() >= 8 || !seen.insert(p.gid.clone()) {
             continue;
         }
@@ -664,7 +734,7 @@ pub fn home(app: &App) -> Element<'_, Message> {
 
     // Tasks I've assigned 위젯 (공개 API 로는 내가 배정한 작업 목록을 가볍게 얻을 수 없어 빈 상태로 둔다)
     let assigned_head = column![
-        row![t(if ko { "내가 배정한 작업" } else { "Tasks I've assigned" }, ty::H5, pal.text, theme::medium()), space::horizontal(), Icon::More.view(16.0, pal.icon)].align_y(Alignment::Center),
+        row![t(if ko { "내가 배정한 작업" } else { "Tasks I've assigned" }, ty::H5, pal.text, theme::medium()), space::horizontal(), widget_more(app, 3, vec![(Icon::Plus, if ko { "작업 배정" } else { "Assign task" }, Message::Create)])].align_y(Alignment::Center),
         pill_tabs(app, if ko { vec!["이번 주".into(), "예정".into(), "기한 지남".into(), "완료됨".into()] } else { vec!["This week".into(), "Upcoming".into(), "Overdue".into(), "Completed".into()] }, 0),
         widgets::divider(pal.border),
     ]
@@ -683,17 +753,30 @@ pub fn home(app: &App) -> Element<'_, Message> {
     )
     .center(Length::Fill);
 
-    let page = column![
-        head,
+    // 웹: 위젯마다 절반/전체 크기. 절반 위젯은 이웃 절반과 한 줄에.
+    let widgets_all: Vec<Element<Message>> = vec![
         widget(app, me_head.into(), tasks_body, 400.0),
-        row![
-            widget(app, proj_head.into(), scrollable(grid).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)).into(), 400.0),
-            widget(app, assigned_head.into(), assigned_body.into(), 400.0),
-        ]
-        .spacing(16),
-    ]
-    .spacing(16)
-    .max_width(1200);
+        widget(app, proj_head.into(), scrollable(grid).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)).into(), 400.0),
+        widget(app, assigned_head.into(), assigned_body.into(), 400.0),
+    ];
+    let mut page = column![head].spacing(16).max_width(1200);
+    let mut pending: Option<Element<Message>> = None;
+    for (i, w) in widgets_all.into_iter().enumerate() {
+        if app.home_half[i] {
+            match pending.take() {
+                Some(a) => page = page.push(row![a, w].spacing(16)),
+                None => pending = Some(w),
+            }
+        } else {
+            if let Some(a) = pending.take() {
+                page = page.push(row![a, space().width(Length::Fill)].spacing(16));
+            }
+            page = page.push(w);
+        }
+    }
+    if let Some(a) = pending.take() {
+        page = page.push(row![a, space().width(Length::Fill)].spacing(16));
+    }
 
     scrollable(container(page).center_x(Length::Fill).padding(Padding { top: 34.0, bottom: 40.0, left: 24.0, right: 24.0 }))
         .height(Length::Fill)

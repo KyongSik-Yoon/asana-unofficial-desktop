@@ -1103,3 +1103,34 @@ fn shell_create_help_profile_and_sidebar_project_menus() {
     let mut ui = sim(&app);
     assert!(ui.find("Set out of office").is_ok() && ui.find("Settings").is_ok());
 }
+
+#[test]
+fn home_widget_menus_size_and_starred_projects() {
+    let mut app = fixture();
+    app.sidebar.favorites = vec![crate::ipc::ProjectRef { gid: "f1".into(), name: "Fav".into(), ..Default::default() }];
+    app.sidebar.projects = vec![crate::ipc::ProjectRef { gid: "w1".into(), name: "Other".into(), ..Default::default() }];
+    let _ = app.update(Message::Navigate(Page::Home));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Other").is_ok());
+    }
+    click(&mut app, "Recents");
+    assert_eq!(app.home_menu, Some(1));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Recommended").is_ok());
+    }
+    // "Starred" 는 사이드바 머리글과 글이 겹쳐 메시지로 고른다
+    let _ = app.update(Message::HomeProjStarred(true));
+    {
+        let mut ui = sim(&app);
+        // 사이드바도 같은 이름을 보여 "Other" 가 없는지는 시뮬레이터로 가릴 수 없다
+        assert!(ui.find("Fav").is_ok());
+    }
+    let _ = app.update(Message::HomeMenu(Some(0)));
+    click(&mut app, "Half size");
+    assert!(app.home_half[0]);
+    let _ = app.update(Message::HomeMenu(Some(0)));
+    let msgs = press(&app, "View all my tasks");
+    assert!(msgs.iter().any(|m| matches!(m, Message::Navigate(Page::MyTasks))), "{msgs:?}");
+}
