@@ -59,7 +59,7 @@
 ## 수신함
 | 동작 | 웹 결과 | asana-ui |
 |---|---|---|
-| 카드 | 같은 작업의 알림은 한 카드(최신 활동), 안 읽음 파란 점, 프로젝트 이름 위에 | 작업별 한 카드·파란 점 같음. 프로젝트 이름은 API 가 비워 줘서 없음 |
+| 카드 | 같은 작업의 알림은 한 카드(최신 활동), 안 읽음 파란 점, 위에 "■ 프로젝트 이름" | 같음(알림은 프로젝트를 비워 줘서 데몬이 작업별로 한 번 조회, 10분 캐시 — 처음 열 때 몇 초 더 걸림) |
 | 댓글 속 멘션 | "@이름" 알약 | "@이름" 글자(데몬이 html_text 에서 평문을 만든다) |
 | Filter | 빠른 필터: Mentioned · Assigned to me · Assigned by me · Unread only · For me · From(자주 보낸 3명), "Filters: N" | 같음(받아 둔 알림에서 거름). Add filter 없음 |
 | Sort / Density | Newest·Oldest / Detailed·Compact | 같음 |

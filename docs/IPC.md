@@ -31,7 +31,8 @@ TaskDetail = TaskRow + { notes, html_notes, approval_status,       // approval_s
              tags: [Ref], custom_fields: [{gid, name, type, display_value|null, enum_color|null}],
              dependencies: [Ref], subtasks: [TaskRow], stories: [Story] }
 Notification { gid, created_at, is_read, created_by: UserRef|null, story_resource_subtype, story_gid|null,
-               story_text: string,                       // story.html_text 를 평문으로(멘션은 "@이름"), 없으면 story.text, 둘 다 없으면 ""
+               story_text: string, project: ProjectRef|null,   // project: 알림이 비워 주면 작업별 GET /tasks/{gid}?opt_fields=projects.*(10분 캐시, 동시 6개)로 채움
+                                     // story.html_text 를 평문으로(멘션은 "@이름"), 없으면 story.text, 둘 다 없으면 ""
                project: ProjectRef|null,                 // 첫 task work object 의 첫 프로젝트 (work_objects.projects 로 추가 요청 없이)
                work_objects: [{gid, name, resource_type}] }
 ```

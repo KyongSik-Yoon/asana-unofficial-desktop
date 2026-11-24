@@ -193,6 +193,7 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 		data(w, `{"gid":"p1"}`)
 	})
 	mux.HandleFunc("DELETE /projects/p1", func(w http.ResponseWriter, r *http.Request) { data(w, `{}`) })
+	mux.HandleFunc("GET /tasks/t2", func(w http.ResponseWriter, r *http.Request) { data(w, `{"gid":"t2","projects":[]}`) })
 	mux.HandleFunc("POST /sections/s2/addTask", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -968,6 +969,16 @@ func TestAttachments(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.posts) != 1 || f.posts[0] != "/attachments parent=t1 note.txt hi" {
 		t.Fatalf("posts %q", f.posts)
+	}
+}
+
+func TestInboxProjectLookupIsCached(t *testing.T) {
+	f, _, api := newTestServer(t)
+	getJSON(t, api.URL+"/v1/inbox?workspace=w1", nil)
+	doReq(t, "POST", api.URL+"/v1/inbox/read", `{"workspace":"w1","gids":["n1"]}`) // drops the inbox cache
+	getJSON(t, api.URL+"/v1/inbox?workspace=w1", nil)
+	if n := f.count("GET /tasks/t2"); n != 1 {
+		t.Fatalf("task project lookup should be cached, got %d calls", n)
 	}
 }
 

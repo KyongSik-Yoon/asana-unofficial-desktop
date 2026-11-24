@@ -46,29 +46,31 @@ const (
 
 // Server implements the IPC contract.
 type Server struct {
-	ac          *asana.Client // nil when no token was found
-	workspace   string        // preferred workspace gid from config ("" = first)
-	me          *ttlMap[*Me]
-	sidebar     *ttlMap[*Sidebar]
-	myTasks     *ttlMap[*MyTasks]
-	project     *ttlMap[*ProjectView]
-	task        *ttlMap[*TaskDetail]
-	inbox       *ttlMap[[]Notification]
-	assigned    *ttlMap[[]TaskRow]
-	typeahead   *ttlMap[*Typeahead]
-	listGIDs    *ttlMap[string]
-	customTypes *ttlMap[[]string]
-	images      *imageCache
-	imgSF       singleflightGroup[cachedImage]
-	imgClient   *http.Client
-	hub         *hub
-	quit        chan struct{}
-	quitOnce    sync.Once
-	eventsEvery time.Duration
-	sigEvery    time.Duration
-	heartbeat   time.Duration
-	dupTimeout  time.Duration // max wait for a duplicate-task job
-	dupBackoff  time.Duration // first job poll interval (grows x1.5 up to dupBackoffMax)
+	ac        *asana.Client // nil when no token was found
+	workspace string        // preferred workspace gid from config ("" = first)
+	me        *ttlMap[*Me]
+	sidebar   *ttlMap[*Sidebar]
+	myTasks   *ttlMap[*MyTasks]
+	project   *ttlMap[*ProjectView]
+	task      *ttlMap[*TaskDetail]
+	inbox     *ttlMap[[]Notification]
+	assigned  *ttlMap[[]TaskRow]
+	// taskProjects: 수신함 카드 위 프로젝트 이름(알림은 work_objects.projects 를 비워 준다)
+	taskProjects *ttlMap[[]ProjectRef]
+	typeahead    *ttlMap[*Typeahead]
+	listGIDs     *ttlMap[string]
+	customTypes  *ttlMap[[]string]
+	images       *imageCache
+	imgSF        singleflightGroup[cachedImage]
+	imgClient    *http.Client
+	hub          *hub
+	quit         chan struct{}
+	quitOnce     sync.Once
+	eventsEvery  time.Duration
+	sigEvery     time.Duration
+	heartbeat    time.Duration
+	dupTimeout   time.Duration // max wait for a duplicate-task job
+	dupBackoff   time.Duration // first job poll interval (grows x1.5 up to dupBackoffMax)
 }
 
 type cachedImage struct {
@@ -80,23 +82,24 @@ type cachedImage struct {
 func New(ac *asana.Client, workspaceGID string) *Server {
 	s := &Server{
 		ac: ac, workspace: workspaceGID,
-		me:          newTTLMap[*Me](10 * time.Minute),
-		sidebar:     newTTLMap[*Sidebar](5 * time.Minute),
-		myTasks:     newTTLMap[*MyTasks](30 * time.Second),
-		project:     newTTLMap[*ProjectView](30 * time.Second),
-		task:        newTTLMap[*TaskDetail](15 * time.Second),
-		assigned:    newTTLMap[[]TaskRow](60 * time.Second),
-		inbox:       newTTLMap[[]Notification](30 * time.Second),
-		typeahead:   newTTLMap[*Typeahead](typeaheadTTL),
-		listGIDs:    newTTLMap[string](10 * time.Minute),
-		customTypes: newTTLMap[[]string](customTypeTTL),
-		images:      newImageCache(32 << 20),
-		quit:        make(chan struct{}),
-		eventsEvery: 15 * time.Second,
-		sigEvery:    60 * time.Second,
-		heartbeat:   25 * time.Second,
-		dupTimeout:  10 * time.Second,
-		dupBackoff:  300 * time.Millisecond,
+		me:           newTTLMap[*Me](10 * time.Minute),
+		sidebar:      newTTLMap[*Sidebar](5 * time.Minute),
+		myTasks:      newTTLMap[*MyTasks](30 * time.Second),
+		project:      newTTLMap[*ProjectView](30 * time.Second),
+		task:         newTTLMap[*TaskDetail](15 * time.Second),
+		assigned:     newTTLMap[[]TaskRow](60 * time.Second),
+		taskProjects: newTTLMap[[]ProjectRef](10 * time.Minute),
+		inbox:        newTTLMap[[]Notification](30 * time.Second),
+		typeahead:    newTTLMap[*Typeahead](typeaheadTTL),
+		listGIDs:     newTTLMap[string](10 * time.Minute),
+		customTypes:  newTTLMap[[]string](customTypeTTL),
+		images:       newImageCache(32 << 20),
+		quit:         make(chan struct{}),
+		eventsEvery:  15 * time.Second,
+		sigEvery:     60 * time.Second,
+		heartbeat:    25 * time.Second,
+		dupTimeout:   10 * time.Second,
+		dupBackoff:   300 * time.Millisecond,
 	}
 	s.imgClient = &http.Client{
 		Timeout: 20 * time.Second,
@@ -481,7 +484,48 @@ func (s *Server) fetchInbox(ctx context.Context, ws string) ([]Notification, err
 	for _, n := range raw {
 		out = append(out, toNotification(n))
 	}
+	s.fillInboxProjects(ctx, raw, out)
 	return out, nil
+}
+
+// fillInboxProjects sets Notification.Project for task notifications whose projects came back empty:
+// one GET /tasks/{gid}?opt_fields=projects.* per distinct task (10-minute cache, at most 6 in flight).
+func (s *Server) fillInboxProjects(ctx context.Context, raw []aNotification, out []Notification) {
+	need := map[string][]int{}
+	for i, n := range out {
+		if n.Project != nil || len(raw[i].WorkObjects) == 0 || raw[i].WorkObjects[0].ResourceType != "task" {
+			continue
+		}
+		g := raw[i].WorkObjects[0].GID
+		need[g] = append(need[g], i)
+	}
+	var mu sync.Mutex
+	sem := make(chan struct{}, 6)
+	var fns []func() error
+	for g, idx := range need {
+		fns = append(fns, func() error {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			ps, err := s.taskProjects.Get(ctx, g, func(ctx context.Context) ([]ProjectRef, error) {
+				var t aTask
+				if err := s.ac.Get(ctx, "/tasks/"+url.PathEscape(g), url.Values{"opt_fields": {"projects.name,projects.color,projects.icon"}}, &t); err != nil {
+					return nil, err
+				}
+				return projectRefs(t.Projects), nil
+			})
+			if err != nil || len(ps) == 0 {
+				return nil // 이름이 없을 뿐 수신함은 보인다
+			}
+			mu.Lock()
+			for _, i := range idx {
+				p := ps[0]
+				out[i].Project = &p
+			}
+			mu.Unlock()
+			return nil
+		})
+	}
+	_ = par(fns...)
 }
 
 // invalidateMutation drops the affected task plus every my-tasks and project view.

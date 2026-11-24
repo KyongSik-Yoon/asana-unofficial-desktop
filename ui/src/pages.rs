@@ -430,6 +430,16 @@ fn inbox_item<'a>(app: &'a App, n: &'a crate::ipc::Notification) -> Element<'a, 
         }));
     }
     // 간단히(Compact): 제목 줄 아래 한 줄 요약만
+    // 웹: 제목 위에 작은 "■ 프로젝트 이름"
+    let head: Element<Message> = match &n.project {
+        Some(p) => column![
+            row![widgets::swatch(p.color.as_deref(), 8.0, 2.0), t(ellipsize(&p.name, 60), ty::SMALL, pal.text_weak, theme::regular())].spacing(6).align_y(Alignment::Center),
+            head
+        ]
+        .spacing(4)
+        .into(),
+        None => head.into(),
+    };
     let content: Element<Message> = if app.inbox_view.compact {
         let line = format!("{who_name} · {}", ellipsize(n.story_text.trim(), 90));
         column![head, t(line, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).width(Length::Fixed(800.0)).into()
