@@ -47,7 +47,7 @@ pub fn menu<'a>(app: &'a App, gid: &str) -> Element<'a, Message> {
     let link = format!("https://app.asana.com/0/0/{g}/f");
     container(column![
         item(Icon::Copy, "Duplicate task", "작업 복제", Message::CtxDuplicate(g.clone()), false),
-        item(Icon::CheckCircle, "Create follow-up task", "후속 작업 만들기", Message::OpenUrl(link.clone()), false),
+        item(Icon::CheckCircle, "Create follow-up task", "후속 작업 만들기", Message::OpenDialog(crate::dialogs::Kind::FollowUp, g.clone()), false),
         item(Icon::Subtask, "Add subtask", "하위 작업 추가", Message::OpenTask(g.clone()), false),
         sep(),
         item(Icon::Refresh, "Convert to", "변환", Message::OpenUrl(link.clone()), false),

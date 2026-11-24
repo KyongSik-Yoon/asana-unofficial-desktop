@@ -1488,6 +1488,8 @@ impl App {
             Message::OpenDialog(kind, gid) => {
                 self.header_menu = None;
                 self.shell_menu = None;
+                self.pane_menu = false;
+                self.context_menu = None;
                 self.dialog = Some(dialogs::open(self, kind, gid.clone()));
                 let load = if !gid.is_empty() && !self.projects.contains_key(&gid) {
                     let g = gid.clone();
@@ -1623,7 +1625,13 @@ impl App {
                         }
                         let side = Task::perform(ipc::sidebar(self.workspace()), Message::SidebarLoaded);
                         let dismiss = Task::perform(async { tokio::time::sleep(Duration::from_secs(3)).await }, |_| Message::DismissToast);
-                        // 복제하면 새 프로젝트로(웹과 같음)
+                        // 후속 작업은 새 작업을 패널로, 복제하면 새 프로젝트로(웹과 같음)
+                        if kind == dialogs::Kind::FollowUp
+                            && let Some(t) = new.clone().filter(|p| !p.gid.is_empty())
+                        {
+                            self.toast = Some(if ko { "후속 작업을 만들었습니다".into() } else { "Follow-up task created".into() });
+                            return Task::batch([dismiss, self.load_page(), self.update(Message::OpenTask(t.gid))]);
+                        }
                         if let Some(p) = new.filter(|p| !p.gid.is_empty()) {
                             return Task::batch([side, dismiss, self.navigate(Page::Project { gid: p.gid, name: p.name })]);
                         }
@@ -2604,6 +2612,7 @@ impl App {
                     project_gid,
                     insert_after: self.adding_after.clone(),
                     resource_subtype: self.add_subtype.map(str::to_string),
+                    html_notes: None,
                 };
                 // 연속 입력: 같은 섹션에 입력 칸을 다시 연다(Asana 의 Enter 동작)
                 self.adding = Some((section, String::new()));
@@ -3212,6 +3221,7 @@ impl App {
                     "d" => self.target_task().map(|g| Message::OpenDuePicker(g, if self.tab().pane.is_some() { picker::Anchor::Pane } else { picker::Anchor::Row })),
                     // 웹: Shift+Tab+M 마일스톤 추가, Tab+M 나에게 할당, Tab+N 섹션 추가
                     "m" if m.shift() => Some(Message::CreateKind(Some("milestone"))),
+                    "f" if m.shift() => self.target_task().map(|g| Message::OpenDialog(dialogs::Kind::FollowUp, g)),
                     "m" => Some(Message::AssignMe),
                     "n" => Some(Message::StartAddSection(SecPos::Top)),
                     "s" => Some(Message::StartSubtask),

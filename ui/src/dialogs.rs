@@ -22,6 +22,8 @@ pub enum Kind {
     Portfolio,
     NewPortfolio,
     NewGoal,
+    /// 웹 "Create follow-up task"(gid = 원래 작업)
+    FollowUp,
 }
 
 pub struct Dialog {
@@ -144,6 +146,7 @@ pub fn view<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
         Kind::Portfolio => (l(app, "Add to portfolio", "포트폴리오에 추가"), 420.0),
         Kind::NewPortfolio => (l(app, "New portfolio", "새 포트폴리오"), 480.0),
         Kind::NewGoal => (l(app, "New goal", "새 목표"), 480.0),
+        Kind::FollowUp => (l(app, "Create follow-up task", "후속 작업 만들기"), 520.0),
     };
     let header = row![t(title, (20.0, 28.0), pal.text, theme::regular()), space::horizontal(), widgets::icon_button(pal, Icon::Close, 20.0, 32.0, Message::DialogClose)]
         .align_y(Alignment::Center)
@@ -265,6 +268,27 @@ pub fn view<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
             .spacing(8)
             .into()
         }
+        Kind::FollowUp => {
+            // 웹: 제목 · For(나) · 설명에 원래 작업 링크 · Create task
+            let orig = app.details.get(&d.gid).map(|x| x.row.name.clone()).unwrap_or_default();
+            let me = app.me.as_ref();
+            column![
+                input(app, "", &d.name, Message::DialogName, NAME_ID),
+                row![
+                    label(app, l(app, "For", "담당")),
+                    match me {
+                        Some(m) => Element::from(row![app.avatar(&m.gid, &m.name, m.photo.as_deref(), 20.0), t(m.name.clone(), ty::SMALL, pal.text, theme::regular())].spacing(6).align_y(Alignment::Center)),
+                        None => space().into(),
+                    },
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                row![Icon::CheckCircle.view(14.0, pal.icon), t(ellipsize(&orig, 50), ty::SMALL, pal.text, theme::regular())].spacing(6).align_y(Alignment::Center),
+                row![space::horizontal(), primary(app, l(app, "Create task", "작업 만들기"), !d.busy && !d.name.trim().is_empty())],
+            ]
+            .spacing(12)
+            .into()
+        }
         Kind::Portfolio => {
             let mut col = column![].spacing(0);
             match &d.portfolios {
@@ -325,6 +349,10 @@ pub fn open(app: &App, kind: Kind, gid: String) -> Dialog {
         }
         Kind::Duplicate => d.name = p.map(|p| if ko { format!("{} 복제본", p.name) } else { format!("Duplicate of {}", p.name) }).unwrap_or_default(),
         Kind::Template => d.name = p.map(|p| p.name.clone()).unwrap_or_default(),
+        Kind::FollowUp => {
+            let name = app.details.get(&gid).map(|x| x.row.name.clone()).or_else(|| app.find_row(&gid).map(|r| r.name.clone())).unwrap_or_default();
+            d.name = if ko { format!("\"{name}\" 후속 작업") } else { format!("Follow up on \"{name}\"") };
+        }
         Kind::Status => d.status = p.and_then(|p| p.status.as_ref()).map(|s| STATUSES.iter().find(|x| x.0 == s.status_type).map(|x| x.0).unwrap_or("on_track")).unwrap_or("on_track"),
         _ => {}
     }
@@ -358,6 +386,19 @@ pub fn submit(app: &App, d: &Dialog) -> iced::Task<Message> {
         Kind::Template => iced::Task::perform(ipc::project_job(gid, "template", d.name.trim().to_string()), |r| Message::DialogDone(r.map(|_| None))),
         Kind::NewPortfolio => iced::Task::perform(ipc::create_named("/v1/portfolios", ws, d.name.trim().to_string()), |r| Message::DialogDone(r.map(|_| None))),
         Kind::NewGoal => iced::Task::perform(ipc::create_named("/v1/goals", ws, d.name.trim().to_string()), |r| Message::DialogDone(r.map(|_| None))),
+        Kind::FollowUp => {
+            let new = ipc::NewTask {
+                workspace: ws,
+                name: d.name.trim().to_string(),
+                section_gid: None,
+                project_gid: None,
+                assignee_me: true,
+                insert_after: None,
+                resource_subtype: None,
+                html_notes: Some(format!("<body><a data-asana-gid=\"{}\"/></body>", gid)),
+            };
+            iced::Task::perform(ipc::create_task(new), |r| Message::DialogDone(r.map(|row| Some(Ref { gid: row.gid, name: row.name }))))
+        }
         Kind::Members | Kind::Portfolio => iced::Task::none(),
     }
 }

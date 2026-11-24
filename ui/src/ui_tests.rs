@@ -1199,3 +1199,14 @@ fn project_dialogs_settings_status_duplicate_members() {
     let msgs = press(&app, "Alvin");
     assert!(msgs.iter().any(|m| matches!(m, Message::DialogPick(g, _) if g == "u5")), "{msgs:?}");
 }
+
+#[test]
+fn follow_up_task_dialog() {
+    let mut app = with_pane("default_task");
+    let _ = app.update(Message::PaneMenu(true));
+    click(&mut app, "Create follow-up task");
+    let d = app.dialog.as_ref().expect("follow-up dialog");
+    assert_eq!((d.kind, d.name.as_str()), (crate::dialogs::Kind::FollowUp, "Follow up on \"Write spec\""));
+    let msgs = press(&app, "Create task");
+    assert!(msgs.iter().any(|m| matches!(m, Message::DialogSubmit)), "{msgs:?}");
+}

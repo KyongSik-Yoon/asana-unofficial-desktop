@@ -342,6 +342,9 @@ pub struct NewTask {
     /// "approval" | "milestone" (웹 "Add task ▾"), 없으면 일반 작업
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource_subtype: Option<String>,
+    /// 처음 설명(후속 작업: 원래 작업 링크)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub html_notes: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]

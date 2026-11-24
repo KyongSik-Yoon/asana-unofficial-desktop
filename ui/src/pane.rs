@@ -204,7 +204,7 @@ fn section_dropdown<'a>(app: &'a App, task: &str, project: &str, current: Option
     container(col).width(Length::Fixed(260.0)).style(widgets::menu_style(pal)).into()
 }
 
-/// 웹 태스크 ⋯ 메뉴(2026-11-24 실측). 공개 API 가 없는 항목(후속 작업·중복 병합·AI·인쇄·공개 전환)은
+/// 웹 태스크 ⋯ 메뉴(2026-11-24 실측). 공개 API 가 없는 항목(중복 병합·AI·공개 전환)은
 /// 브라우저로 연다.
 fn task_menu<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     let pal = app.pal;
@@ -232,7 +232,7 @@ fn task_menu<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         item(Icon::Subtask, "Add subtask", "하위 작업 추가", &["Tab", "S"], Message::StartSubtask, false),
         item(Icon::Customize, "Add tags", "태그 추가", &["Tab", "T"], Message::OpenPanePicker(crate::PickKind::Tags), false),
         item(Icon::Attach, "Attach files", "파일 첨부", &[], Message::AttachFiles, false),
-        item(Icon::CheckCircle, "Create follow-up task", "후속 작업 만들기", &["Shift", "Tab", "F"], web.clone(), false),
+        item(Icon::CheckCircle, "Create follow-up task", "후속 작업 만들기", &["Shift", "Tab", "F"], Message::OpenDialog(crate::dialogs::Kind::FollowUp, g.clone()), false),
         item(Icon::Copy, "Merge duplicate tasks", "중복 작업 병합", &["Shift", "Tab", "D"], web.clone(), false),
         sep(),
         item(Icon::ModeAgents, "Summarize task", "작업 요약", &[], web.clone(), false),

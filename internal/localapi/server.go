@@ -825,6 +825,8 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		InsertBefore string `json:"insert_before"`
 		// ResourceSubtype: "" | "default_task" | "approval" | "milestone" (web "Add task ▾")
 		ResourceSubtype string `json:"resource_subtype"`
+		// HTMLNotes: 처음 설명(<body>…</body>, 웹 "Create follow-up task" 는 원래 작업 링크를 넣는다)
+		HTMLNotes string `json:"html_notes"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		badRequest(w, "invalid JSON body")
@@ -860,6 +862,13 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	data := map[string]any{"workspace": body.Workspace, "name": body.Name}
 	if body.ResourceSubtype != "" && body.ResourceSubtype != "default_task" {
 		data["resource_subtype"] = body.ResourceSubtype
+	}
+	if h := strings.TrimSpace(body.HTMLNotes); h != "" {
+		if !strings.HasPrefix(h, "<body>") || !strings.HasSuffix(h, "</body>") {
+			badRequest(w, "html_notes must be wrapped in <body>…</body>")
+			return
+		}
+		data["html_notes"] = h
 	}
 	if body.AssigneeMe {
 		data["assignee"] = "me"
