@@ -74,3 +74,15 @@
 | Create task / Browse projects / Add widgets | 위젯 안 새 작업 줄 / 프로젝트 둘러보기 / 위젯 추가 | 내 작업 새 작업 줄 / 브라우저 / 브라우저 |
 | Tasks I've assigned | 내가 배정한 작업 | 비어 있음(검색 API 가 유료 전용) |
 
+## 보드·프로젝트 페이지
+| 동작 | 웹 결과 | asana-ui |
+|---|---|---|
+| 보드 카드 | 담당자 아바타(없으면 빈 아바타), 마우스를 올리면 연필(이름 바꾸기)·마감일·좋아요 | 같음(빈 아바타 → 담당자 고르기, 마감일 → 날짜 팝오버, 연필 → 그 자리 이름 바꾸기, Enter 는 저장만) |
+| 보드 카드의 프로젝트 칩 | 프로젝트 보드에서는 그 프로젝트 칩을 숨김 | 같음 |
+| 보드 열 머리글 | 마우스를 올리면 ⇤(열 접기) · + · ⋯, 이름을 누르면 이름 바꾸기, 접은 열은 좁은 세로 띠 | 같음(⋯ 메뉴는 목록 섹션 메뉴와 같은 항목, 문구만 "열") |
+| 프로젝트 제목 ▾ | Edit project settings · Manage permissions · Set color & icon › · Copy project link · Duplicate · Save as template · Add to portfolio · Create table · Import › · Export or sync › · Archive · Delete project | 같은 항목. 색 고르기·링크 복사·보관·삭제(확인 후)는 앱에서, 나머지와 아이콘은 브라우저 |
+| 제목 옆 ☆ · Set status | 즐겨찾기 · 상태 업데이트 | 브라우저(즐겨찾기 API 없음, 상태 업데이트는 웹 대화상자) |
+| 보기 탭 | Overview · List · Board · Timeline · Dashboard · Calendar · Messages · Knowledge · + | 같은 탭(List·Board 는 앱, 나머지와 + 는 브라우저) |
+| 내 작업 제목 ▾ | Add tasks via AI · Add tasks via email · Sync/Export › | 같은 항목, 모두 브라우저(API 없음) |
+| 프로젝트 기본 필터 | 없음(완료 작업도 보임) | 같음(내 작업만 기본 Incomplete) |
+

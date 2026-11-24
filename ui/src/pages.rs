@@ -19,6 +19,13 @@ enum TabTarget {
 fn view_tabs<'a>(app: &'a App, tabs: Vec<(&'a str, TabTarget)>) -> Element<'a, Message> {
     let pal = app.pal;
     let current = app.tab().mode;
+    let add_view_url = tabs
+        .iter()
+        .find_map(|(_, t)| match t {
+            TabTarget::Browser(u) => Some(u.rsplit_once('/').map(|(b, _)| b.to_string()).unwrap_or_else(|| u.clone())),
+            TabTarget::Mode(_) => None,
+        })
+        .unwrap_or_else(|| "https://app.asana.com/0/home".into());
     let mut r = row![].spacing(4).align_y(Alignment::Center);
     for (label, target) in tabs {
         let (active, msg) = match target {
@@ -46,8 +53,99 @@ fn view_tabs<'a>(app: &'a App, tabs: Vec<(&'a str, TabTarget)>) -> Element<'a, M
                 }),
         );
     }
-    r = r.push(container(Icon::Plus.view(16.0, pal.icon)).center(Length::Fixed(28.0)));
+    // 웹 "+"(보기 추가)는 브라우저로
+    r = r.push(widgets::icon_button(pal, Icon::Plus, 16.0, 28.0, Message::OpenUrl(add_view_url)));
     r.into()
+}
+
+fn menu_item<'a>(app: &'a App, icon: Icon, label: &'a str, msg: Message, danger: bool) -> Element<'a, Message> {
+    let pal = app.pal;
+    let fg = if danger { pal.danger_text } else { pal.text };
+    button(row![icon.view(16.0, if danger { pal.danger_text } else { pal.icon }), t(label, ty::BODY, fg, theme::regular())].spacing(10).align_y(Alignment::Center).height(Length::Fill))
+        .on_press(msg)
+        .width(Length::Fill)
+        .height(Length::Fixed(32.0))
+        .padding([0, 10])
+        .style(widgets::ghost_style(pal, 6.0, fg))
+        .into()
+}
+
+/// 웹 프로젝트 제목 ▾(2026-11-24 실측). 색·링크 복사·보관·삭제는 앱에서, 나머지(설정·권한·복제·템플릿·포트폴리오·표·가져오기·
+/// 내보내기·아이콘)는 공개 API 가 없거나 웹 대화상자라 브라우저로.
+fn project_menu<'a>(app: &'a App, gid: &'a str, url: String) -> Element<'a, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let l = |en: &'static str, k: &'static str| if ko { k } else { en };
+    let web = || Message::OpenUrl(url.clone());
+    let sep = || -> Element<'a, Message> { container(widgets::divider(pal.border)).padding([4, 0]).into() };
+    let body: Element<Message> = match app.header_menu {
+        Some(1) => {
+            // 색 고르기: Asana 프로젝트 색 18가지 + 없음
+            let mut grid = column![].spacing(6);
+            let names = ["dark-red", "dark-orange", "light-orange", "dark-brown", "light-green", "dark-green", "light-teal", "dark-teal", "light-blue", "dark-blue", "light-purple", "dark-purple", "light-pink", "dark-pink", "light-red", "light-warm-gray", "dark-warm-gray", "none"];
+            for chunk in names.chunks(6) {
+                let mut r = row![].spacing(6);
+                for c in chunk {
+                    r = r.push(button(widgets::swatch(Some(c), 20.0, 4.0)).on_press(Message::ProjectColor(gid.to_string(), c.to_string())).padding(2).style(widgets::ghost_style(pal, 4.0, pal.text)));
+                }
+                grid = grid.push(r);
+            }
+            column![t(l("Set color", "색 설정"), ty::SMALL, pal.text_weak, theme::regular()), grid, menu_item(app, Icon::Open, l("Set icon in browser", "아이콘은 브라우저에서"), web(), false)].spacing(8).padding(8).into()
+        }
+        Some(2) => column![
+            t(l("Delete project?", "프로젝트를 삭제할까요?"), ty::LARGE, pal.text, theme::medium()),
+            t(l("Tasks only in this project are deleted too.", "이 프로젝트에만 있는 작업도 함께 삭제됩니다."), ty::SMALL, pal.text_weak, theme::regular()),
+            row![
+                space::horizontal(),
+                button(t(l("Cancel", "취소"), ty::BODY, pal.text, theme::regular())).on_press(Message::HeaderMenu(false)).padding([4, 10]).style(widgets::secondary_style(pal)),
+                button(t(l("Delete", "삭제"), ty::BODY, iced::Color::WHITE, theme::medium()))
+                    .on_press(Message::DeleteProject(gid.to_string()))
+                    .padding([4, 10])
+                    .style(move |_, _| button::Style { background: Some(Background::Color(pal.danger_text)), border: Border { radius: 6.0.into(), ..Border::default() }, ..Default::default() }),
+            ]
+            .spacing(8),
+        ]
+        .spacing(8)
+        .padding(12)
+        .into(),
+        _ => column![
+            menu_item(app, Icon::Customize, l("Edit project settings", "프로젝트 설정 편집"), web(), false),
+            menu_item(app, Icon::Lock, l("Manage project permissions", "프로젝트 권한 관리"), web(), false),
+            menu_item(app, Icon::Square, l("Set color & icon", "색과 아이콘 설정"), Message::HeaderSub(1), false),
+            sep(),
+            menu_item(app, Icon::Link, l("Copy project link", "프로젝트 링크 복사"), Message::CopyLink, false),
+            menu_item(app, Icon::Copy, l("Duplicate", "복제"), web(), false),
+            menu_item(app, Icon::Clipboard, l("Save as template", "템플릿으로 저장"), web(), false),
+            menu_item(app, Icon::Portfolio, l("Add to portfolio", "포트폴리오에 추가"), web(), false),
+            menu_item(app, Icon::List, l("Create table from project", "프로젝트로 표 만들기"), web(), false),
+            sep(),
+            menu_item(app, Icon::Open, l("Import", "가져오기"), web(), false),
+            menu_item(app, Icon::Open, l("Export or sync", "내보내기·동기화"), web(), false),
+            sep(),
+            menu_item(app, Icon::Folder, l("Archive", "보관"), Message::ArchiveProject(gid.to_string()), false),
+            menu_item(app, Icon::Trash, l("Delete project", "프로젝트 삭제"), Message::HeaderSub(2), true),
+        ]
+        .padding(4)
+        .into(),
+    };
+    container(body).width(Length::Fixed(280.0)).style(widgets::menu_style(pal)).into()
+}
+
+/// 내 작업 제목 ▾(웹 실측): Add tasks via AI · Add tasks via email · Sync/Export › — 모두 공개 API 가 없어 브라우저로
+fn my_tasks_menu<'a>(app: &'a App, url: String) -> Element<'a, Message> {
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let l = |en: &'static str, k: &'static str| if ko { k } else { en };
+    container(
+        column![
+            menu_item(app, Icon::ModeAgents, l("Add tasks via AI", "AI 로 작업 추가"), Message::OpenUrl(url.clone()), false),
+            menu_item(app, Icon::Comment2, l("Add tasks via email", "이메일로 작업 추가"), Message::OpenUrl(url.clone()), false),
+            menu_item(app, Icon::Refresh, l("Sync/Export", "동기화·내보내기"), Message::OpenUrl(url), false),
+        ]
+        .padding(4),
+    )
+        .width(Length::Fixed(240.0))
+        .style(widgets::menu_style(app.pal))
+        .into()
 }
 
 fn small_button<'a>(app: &'a App, icon: Icon, label: &'a str, msg: Message) -> Element<'a, Message> {
@@ -61,12 +159,30 @@ fn small_button<'a>(app: &'a App, icon: Icon, label: &'a str, msg: Message) -> E
 }
 
 /// 웹 실측: 위 여백 12, 제목 행 28(아바타 28 + 20px/500), 간격 8, 탭 행 28, 아래 6, 구분선
-fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs: Option<Element<'a, Message>>, link: Option<String>) -> Element<'a, Message> {
+fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs: Option<Element<'a, Message>>, link: Option<String>, project: Option<&'a str>) -> Element<'a, Message> {
     let pal = app.pal;
-    let mut title_row = row![icon, t(title, ty::H5, pal.text, theme::medium()), Icon::ChevronDown.view(16.0, pal.icon)]
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    // 웹: 제목 ▾ = 프로젝트 메뉴, ☆ 즐겨찾기, "Set status"(둘은 공개 API 가 없어 브라우저)
+    let open = app.header_menu.is_some();
+    let caret = widgets::icon_button(pal, Icon::ChevronDown, 16.0, 24.0, Message::HeaderMenu(!open));
+    let caret: Element<Message> = match (project, link.clone()) {
+        (Some(gid), Some(url)) => crate::popover::popover(caret, open.then(|| project_menu(app, gid, url)), Message::HeaderMenu(false)).into(),
+        (_, Some(url)) => crate::popover::popover(caret, open.then(|| my_tasks_menu(app, url)), Message::HeaderMenu(false)).into(),
+        _ => Icon::ChevronDown.view(16.0, pal.icon).into(),
+    };
+    let mut title_row = row![icon, t(title, ty::H5, pal.text, theme::medium()), caret]
         .spacing(12)
         .align_y(Alignment::Center)
         .height(Length::Fixed(28.0));
+    if let (Some(_), Some(url)) = (project, link.clone()) {
+        title_row = title_row.push(widgets::icon_button(pal, Icon::PStar, 14.0, 24.0, Message::OpenUrl(url.clone())));
+        title_row = title_row.push(
+            button(row![Icon::CheckCircle.view(12.0, pal.text_weak), t(if ko { "상태 설정" } else { "Set status" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center))
+                .on_press(Message::OpenUrl(url))
+                .padding([2, 6])
+                .style(widgets::ghost_style(pal, 6.0, pal.text_weak)),
+        );
+    }
     if let Some(url) = link {
         title_row = title_row.push(space::horizontal());
         title_row = title_row.push(small_button(app, Icon::Share, app.s.share, Message::OpenUrl(url.clone())));
@@ -159,7 +275,7 @@ pub fn my_tasks(app: &App) -> Element<'_, Message> {
         Some(l) => column![toolbar(app), list::view(app, l, Kind::MyTasks)].into(),
         None => loading(app),
     };
-    column![page_header(app, icon, s.my_tasks.into(), Some(tabs), Some(base.clone())), body].into()
+    column![page_header(app, icon, s.my_tasks.into(), Some(tabs), Some(base.clone()), None), body].into()
 }
 
 // ---------- 프로젝트 ----------
@@ -181,14 +297,15 @@ pub fn project<'a>(app: &'a App, gid: &'a str, name: &'a str) -> Element<'a, Mes
             (s.dashboard, TabTarget::Browser(format!("{base}/dashboard"))),
             (s.calendar, TabTarget::Browser(format!("{base}/calendar"))),
             (s.messages, TabTarget::Browser(format!("{base}/messages"))),
-            (s.files, TabTarget::Browser(format!("{base}/files"))),
+            (s.knowledge, TabTarget::Browser(format!("{base}/knowledge"))),
         ],
     );
     let body: Element<Message> = match data {
         Some(l) => column![toolbar(app), list::view(app, l, Kind::Project)].into(),
         None => loading(app),
     };
-    column![page_header(app, icon, name.to_string(), Some(tabs), Some(base.clone())), body].into()
+    let title = if name.is_empty() { data.map(|d| d.name.clone()).unwrap_or_default() } else { name.to_string() };
+    column![page_header(app, icon, title, Some(tabs), Some(base.clone()), Some(gid)), body].into()
 }
 
 // ---------- 수신함 (웹 실측: 가운데 800px 열, 날짜 묶음, 항목 사이 전체 폭 구분선) ----------

@@ -8,6 +8,7 @@
 //! - ASANA_UI_SCENARIO=menus: 섹션 머리글 ⋯ 메뉴·열 머리글 ▾ 메뉴·섹션 이름 바꾸기 입력 캡처(서버에 쓰지 않음).
 //! - ASANA_UI_SCENARIO=pane ASANA_UI_WATCH_TASK=<gid>: 그 작업 패널, ⋯ 메뉴, 하위 작업 입력 캡처(서버에 쓰지 않음).
 //! - ASANA_UI_SCENARIO=rich ASANA_UI_WATCH_TASK=<gid>: 서식 있는 설명 끝에 글을 덧붙여 저장(실제 계정에 쓴다 — 테스트 작업만).
+//! - ASANA_UI_SCENARIO=proj ASANA_UI_PROJECT=<gid>: 프로젝트 목록·보드·열 메뉴·카드 hover·제목 메뉴 캡처(서버에 쓰지 않음).
 //! - ASANA_UI_SHOT_CMD=<cmd>: 캡처를 iced 대신 외부 명령으로(인자: 단계 이름). text_editor 내용까지 찍으려면 grim 사용
 
 use std::path::PathBuf;
@@ -20,6 +21,7 @@ pub const MENUS_STEPS: &[&str] = &["m0-my-tasks", "m1-section-menu", "m2-column-
 pub const PANE_STEPS: &[&str] = &["p0-open", "p1-more-menu", "p2-subtask-input", "p3-followers", "p4-projects", "p5-file-picker"];
 pub const INBOX_STEPS: &[&str] = &["i0-inbox", "i1-filter", "i2-compact"];
 pub const RICH_STEPS: &[&str] = &["r0-open", "r1-edited", "r2-reload"];
+pub const PROJ_STEPS: &[&str] = &["j0-list", "j1-board", "j2-column-menu", "j3-card-hover", "j4-header-menu"];
 pub const WRITE_STEPS: &[&str] = &["w0-my-tasks", "w1-create", "w2-open", "w3-title", "w4-notes", "w5-comment", "w5b-drag", "w5c-fmt-toolbar", "w5c2-style-menu", "w5c3-more-menu", "w5d-fmt-send", "w6-complete", "w7-reload"];
 
 pub fn dir() -> Option<PathBuf> {
@@ -36,6 +38,7 @@ pub fn steps() -> &'static [&'static str] {
         Ok("pane") => PANE_STEPS,
         Ok("inbox") => INBOX_STEPS,
         Ok("rich") => RICH_STEPS,
+        Ok("proj") => PROJ_STEPS,
         _ => VIEW_STEPS,
     }
 }

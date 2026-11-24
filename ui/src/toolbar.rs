@@ -534,12 +534,19 @@ pub fn section_menu<'a>(app: &'a App, gid: &str, empty: bool, deletable: bool, u
         items.push(item(app, Some(Icon::Copy), l(ko, "Duplicate section", "섹션 복제"), None, Message::OpenUrl(u)));
     }
     items.push(widgets::divider(pal.border));
-    items.push(item(app, Some(Icon::ChevronDown), l(ko, "Expand all groups", "모든 묶음 펼치기"), None, Message::CollapseAll(false)));
-    items.push(item(app, Some(Icon::ChevronRight), l(ko, "Collapse all groups", "모든 묶음 접기"), None, Message::CollapseAll(true)));
+    // 보드에서는 "열", 목록에서는 "묶음"(웹 문구)
+    let board = app.tab().mode == crate::ListMode::Board;
+    let (ex, co, sh, hi) = if board {
+        (l(ko, "Expand all columns", "모든 열 펼치기"), l(ko, "Collapse all columns", "모든 열 접기"), l(ko, "Show all empty columns", "빈 열 보이기"), l(ko, "Hide all empty columns", "빈 열 숨기기"))
+    } else {
+        (l(ko, "Expand all groups", "모든 묶음 펼치기"), l(ko, "Collapse all groups", "모든 묶음 접기"), l(ko, "Show all empty groups", "빈 묶음 보이기"), l(ko, "Hide all empty groups", "빈 묶음 숨기기"))
+    };
+    items.push(item(app, Some(Icon::ChevronDown), ex, None, Message::CollapseAll(false)));
+    items.push(item(app, Some(Icon::ChevronRight), co, None, Message::CollapseAll(true)));
     items.push(item(
         app,
         Some(Icon::Filter),
-        if o.hide_empty { l(ko, "Show all empty groups", "빈 묶음 보이기") } else { l(ko, "Hide all empty groups", "빈 묶음 숨기기") },
+        if o.hide_empty { sh } else { hi },
         None,
         Message::ViewSet(Change::HideEmpty(!o.hide_empty)),
     ));

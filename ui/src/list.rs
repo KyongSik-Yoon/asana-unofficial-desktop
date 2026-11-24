@@ -690,19 +690,68 @@ fn board<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
         ..Default::default()
     };
     let mut cols = row![].spacing(16).padding(Padding { top: 16.0, left: 24.0, right: 24.0, bottom: 16.0 });
+    let real_sections = list.sections.len();
     for (section, rows) in grouped(app, list) {
         let title = if section.gid == NO_SECTION { String::new() } else { section.name.clone() };
         let header_over = app.drag_over.as_deref() == Some(format!("section:{}", section.gid).as_str());
-        let header = container(
-            row![t(ellipsize(&title, 26), (16.0, 24.0), if header_over { pal.primary_text } else { pal.text }, theme::medium()), t(rows.len().to_string(), (14.0, 20.0), pal.text_weak, theme::regular())]
-                .spacing(12)
-                .align_y(Alignment::Center),
-        )
-        .padding([0, 12])
-        .height(Length::Fixed(48.0))
-        .center_y(Length::Fixed(48.0))
-        .width(Length::Fill)
-        .style(gray);
+        let real = section.gid != NO_SECTION && !section.gid.starts_with(crate::viewopts::GROUP_PREFIX);
+        // 웹: 접힌 열은 좁은 세로 띠(누르면 펼침)
+        if app.collapsed.contains(&section.gid) {
+            let mut letters = column![t(rows.len().to_string(), (14.0, 20.0), pal.text_weak, theme::regular())].spacing(2).align_x(Alignment::Center);
+            for ch in title.chars().take(14) {
+                letters = letters.push(t(ch.to_string(), (14.0, 18.0), pal.text, theme::medium()));
+            }
+            cols = cols.push(
+                button(container(letters).padding([12, 0]).center_x(Length::Fill))
+                    .on_press(Message::ToggleSection(section.gid.clone()))
+                    .width(Length::Fixed(48.0))
+                    .height(Length::Fill)
+                    .padding(0)
+                    .style(move |_, st| button::Style {
+                        background: Some(Background::Color(if matches!(st, button::Status::Hovered) { pal.bg_hover } else { pal.bg_medium })),
+                        border: Border { radius: 8.0.into(), ..Border::default() },
+                        ..Default::default()
+                    }),
+            );
+            continue;
+        }
+        let renaming = app.renaming_section.as_ref().filter(|(g, _)| *g == section.gid);
+        let name: Element<Message> = match renaming {
+            Some((_, v)) => text_input("", v)
+                .id(SECTION_RENAME_ID)
+                .on_input(Message::SectionRenameEdited)
+                .on_submit(Message::SectionRenameSubmit)
+                .size(16)
+                .padding([2, 6])
+                .font(theme::medium())
+                .width(Length::Fixed(180.0))
+                .into(),
+            None if real => button(t(ellipsize(&title, 22), (16.0, 24.0), if header_over { pal.primary_text } else { pal.text }, theme::medium()))
+                .on_press(Message::StartRenameSection(section.gid.clone()))
+                .padding(0)
+                .style(row_style(Color::TRANSPARENT, None))
+                .into(),
+            None => t(ellipsize(&title, 26), (16.0, 24.0), if header_over { pal.primary_text } else { pal.text }, theme::medium()).into(),
+        };
+        let mut head_row = row![name, t(rows.len().to_string(), (14.0, 20.0), pal.text_weak, theme::regular()), space::horizontal()].spacing(12).align_y(Alignment::Center);
+        let menu_open = app.section_menu.as_deref() == Some(section.gid.as_str());
+        if real && (app.section_hover.as_deref() == Some(section.gid.as_str()) || menu_open) {
+            // 웹: ⇤(열 접기) · + (맨 위에 작업) · ⋯
+            let deletable = real_sections > 1 && list.tasks.iter().all(|t| t.section_gid.as_deref() != Some(section.gid.as_str()));
+            let url = if list.permalink_url.is_empty() { format!("https://app.asana.com/0/{}/board", list.gid) } else { list.permalink_url.clone() };
+            let more = widgets::icon_button(pal, Icon::More, 14.0, 24.0, Message::SectionMenu(if menu_open { None } else { Some(section.gid.clone()) }));
+            let menu = menu_open.then(|| crate::toolbar::section_menu(app, &section.gid, deletable, deletable, Some(url)));
+            head_row = head_row
+                .push(widgets::icon_button(pal, Icon::ChevronLeft, 14.0, 24.0, Message::ToggleSection(section.gid.clone())))
+                .push(widgets::icon_button(pal, Icon::Plus, 14.0, 24.0, Message::StartAddTop(section.gid.clone())))
+                .push(crate::popover::popover(more, menu, Message::SectionMenu(None)));
+        }
+        let header = container(head_row.spacing(4))
+            .padding([0, 12])
+            .height(Length::Fixed(48.0))
+            .center_y(Length::Fixed(48.0))
+            .width(Length::Fill)
+            .style(gray);
         let mut cards = column![].spacing(8);
         for task in rows {
             cards = cards.push(card(app, task));
@@ -732,7 +781,9 @@ fn board<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
             .padding(12)
             .width(Length::Fill)
             .style(gray);
-        let header = mouse_area(header).on_enter(Message::DragOverSection(section.gid.clone()));
+        let header = mouse_area(mouse_area(header).on_enter(Message::DragOverSection(section.gid.clone())))
+            .on_enter(Message::SectionHover(Some(section.gid.clone())))
+            .on_exit(Message::SectionUnhover(section.gid.clone()));
         cols = cols.push(column![header, body].spacing(10).width(Length::Fixed(304.0)).height(Length::Fill));
     }
     if app.view_opts().group == crate::viewopts::GroupKey::Sections {
@@ -755,24 +806,57 @@ fn board<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
 fn card<'a>(app: &'a App, task: &'a TaskRow) -> Element<'a, Message> {
     let pal = app.pal;
     let selected = app.tab().pane.as_deref() == Some(task.gid.as_str());
-    let mut body = column![
-        row![
-            container(status_mark(app, task, 16.0)).padding(Padding { top: 2.0, ..Padding::ZERO }),
-            t(ellipsize(&task.name, 80), (14.0, 22.0), pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
-        ]
-        .spacing(8),
-    ]
-    .spacing(12);
-    if let Some(p) = task.projects.first() {
+    let hovered = app.hovered.as_deref() == Some(task.gid.as_str());
+    let renaming = app.renaming.as_ref().filter(|(g, _)| *g == task.gid).map(|(_, v)| v.as_str());
+    // 웹: 이름(마우스를 올리면 오른쪽 위 연필 → 그 자리에서 이름 바꾸기)
+    let name: Element<Message> = match renaming {
+        Some(v) => text_input("", v)
+            .id(RENAME_ID)
+            .on_input(Message::RenameEdited)
+            .on_submit(Message::RenameSubmit)
+            .size(14)
+            .padding([1, 4])
+            .font(theme::regular())
+            .style(move |_, _| text_input::Style {
+                background: Background::Color(pal.bg),
+                border: Border { radius: 2.0.into(), width: 1.0, color: pal.border_hover },
+                icon: pal.icon,
+                placeholder: pal.text_disabled,
+                value: pal.text,
+                selection: pal.selected_bg,
+            })
+            .into(),
+        None => t(ellipsize(&task.name, 80), (14.0, 22.0), pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word).width(Length::Fill).into(),
+    };
+    let mut top = row![container(status_mark(app, task, 16.0)).padding(Padding { top: 2.0, ..Padding::ZERO }), name].spacing(8);
+    if hovered && renaming.is_none() {
+        top = top.push(widgets::icon_button(pal, Icon::Pencil, 12.0, 22.0, Message::StartRename(task.gid.clone())));
+    }
+    let mut body = column![top].spacing(12);
+    // 웹: 프로젝트 보드에서는 그 프로젝트 칩을 보이지 않는다(내 작업 보드만)
+    let own = match &app.tab().page {
+        crate::Page::Project { gid, .. } => Some(gid.as_str()),
+        _ => None,
+    };
+    if let Some(p) = task.projects.iter().find(|p| Some(p.gid.as_str()) != own) {
         body = body.push(project_chip(app, &p.name, p.color.as_deref()));
     }
+    // 아래 줄: 담당자(없으면 빈 아바타 → 담당자 고르기) · 마감일(없으면 마우스를 올렸을 때 달력) … 좋아요 · 하위 작업
     let mut meta = row![].spacing(8).align_y(Alignment::Center);
-    if let Some(due) = task.due_on.as_deref().or(task.due_at.as_deref()) {
-        meta = meta.push(due_text(app, Some(due)));
+    let who: Element<Message> = match &task.assignee {
+        Some(a) => app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0),
+        None => app.empty_avatar(24.0),
+    };
+    meta = meta.push(button(who).on_press(Message::OpenAssigneePicker(task.gid.clone())).padding(0).style(row_style(Color::TRANSPARENT, None)));
+    let has_due = task.due_on.is_some() || task.due_at.is_some();
+    let picker_open = app.due_picker.as_ref().is_some_and(|p| p.gid == task.gid);
+    if has_due || hovered || picker_open {
+        meta = meta.push(due_cell(app, task, crate::picker::Anchor::Row));
     }
     meta = meta.push(space::horizontal());
-    if task.num_likes > 0 {
-        meta = meta.push(like_count(app, task));
+    if task.num_likes > 0 || hovered || task.liked {
+        let like: Element<Message> = if task.num_likes > 0 { like_count(app, task) } else { Icon::Like.view(14.0, pal.icon).into() };
+        meta = meta.push(button(like).on_press(Message::LikeTask(task.gid.clone())).padding([2, 4]).style(widgets::ghost_style(pal, 4.0, pal.icon)));
     }
     if task.num_subtasks > 0 {
         meta = meta.push(count(app, task.num_subtasks, Icon::Subtask));
@@ -781,7 +865,6 @@ fn card<'a>(app: &'a App, task: &'a TaskRow) -> Element<'a, Message> {
     let over = app.dragging.is_some() && app.dragging.as_deref() != Some(task.gid.as_str()) && app.drag_over.as_deref() == Some(task.gid.as_str());
     let dragged = app.dragging.as_deref() == Some(task.gid.as_str());
     let gid = task.gid.clone();
-    let hovered = app.hovered.as_deref() == Some(task.gid.as_str());
     let card_el = container(body)
         .width(Length::Fill)
         .padding(16)

@@ -140,6 +140,8 @@ func (s *Server) Handler() http.Handler {
 	v1("POST /v1/tasks/{gid}/rel/{rel}", s.handleTaskRelation)
 	v1("DELETE /v1/tasks/{gid}/rel/{rel}/{other}", s.handleTaskRelation)
 	v1("POST /v1/sections", s.handleCreateSection)
+	v1("PATCH /v1/projects/{gid}", s.handlePatchProject)
+	v1("DELETE /v1/projects/{gid}", s.handleDeleteProject)
 	v1("PATCH /v1/sections/{gid}", s.handleRenameSection)
 	v1("DELETE /v1/sections/{gid}", s.handleDeleteSection)
 	v1("POST /v1/tasks/{gid}/duplicate", s.handleDuplicateTask)
@@ -948,6 +950,65 @@ func (s *Server) handleCreateSection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, Ref{GID: sec.GID, Name: sec.Name})
+}
+
+var projectColors = map[string]bool{"none": true}
+
+func init() {
+	for _, c := range []string{"pink", "green", "blue", "red", "teal", "brown", "orange", "purple", "warm-gray"} {
+		projectColors["dark-"+c] = true
+		projectColors["light-"+c] = true
+	}
+}
+
+// handlePatchProject changes a project's color or archived flag (web project ▾ "Set color" / "Archive"): PUT /projects/{gid}.
+func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	var body struct {
+		Color    *string `json:"color"`
+		Archived *bool   `json:"archived"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		badRequest(w, "invalid JSON body")
+		return
+	}
+	data := map[string]any{}
+	if body.Color != nil {
+		if !projectColors[*body.Color] {
+			badRequest(w, "unknown project color")
+			return
+		}
+		data["color"] = *body.Color
+	}
+	if body.Archived != nil {
+		data["archived"] = *body.Archived
+	}
+	if len(data) == 0 {
+		badRequest(w, "no fields to update")
+		return
+	}
+	err := s.ac.Put(r.Context(), "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {"gid"}}, data, nil)
+	s.project.Invalidate(gid)
+	s.sidebar.InvalidateAll()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleDeleteProject deletes a project (web project ▾ "Delete project"): DELETE /projects/{gid}.
+func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	_, err := s.ac.Do(r.Context(), http.MethodDelete, "/projects/"+url.PathEscape(gid), nil, nil)
+	s.project.Invalidate(gid)
+	s.sidebar.InvalidateAll()
+	s.myTasks.InvalidateAll()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 // handleRenameSection renames a section: PUT /sections/{gid} {"data":{"name":...}}.

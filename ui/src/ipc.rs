@@ -634,6 +634,16 @@ pub async fn inbox_read(workspace: String, gids: Vec<String>, unread: bool) -> R
     request("POST", "/v1/inbox/read", Some(&bytes)).await.map(|_| ())
 }
 
+/// 프로젝트 색·보관(웹 프로젝트 ▾)
+pub async fn patch_project(gid: String, body: serde_json::Value) -> Result<(), String> {
+    let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
+    request("PATCH", &format!("/v1/projects/{}", enc(&gid)), Some(&bytes)).await.map(|_| ())
+}
+
+pub async fn delete_project(gid: String) -> Result<(), String> {
+    request("DELETE", &format!("/v1/projects/{}", enc(&gid)), None).await.map(|_| ())
+}
+
 pub async fn create_subtask(parent: String, name: String) -> Result<TaskRow, String> {
     let bytes = serde_json::to_vec(&serde_json::json!({ "name": name })).map_err(|e| e.to_string())?;
     json("POST", &format!("/v1/tasks/{}/subtasks", enc(&parent)), Some(&bytes)).await

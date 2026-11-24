@@ -50,6 +50,8 @@ Notification { gid, created_at, is_read, created_by: UserRef|null, story_resourc
 | DELETE /v1/tasks/{gid} | → `{ok:true}` (캐시 무효화) |
 | POST /v1/tasks | body `{workspace, name, section_gid?, project_gid?, assignee_me: bool, insert_after?, insert_before?, resource_subtype?}` → TaskRow (resource_subtype: "default_task"\|"approval"\|"milestone", 그 밖은 400; insert_* 는 task gid, section_gid 필수·서로 배타, 위반 시 400; 생성 후 POST /sections/{section_gid}/addTask 로 위치 지정) |
 | POST /v1/sections | body `{project_gid, name, insert_before?, insert_after?}`(섹션 gid, 서로 배타) → Ref. 업스트림 `POST /projects/{project_gid}/sections`. 내 작업 목록 gid 도 프로젝트라 같이 쓴다. my-tasks/project 캐시 무효화 |
+| PATCH /v1/projects/{gid} | body `{color?, archived?}`(color: none\|dark-*\|light-* 의 Asana 색 이름, 그 밖은 400; 비면 400) → `{ok}`. 업스트림 `PUT /projects/{gid}`. 프로젝트·사이드바 캐시 무효화 |
+| DELETE /v1/projects/{gid} | → `{ok}`. 업스트림 `DELETE /projects/{gid}`. 프로젝트·사이드바·내 작업 캐시 무효화 |
 | PATCH /v1/sections/{gid} | body `{name}`(비면 400) → `{ok}`. 업스트림 `PUT /sections/{gid}`. 캐시 무효화 |
 | DELETE /v1/sections/{gid} | → `{ok}`. Asana 는 빈 섹션만 지운다(마지막 섹션도 불가) — 업스트림 4xx 를 그대로 전달. 캐시 무효화 |
 | POST /v1/tasks/{gid}/subtasks | body `{name}`(비면 400) → TaskRow(맨 끝에 추가). 업스트림 `POST /tasks/{gid}/subtasks`. 캐시 무효화 |

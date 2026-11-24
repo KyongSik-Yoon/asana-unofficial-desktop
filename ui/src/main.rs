@@ -331,6 +331,8 @@ pub struct App {
     pub renaming_section: Option<(String, String)>,
     /// 태스크 패널 ⋯ 메뉴, 패널 안 하위 작업 입력
     pub pane_menu: bool,
+    /// 페이지 제목 ▾ 메뉴: 0 메뉴, 1 색 고르기, 2 삭제 확인
+    pub header_menu: Option<u8>,
     pub subtask_input: Option<String>,
     pub pane_picker: Option<PanePicker>,
     pub mention: Option<Mention>,
@@ -485,6 +487,14 @@ pub enum Message {
     StartAddSection(SecPos),
     StartAddTop(String),
     PaneMenu(bool),
+    HeaderMenu(bool),
+    HeaderSub(u8),
+    ProjectColor(String, String),
+    ArchiveProject(String),
+    DeleteProject(String),
+    ProjectDone(bool, Result<(), String>),
+    /// 그 작업 좋아요 토글(보드 카드 엄지)
+    LikeTask(String),
     ActivityTab(bool),
     InboxMenu(Option<inbox::Menu>),
     HomeTab(usize),
@@ -618,6 +628,7 @@ impl App {
             renaming_section: None,
             header_hover: None,
             pane_menu: false,
+            header_menu: None,
             subtask_input: None,
             pane_picker: None,
             mention: None,
@@ -837,7 +848,15 @@ impl App {
     }
 
     pub fn view_opts(&self) -> viewopts::ViewOpts {
-        self.views.get(&self.list_key()).cloned().unwrap_or_default()
+        let key = self.list_key();
+        self.views.get(&key).cloned().unwrap_or_else(|| {
+            // 웹 기본값: 내 작업은 "Incomplete tasks"(Filters: 1), 프로젝트는 필터 없음
+            let mut o = viewopts::ViewOpts::default();
+            if key != "my" {
+                o.completion = viewopts::Completion::All;
+            }
+            o
+        })
     }
 
     /// 현재 목록에서 화면에 보이는 순서(접힌 섹션 제외)
@@ -1228,7 +1247,9 @@ impl App {
                     m => m,
                 };
                 let key = self.list_key();
-                self.views.entry(key).or_default().apply(c);
+                let mut o = self.view_opts();
+                o.apply(c);
+                self.views.insert(key, o);
                 if !cfg!(test) && shots::dir().is_none() {
                     viewopts::save(&self.views);
                 }
@@ -1363,6 +1384,55 @@ impl App {
                     Task::none()
                 }
             },
+            Message::LikeTask(gid) => {
+                let liked = self.details.get(&gid).map(|d| d.row.liked).or_else(|| self.find_row(&gid).map(|t| t.liked)).unwrap_or(false);
+                if let Some(t) = self.find_row_mut(&gid) {
+                    t.liked = !liked;
+                    if liked {
+                        t.num_likes = t.num_likes.saturating_sub(1);
+                    } else {
+                        t.num_likes += 1;
+                    }
+                }
+                let g = gid.clone();
+                Task::perform(ipc::patch_task(gid, ipc::TaskPatch { liked: Some(!liked), ..Default::default() }), move |r| Message::Patched(g.clone(), r))
+            }
+            Message::HeaderMenu(open) => {
+                self.header_menu = open.then_some(0);
+                Task::none()
+            }
+            Message::HeaderSub(n) => {
+                self.header_menu = Some(n);
+                Task::none()
+            }
+            Message::ProjectColor(gid, color) => {
+                self.header_menu = None;
+                if let Some(l) = self.projects.get_mut(&gid) {
+                    l.color = Some(color.clone());
+                }
+                Task::perform(ipc::patch_project(gid, serde_json::json!({ "color": color })), |r| Message::ProjectDone(false, r))
+            }
+            Message::ArchiveProject(gid) => {
+                self.header_menu = None;
+                self.toast = Some(if self.lang == i18n::Lang::Ko { "프로젝트를 보관했습니다".into() } else { "Project archived".into() });
+                Task::perform(ipc::patch_project(gid, serde_json::json!({ "archived": true })), |r| Message::ProjectDone(true, r))
+            }
+            Message::DeleteProject(gid) => {
+                self.header_menu = None;
+                self.projects.remove(&gid);
+                Task::perform(ipc::delete_project(gid), |r| Message::ProjectDone(true, r))
+            }
+            Message::ProjectDone(leave, r) => {
+                if let Err(e) = r {
+                    self.toast = Some(e);
+                }
+                // 보관·삭제한 프로젝트 화면은 홈으로(웹과 같음), 사이드바는 다시 읽는다
+                let side = Task::perform(ipc::sidebar(self.workspace()), Message::SidebarLoaded);
+                if leave {
+                    return Task::batch([side, self.navigate(Page::Home)]);
+                }
+                side
+            }
             Message::PaneMenu(open) => {
                 self.pane_menu = open;
                 Task::none()
@@ -1717,10 +1787,15 @@ impl App {
                 let Some((gid, value)) = self.renaming.take() else { return Task::none() };
                 let section = self.find_row(&gid).and_then(|t| t.section_gid.clone()).unwrap_or_else(|| list::NO_SECTION.into());
                 let changed = self.find_row(&gid).is_some_and(|t| t.name != value) && !value.trim().is_empty();
-                self.adding = Some((section, String::new()));
-                self.adding_top = false;
-                self.adding_after = Some(gid.clone());
-                let focus = iced::widget::operation::focus(list::ADD_INPUT_ID);
+                // 보드 카드 연필 편집은 저장만(웹과 같음)
+                let focus = if self.tab().mode == ListMode::Board {
+                    Task::none()
+                } else {
+                    self.adding = Some((section, String::new()));
+                    self.adding_top = false;
+                    self.adding_after = Some(gid.clone());
+                    iced::widget::operation::focus(list::ADD_INPUT_ID)
+                };
                 if !changed {
                     return focus;
                 }
@@ -2431,6 +2506,27 @@ impl App {
                         let _ = self.update(Message::InboxMenu(None));
                         self.update(Message::InboxDensity(true))
                     }
+                    "j0-list" => match std::env::var("ASANA_UI_PROJECT") {
+                        Ok(g) => self.navigate(Page::Project { gid: g, name: String::new() }),
+                        Err(_) => Task::none(),
+                    },
+                    "j1-board" => self.update(Message::SetMode(ListMode::Board)),
+                    "j2-column-menu" => match self.current_list().and_then(|l| l.sections.get(1)).map(|s| s.gid.clone()) {
+                        Some(g) => {
+                            let _ = self.update(Message::SectionHover(Some(g.clone())));
+                            self.update(Message::SectionMenu(Some(g)))
+                        }
+                        None => Task::none(),
+                    },
+                    "j3-card-hover" => {
+                        self.section_menu = None;
+                        self.section_hover = None;
+                        match self.current_list().and_then(|l| l.tasks.first()).map(|t| t.gid.clone()) {
+                            Some(g) => self.update(Message::Hover(Some(g))),
+                            None => Task::none(),
+                        }
+                    }
+                    "j4-header-menu" => self.update(Message::HeaderMenu(true)),
                     "t0-my-tasks" => self.navigate(Page::MyTasks),
                     "t1-filter-panel" => self.update(Message::ViewMenu(Some(viewopts::Menu::Filter))),
                     "t2-sort-menu" => self.update(Message::ViewMenu(Some(viewopts::Menu::Sort))),
@@ -2932,6 +3028,9 @@ impl App {
                 } else if self.pane_picker.is_some() || self.pane_section_menu.is_some() {
                     self.pane_picker = None;
                     self.pane_section_menu = None;
+                    Task::none()
+                } else if self.header_menu.is_some() {
+                    self.header_menu = None;
                     Task::none()
                 } else if self.pane_menu {
                     self.pane_menu = false;

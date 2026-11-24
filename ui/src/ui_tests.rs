@@ -1021,3 +1021,56 @@ fn rich_description_is_editable_and_saves_html_notes() {
     let _ = app.update(Message::TaskLoaded("t2".into(), Ok(t)));
     assert!(app.draft.as_ref().unwrap().notes_locked);
 }
+
+#[test]
+fn board_card_hover_controls_and_column_header() {
+    let mut app = fixture();
+    let _ = app.update(Message::SetMode(crate::ListMode::Board));
+    // 카드에 마우스 → 연필·좋아요, 빈 담당자 아바타는 담당자 고르기
+    let _ = app.update(Message::Hover(Some("t1".into())));
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click("Write spec").ok();
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::DragStart(g) if g == "t1")), "card body still drags/opens: {msgs:?}");
+    let _ = app.update(Message::LikeTask("t1".into()));
+    assert!(app.find_row("t1").unwrap().liked && app.find_row("t1").unwrap().num_likes == 1, "optimistic like");
+    // 열 머리글: 이름 누르면 이름 바꾸기, ⋯ 메뉴는 "열" 문구
+    let _ = app.update(Message::SectionHover(Some("s1".into())));
+    let _ = app.update(Message::SectionMenu(Some("s1".into())));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Hide all empty columns").is_ok());
+    }
+    let _ = app.update(Message::SectionMenu(None));
+    click(&mut app, "Recently assigned");
+    assert_eq!(app.renaming_section.as_ref().map(|r| r.0.as_str()), Some("s1"));
+    // 접은 열은 좁은 띠, 누르면 펼침
+    let _ = app.update(Message::SectionCancel);
+    let _ = app.update(Message::ToggleSection("s1".into()));
+    assert!(app.collapsed.contains("s1"));
+}
+
+#[test]
+fn project_header_menu_color_archive_delete_confirm() {
+    let mut app = fixture();
+    app.projects.insert("p9".into(), TaskList { gid: "p9".into(), name: "Alpha".into(), sections: vec![Ref { gid: "ps".into(), name: "Todo".into() }], ..Default::default() });
+    let _ = app.update(Message::Navigate(Page::Project { gid: "p9".into(), name: "Alpha".into() }));
+    let _ = app.update(Message::HeaderMenu(true));
+    {
+        let mut ui = sim(&app);
+        for x in ["Edit project settings", "Copy project link", "Archive", "Delete project", "Set status"] {
+            assert!(ui.find(x).is_ok(), "{x}");
+        }
+    }
+    click(&mut app, "Set color & icon");
+    assert_eq!(app.header_menu, Some(1));
+    let _ = app.update(Message::ProjectColor("p9".into(), "dark-green".into()));
+    assert_eq!(app.projects["p9"].color.as_deref(), Some("dark-green"));
+    let _ = app.update(Message::HeaderMenu(true));
+    click(&mut app, "Delete project");
+    assert_eq!(app.header_menu, Some(2), "delete asks first");
+    let msgs = press(&app, "Delete");
+    assert!(msgs.iter().any(|m| matches!(m, Message::DeleteProject(g) if g == "p9")), "{msgs:?}");
+}

@@ -185,6 +185,14 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 			data(w, `{"failed_gids":[]}`)
 		})
 	}
+	mux.HandleFunc("PUT /projects/p1", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.puts = append(f.puts, r.URL.Path+" "+string(b))
+		f.mu.Unlock()
+		data(w, `{"gid":"p1"}`)
+	})
+	mux.HandleFunc("DELETE /projects/p1", func(w http.ResponseWriter, r *http.Request) { data(w, `{}`) })
 	mux.HandleFunc("POST /sections/s2/addTask", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -967,6 +975,28 @@ func TestHTMLToPlainMentions(t *testing.T) {
 	got := htmlToPlain(`<body><a href="https://app.asana.com/1/x/profile/9" data-asana-type="user">@Alex</a> 님 &amp; 팀<br/>둘째 줄</body>`)
 	if got != "@Alex 님 & 팀\n둘째 줄" {
 		t.Fatalf("%q", got)
+	}
+}
+
+func TestPatchDeleteProject(t *testing.T) {
+	f, _, api := newTestServer(t)
+	for _, b := range []string{`{"color":"dark-green"}`, `{"archived":true}`} {
+		if code, out := doReq(t, "PATCH", api.URL+"/v1/projects/p1", b); code != 200 {
+			t.Fatalf("%s: %d %s", b, code, out)
+		}
+	}
+	for _, b := range []string{`{"color":"neon"}`, `{}`} {
+		if code, _ := doReq(t, "PATCH", api.URL+"/v1/projects/p1", b); code != 400 {
+			t.Fatalf("%s must be 400", b)
+		}
+	}
+	if code, out := doReq(t, "DELETE", api.URL+"/v1/projects/p1", ""); code != 200 {
+		t.Fatalf("%d %s", code, out)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if strings.Join(f.puts, "\n") != `/projects/p1 {"data":{"color":"dark-green"}}`+"\n"+`/projects/p1 {"data":{"archived":true}}` {
+		t.Fatalf("puts %q", f.puts)
 	}
 }
 
