@@ -418,6 +418,8 @@ fn options_panel<'a>(app: &'a App, o: &ViewOpts, my: bool) -> Element<'a, Messag
     let view_name = match app.tab().mode {
         crate::ListMode::List => l(ko, "List", "목록"),
         crate::ListMode::Board => l(ko, "Board", "보드"),
+        crate::ListMode::Calendar => l(ko, "Calendar", "캘린더"),
+        crate::ListMode::Dashboard => l(ko, "Dashboard", "대시보드"),
     };
     let body = column![
         t(view_name, ty::LARGE, pal.text, theme::regular()),

@@ -83,6 +83,8 @@ pub fn view<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Mes
     match app.tab().mode {
         ListMode::List => grid(app, list, kind),
         ListMode::Board => board(app, list),
+        ListMode::Calendar => crate::calendar::view(app, list),
+        ListMode::Dashboard => crate::calendar::dashboard(app, list),
     }
 }
 

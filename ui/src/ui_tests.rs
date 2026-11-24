@@ -1230,3 +1230,24 @@ fn export_csv_follows_visible_order_and_print_html() {
     let mut ui = sim(&app);
     assert!(ui.find("Export CSV").is_ok() && ui.find("Print").is_ok());
 }
+
+#[test]
+fn calendar_and_dashboard_views() {
+    let mut app = fixture();
+    let today = crate::dates::today();
+    if let Some(l) = app.my_tasks.as_mut() {
+        l.tasks[0].due_on = Some(today.to_string());
+    }
+    click(&mut app, "Calendar");
+    assert_eq!(app.tab().mode, crate::ListMode::Calendar);
+    let msgs = press(&app, "Write spec");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenTask(g) if g == "t1")), "{msgs:?}");
+    let before = app.calendar_month;
+    let _ = app.update(Message::CalMonth(1));
+    assert_ne!(app.calendar_month, before);
+    click(&mut app, "Today");
+    assert_eq!(app.calendar_month, before);
+    click(&mut app, "Dashboard");
+    let mut ui = sim(&app);
+    assert!(ui.find("Incomplete tasks").is_ok() && ui.find("Overdue tasks").is_ok());
+}

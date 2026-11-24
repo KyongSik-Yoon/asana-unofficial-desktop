@@ -15,6 +15,7 @@ mod picker;
 mod popover;
 mod bulk;
 mod ctxmenu;
+mod calendar;
 mod dialogs;
 mod export;
 mod search;
@@ -84,6 +85,9 @@ pub enum ListMode {
     #[default]
     List,
     Board,
+    /// 웹 Calendar·Dashboard 탭을 앱 안에서(calendar.rs)
+    Calendar,
+    Dashboard,
 }
 
 #[derive(Debug, Clone)]
@@ -357,6 +361,8 @@ pub struct App {
     pub inbox_view: inbox::View,
     /// 홈 My tasks 위젯 탭(0 Upcoming, 1 Overdue, 2 Completed)
     pub home_tab: usize,
+    /// 캘린더 보기의 달(1일)
+    pub calendar_month: chrono::NaiveDate,
     /// 홈 "Tasks I've assigned"(None = 아직, Some(Err) = 못 받음 — 검색 API 가 유료 전용) 과 탭
     pub assigned: Option<Result<Vec<ipc::TaskRow>, String>>,
     pub assigned_tab: usize,
@@ -551,6 +557,8 @@ pub enum Message {
     ActivityTab(bool),
     InboxMenu(Option<inbox::Menu>),
     HomeTab(usize),
+    /// 캘린더 달 옮기기(-1 이전, +1 다음, 0 오늘)
+    CalMonth(i32),
     AssignedLoaded(Result<Vec<ipc::TaskRow>, String>),
     AssignedTab(usize),
     HomeMenu(Option<u8>),
@@ -695,6 +703,11 @@ impl App {
             mention: None,
             inbox_view: inbox::View::default(),
             home_tab: 0,
+            calendar_month: {
+                use chrono::Datelike;
+                let d = dates::today();
+                d.with_day(1).unwrap_or(d)
+            },
             assigned: None,
             assigned_tab: 0,
             home_menu: None,
@@ -1852,6 +1865,10 @@ impl App {
                 self.assigned_tab = i;
                 Task::none()
             }
+            Message::CalMonth(dir) => {
+                self.calendar_month = calendar::shift(self.calendar_month, dir);
+                Task::none()
+            }
             Message::HomeTab(i) => {
                 self.home_tab = i;
                 Task::none()
@@ -2876,6 +2893,9 @@ impl App {
                         }
                     }
                     "j4-header-menu" => self.update(Message::HeaderMenu(true)),
+                    "c0-my-tasks" => self.navigate(Page::MyTasks),
+                    "c1-calendar" => self.update(Message::SetMode(ListMode::Calendar)),
+                    "c2-dashboard" => self.update(Message::SetMode(ListMode::Dashboard)),
                     "s0-home" => self.navigate(Page::MyTasks),
                     "s1-create" => self.update(Message::ShellMenu(Some(ShellMenu::Create))),
                     "s2-work-plus" => self.update(Message::ShellMenu(Some(ShellMenu::WorkPlus))),

@@ -300,8 +300,8 @@ pub fn my_tasks(app: &App) -> Element<'_, Message> {
         vec![
             (s.list, TabTarget::Mode(ListMode::List)),
             (s.board, TabTarget::Mode(ListMode::Board)),
-            (s.calendar, TabTarget::Browser(format!("{base}/calendar"))),
-            (s.dashboard, TabTarget::Browser(format!("{base}/dashboard"))),
+            (s.calendar, TabTarget::Mode(ListMode::Calendar)),
+            (s.dashboard, TabTarget::Mode(ListMode::Dashboard)),
             (s.knowledge, TabTarget::Browser(format!("{base}/knowledge"))),
         ],
     );
@@ -328,8 +328,8 @@ pub fn project<'a>(app: &'a App, gid: &'a str, name: &'a str) -> Element<'a, Mes
             (s.list, TabTarget::Mode(ListMode::List)),
             (s.board, TabTarget::Mode(ListMode::Board)),
             (s.timeline, TabTarget::Browser(format!("{base}/timeline"))),
-            (s.dashboard, TabTarget::Browser(format!("{base}/dashboard"))),
-            (s.calendar, TabTarget::Browser(format!("{base}/calendar"))),
+            (s.dashboard, TabTarget::Mode(ListMode::Dashboard)),
+            (s.calendar, TabTarget::Mode(ListMode::Calendar)),
             (s.messages, TabTarget::Browser(format!("{base}/messages"))),
             (s.knowledge, TabTarget::Browser(format!("{base}/knowledge"))),
         ],
