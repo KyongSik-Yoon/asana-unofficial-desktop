@@ -43,6 +43,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if let Some(d) = app.dup.as_ref() {
         layers.push(crate::ctxmenu::dialog(app, d));
     }
+    if let Some(d) = app.dialog.as_ref() {
+        layers.push(crate::dialogs::view(app, d));
+    }
     if app.search_open && app.conn == Conn::Ready {
         layers.push(crate::search::view(app));
     }
@@ -567,8 +570,8 @@ fn create_menu(app: &App) -> Element<'_, Message> {
             sm_item(app, Icon::Comment2, l("Page", "페이지"), web("0/home")),
             sm_item(app, Icon::Comment, l("Message", "메시지"), web("0/home")),
             sm_item(app, Icon::Users, l("Team", "팀"), web("0/home")),
-            sm_item(app, Icon::Folder, l("Portfolio", "포트폴리오"), web("0/portfolios")),
-            sm_item(app, Icon::Triangle, l("Goal", "목표"), web("0/goals")),
+            sm_item(app, Icon::Folder, l("Portfolio", "포트폴리오"), Message::OpenDialog(crate::dialogs::Kind::NewPortfolio, String::new())),
+            sm_item(app, Icon::Triangle, l("Goal", "목표"), Message::OpenDialog(crate::dialogs::Kind::NewGoal, String::new())),
             sm_item(app, Icon::ModeAgents, l("AI Teammate", "AI 팀원"), web("0/ai")),
             sm_item(app, Icon::List, l("Table", "표"), web("0/home")),
             container(widgets::divider(app.pal.border)).padding([4, 0]).into(),
@@ -634,7 +637,7 @@ fn project_menu<'a>(app: &'a App, p: &'a crate::ipc::ProjectRef, starred: bool) 
         return container(column![t(l("Set color", "색 설정"), ty::SMALL, pal.text_weak, theme::regular()), grid].spacing(8).padding(8)).style(widgets::menu_style(pal)).into();
     }
     let mut items = vec![
-        sm_item(app, Icon::Users, l("Share project", "프로젝트 공유"), Message::OpenUrl(url.clone())),
+        sm_item(app, Icon::Users, l("Share project", "프로젝트 공유"), Message::OpenDialog(crate::dialogs::Kind::Members, p.gid.clone())),
         sm_item(app, Icon::Open, l("Open in new tab", "새 탭에서 열기"), Message::ProjectNewTab(p.gid.clone(), p.name.clone())),
         sm_item(app, Icon::Link, l("Copy link", "링크 복사"), Message::CopyText(url.clone())),
         sm_item(app, Icon::Square, l("Set color & icon", "색과 아이콘 설정"), Message::ShellMenu(Some(ShellMenu::ProjectColor(p.gid.clone())))),
@@ -642,6 +645,7 @@ fn project_menu<'a>(app: &'a App, p: &'a crate::ipc::ProjectRef, starred: bool) 
     if starred {
         items.push(sm_item(app, Icon::PStar, l("Remove from starred", "즐겨찾기에서 빼기"), Message::OpenUrl(url.clone())));
     }
-    items.push(sm_item(app, Icon::Plus, l("Add to portfolio", "포트폴리오에 추가"), Message::OpenUrl(url)));
+    items.push(sm_item(app, Icon::Plus, l("Add to portfolio", "포트폴리오에 추가"), Message::OpenDialog(crate::dialogs::Kind::Portfolio, p.gid.clone())));
+    let _ = url;
     sm_card(app, items, 230.0)
 }

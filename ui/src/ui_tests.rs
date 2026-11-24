@@ -1155,3 +1155,47 @@ fn home_tasks_i_assigned_tabs() {
     let mut ui = sim(&app);
     assert!(ui.find("Overdue thing").is_ok());
 }
+
+#[test]
+fn project_dialogs_settings_status_duplicate_members() {
+    use crate::dialogs::Kind;
+    let mut app = fixture();
+    app.projects.insert(
+        "p9".into(),
+        TaskList { gid: "p9".into(), name: "Alpha".into(), notes: "old".into(), owner: Some(crate::ipc::UserRef { gid: "me".into(), name: "Sam".into(), photo: None }), ..Default::default() },
+    );
+    let _ = app.update(Message::Navigate(Page::Project { gid: "p9".into(), name: "Alpha".into() }));
+    // 제목 ▾ → Edit project settings → 이름·설명이 채워진 설정 창
+    let _ = app.update(Message::HeaderMenu(true));
+    click(&mut app, "Edit project settings");
+    let d = app.dialog.as_ref().expect("settings dialog");
+    assert_eq!((d.kind, d.name.as_str(), d.notes.text().trim_end()), (Kind::Settings, "Alpha", "old"));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Project settings").is_ok() && ui.find("Save").is_ok());
+    }
+    let _ = app.update(Message::DialogName("Beta".into()));
+    let msgs = press(&app, "Save");
+    assert!(msgs.iter().any(|m| matches!(m, Message::DialogSubmit)), "{msgs:?}");
+    apply(&mut app, msgs);
+    assert!(app.dialog.as_ref().unwrap().busy);
+    let _ = app.update(Message::DialogDone(Ok(None)));
+    assert!(app.dialog.is_none());
+    // Set status 칩 → 상태 창
+    click(&mut app, "Set status");
+    assert_eq!(app.dialog.as_ref().map(|d| d.kind), Some(Kind::Status));
+    click(&mut app, "At risk");
+    assert_eq!(app.dialog.as_ref().unwrap().status, "at_risk");
+    let _ = app.update(Message::DialogClose);
+    // 복제가 끝나면 새 프로젝트로
+    let _ = app.update(Message::OpenDialog(Kind::Duplicate, "p9".into()));
+    assert_eq!(app.dialog.as_ref().unwrap().name, "Duplicate of Alpha");
+    let _ = app.update(Message::DialogDone(Ok(Some(Ref { gid: "p10".into(), name: "Duplicate of Alpha".into() }))));
+    assert!(matches!(&app.tab().page, Page::Project { gid, .. } if gid == "p10"));
+    // 공유 창: 사람을 고르면 멤버 추가 요청
+    let _ = app.update(Message::OpenDialog(Kind::Members, "p9".into()));
+    let seq = app.dialog.as_ref().unwrap().seq;
+    let _ = app.update(Message::DialogUsers(seq, Ok(crate::ipc::Typeahead { users: vec![crate::ipc::TypeaheadUser { gid: "u5".into(), name: "Alvin".into(), ..Default::default() }], ..Default::default() })));
+    let msgs = press(&app, "Alvin");
+    assert!(msgs.iter().any(|m| matches!(m, Message::DialogPick(g, _) if g == "u5")), "{msgs:?}");
+}

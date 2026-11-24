@@ -15,6 +15,7 @@ mod picker;
 mod popover;
 mod bulk;
 mod ctxmenu;
+mod dialogs;
 mod search;
 mod shell;
 mod session;
@@ -344,6 +345,8 @@ pub struct App {
     pub pane_menu: bool,
     /// 페이지 제목 ▾ 메뉴: 0 메뉴, 1 색 고르기, 2 삭제 확인
     pub header_menu: Option<u8>,
+    /// 프로젝트 대화상자(설정·공유·상태·복제·템플릿·포트폴리오, 새 포트폴리오·목표)
+    pub dialog: Option<dialogs::Dialog>,
     pub shell_menu: Option<ShellMenu>,
     /// 우클릭 메뉴를 연 사이드바 항목이 즐겨찾기 묶음인지(같은 프로젝트가 두 묶음에 있을 수 있다)
     pub shell_starred: bool,
@@ -510,6 +513,22 @@ pub enum Message {
     StartAddTop(String),
     PaneMenu(bool),
     HeaderMenu(bool),
+    OpenDialog(dialogs::Kind, String),
+    DialogClose,
+    DialogName(String),
+    DialogNotes(text_editor::Action),
+    DialogDue(String),
+    DialogQuery(String),
+    DialogUsers(u64, Result<ipc::Typeahead, String>),
+    DialogPick(String, String),
+    DialogRemove(String),
+    DialogPrivacy(&'static str),
+    DialogStatus(&'static str),
+    DialogSubmit,
+    DialogDone(Result<Option<ipc::Ref>, String>),
+    DialogPortfolios(Result<Vec<ipc::Ref>, String>),
+    DialogMemberDone(Result<(), String>),
+    ProjectIcon(String, String),
     ShellMenu(Option<ShellMenu>),
     ShellProject(String, bool),
     /// 사이드바 프로젝트 "Open in new tab"
@@ -662,6 +681,7 @@ impl App {
             header_hover: None,
             pane_menu: false,
             header_menu: None,
+            dialog: None,
             shell_menu: None,
             shell_starred: false,
             subtask_input: None,
@@ -878,6 +898,10 @@ impl App {
 
     pub fn find_row_mut(&mut self, gid: &str) -> Option<&mut ipc::TaskRow> {
         self.my_tasks.iter_mut().chain(self.projects.values_mut()).flat_map(|l| l.tasks.iter_mut()).find(|t| t.gid == gid)
+    }
+
+    pub fn workspace_pub(&self) -> String {
+        self.workspace()
     }
 
     /// 지금 탭 목록의 보기 설정 키(내 작업은 "my", 프로젝트는 gid)
@@ -1457,7 +1481,190 @@ impl App {
             Message::CopyText(text) => {
                 self.shell_menu = None;
                 self.toast = Some(text.clone());
-                Task::batch([iced::clipboard::write(text), Task::perform(tokio::time::sleep(Duration::from_secs(3)), |_| Message::DismissToast)])
+                Task::batch([iced::clipboard::write(text), Task::perform(async { tokio::time::sleep(Duration::from_secs(3)).await }, |_| Message::DismissToast)])
+            }
+            Message::OpenDialog(kind, gid) => {
+                self.header_menu = None;
+                self.shell_menu = None;
+                self.dialog = Some(dialogs::open(self, kind, gid.clone()));
+                let load = if !gid.is_empty() && !self.projects.contains_key(&gid) {
+                    let g = gid.clone();
+                    Task::perform(ipc::project(g.clone()), move |r| Message::ProjectLoaded(g.clone(), r))
+                } else {
+                    Task::none()
+                };
+                let extra = match kind {
+                    dialogs::Kind::Portfolio => Task::perform(ipc::portfolios(self.workspace()), Message::DialogPortfolios),
+                    dialogs::Kind::Members => iced::widget::operation::focus(dialogs::QUERY_ID),
+                    _ => iced::widget::operation::focus(dialogs::NAME_ID),
+                };
+                Task::batch([load, extra])
+            }
+            Message::DialogClose => {
+                self.dialog = None;
+                Task::none()
+            }
+            Message::DialogName(v) => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.name = v;
+                }
+                Task::none()
+            }
+            Message::DialogNotes(a) => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.notes.perform(a);
+                }
+                Task::none()
+            }
+            Message::DialogDue(v) => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.due = v;
+                }
+                Task::none()
+            }
+            Message::DialogQuery(q) => {
+                let ws = self.workspace();
+                let Some(d) = self.dialog.as_mut() else { return Task::none() };
+                d.query = q.clone();
+                d.seq += 1;
+                let seq = d.seq;
+                if q.trim().is_empty() {
+                    d.users = None;
+                    return Task::none();
+                }
+                Task::perform(ipc::typeahead(ws, "user", q), move |r| Message::DialogUsers(seq, r))
+            }
+            Message::DialogUsers(seq, r) => {
+                if let Some(d) = self.dialog.as_mut()
+                    && d.seq == seq
+                    && let Ok(t) = r
+                {
+                    let photos: Vec<Option<String>> = t.users.iter().map(|u| u.photo.clone()).collect();
+                    d.users = Some(t.users);
+                    return self.want_images(photos.iter().map(|x| x.as_deref()));
+                }
+                Task::none()
+            }
+            Message::DialogPick(g, n) => {
+                let Some(d) = self.dialog.as_mut() else { return Task::none() };
+                match d.kind {
+                    dialogs::Kind::Settings => {
+                        d.owner = Some((g, n));
+                        d.query.clear();
+                        d.users = None;
+                        Task::none()
+                    }
+                    dialogs::Kind::Members => {
+                        d.query.clear();
+                        d.users = None;
+                        Task::perform(ipc::project_member(d.gid.clone(), g, true), Message::DialogMemberDone)
+                    }
+                    dialogs::Kind::Portfolio => {
+                        d.busy = true;
+                        self.toast = Some(if self.lang == i18n::Lang::Ko { format!("{n} 포트폴리오에 추가했습니다") } else { format!("Added to {n}") });
+                        Task::perform(ipc::portfolio_add(g, d.gid.clone()), |r| Message::DialogDone(r.map(|_| None)))
+                    }
+                    _ => Task::none(),
+                }
+            }
+            Message::DialogRemove(user) => match self.dialog.as_ref() {
+                Some(d) => Task::perform(ipc::project_member(d.gid.clone(), user, false), Message::DialogMemberDone),
+                None => Task::none(),
+            },
+            Message::DialogPrivacy(v) => match self.dialog.as_ref() {
+                Some(d) => {
+                    if let Some(p) = self.projects.get_mut(&d.gid) {
+                        p.privacy_setting = v.to_string();
+                    }
+                    Task::perform(ipc::patch_project(d.gid.clone(), serde_json::json!({ "privacy_setting": v })), Message::DialogMemberDone)
+                }
+                None => Task::none(),
+            },
+            Message::DialogStatus(v) => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.status = v;
+                }
+                Task::none()
+            }
+            Message::DialogSubmit => {
+                let Some(d) = self.dialog.as_ref() else { return Task::none() };
+                if d.busy || (d.name.trim().is_empty() && !matches!(d.kind, dialogs::Kind::Members | dialogs::Kind::Portfolio)) {
+                    return Task::none();
+                }
+                let task = dialogs::submit(self, d);
+                if let Some(d) = self.dialog.as_mut() {
+                    d.busy = true;
+                    d.error = None;
+                }
+                task
+            }
+            Message::DialogDone(r) => {
+                let Some(d) = self.dialog.as_mut() else { return Task::none() };
+                match r {
+                    Err(e) => {
+                        d.busy = false;
+                        d.error = Some(e);
+                        Task::none()
+                    }
+                    Ok(new) => {
+                        let ko = self.lang == i18n::Lang::Ko;
+                        let (kind, gid) = (d.kind, d.gid.clone());
+                        self.dialog = None;
+                        if self.toast.is_none() {
+                            self.toast = Some(match kind {
+                                dialogs::Kind::Template => if ko { "템플릿으로 저장했습니다".into() } else { "Saved as template".into() },
+                                dialogs::Kind::NewPortfolio => if ko { "포트폴리오를 만들었습니다".into() } else { "Portfolio created".into() },
+                                dialogs::Kind::NewGoal => if ko { "목표를 만들었습니다".into() } else { "Goal created".into() },
+                                dialogs::Kind::Status => if ko { "상태 업데이트를 게시했습니다".into() } else { "Status update published".into() },
+                                _ => if ko { "저장했습니다".into() } else { "Saved".into() },
+                            });
+                        }
+                        let side = Task::perform(ipc::sidebar(self.workspace()), Message::SidebarLoaded);
+                        let dismiss = Task::perform(async { tokio::time::sleep(Duration::from_secs(3)).await }, |_| Message::DismissToast);
+                        // 복제하면 새 프로젝트로(웹과 같음)
+                        if let Some(p) = new.filter(|p| !p.gid.is_empty()) {
+                            return Task::batch([side, dismiss, self.navigate(Page::Project { gid: p.gid, name: p.name })]);
+                        }
+                        let reload = if gid.is_empty() {
+                            Task::none()
+                        } else {
+                            let g = gid.clone();
+                            Task::perform(ipc::project(g.clone()), move |r| Message::ProjectLoaded(g.clone(), r))
+                        };
+                        Task::batch([side, dismiss, reload])
+                    }
+                }
+            }
+            Message::DialogPortfolios(r) => {
+                if let Some(d) = self.dialog.as_mut() {
+                    match r {
+                        Ok(v) => d.portfolios = Some(v),
+                        Err(e) => d.error = Some(e),
+                    }
+                }
+                Task::none()
+            }
+            Message::DialogMemberDone(r) => {
+                let gid = self.dialog.as_ref().map(|d| d.gid.clone()).unwrap_or_default();
+                if let (Err(e), Some(d)) = (r, self.dialog.as_mut()) {
+                    d.error = Some(e);
+                }
+                if gid.is_empty() {
+                    return Task::none();
+                }
+                let g = gid.clone();
+                Task::perform(ipc::project(g.clone()), move |r| Message::ProjectLoaded(g.clone(), r))
+            }
+            Message::ProjectIcon(gid, icon) => {
+                self.header_menu = None;
+                self.shell_menu = None;
+                if let Some(l) = self.projects.get_mut(&gid) {
+                    l.icon = Some(icon.clone());
+                }
+                for p in self.sidebar.projects.iter_mut().chain(self.sidebar.favorites.iter_mut()).filter(|p| p.gid == gid) {
+                    p.icon = Some(icon.clone());
+                }
+                Task::perform(ipc::patch_project(gid, serde_json::json!({ "icon": icon })), |r| Message::ProjectDone(false, r))
             }
             Message::HeaderMenu(open) => {
                 self.header_menu = open.then_some(0);
@@ -2065,7 +2272,7 @@ impl App {
                 self.context_menu = None;
                 let url = self.details.get(&gid).map(|d| d.permalink_url.clone()).filter(|u| !u.is_empty()).unwrap_or_else(|| format!("https://app.asana.com/0/0/{gid}/f"));
                 self.toast = Some(url.clone());
-                Task::batch([iced::clipboard::write(url), Task::perform(tokio::time::sleep(Duration::from_secs(3)), |_| Message::DismissToast)])
+                Task::batch([iced::clipboard::write(url), Task::perform(async { tokio::time::sleep(Duration::from_secs(3)).await }, |_| Message::DismissToast)])
             }
             Message::CtxDelete(gid) => {
                 self.context_menu = None;
@@ -2571,7 +2778,7 @@ impl App {
                 self.toast = Some(url.clone());
                 Task::batch([
                     iced::clipboard::write(url),
-                    Task::perform(tokio::time::sleep(Duration::from_secs(3)), |_| Message::DismissToast),
+                    Task::perform(async { tokio::time::sleep(Duration::from_secs(3)).await }, |_| Message::DismissToast),
                 ])
             }
             Message::Find => self.update(Message::OpenSearch),
@@ -3128,6 +3335,9 @@ impl App {
                 } else if self.pane_picker.is_some() || self.pane_section_menu.is_some() {
                     self.pane_picker = None;
                     self.pane_section_menu = None;
+                    Task::none()
+                } else if self.dialog.is_some() {
+                    self.dialog = None;
                     Task::none()
                 } else if self.home_menu.is_some() {
                     self.home_menu = None;

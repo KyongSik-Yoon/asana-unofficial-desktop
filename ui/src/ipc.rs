@@ -233,6 +233,29 @@ pub struct TaskList {
     pub sections: Vec<Ref>,
     #[serde(default)]
     pub tasks: Vec<TaskRow>,
+    // 프로젝트만: 설정·공유·상태(웹 Edit project settings · Share · Set status)
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub due_on: Option<String>,
+    #[serde(default)]
+    pub owner: Option<UserRef>,
+    #[serde(default)]
+    pub team: Option<Ref>,
+    #[serde(default)]
+    pub privacy_setting: String,
+    #[serde(default)]
+    pub members: Vec<UserRef>,
+    #[serde(default)]
+    pub status: Option<ProjectStatus>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ProjectStatus {
+    #[serde(default)]
+    pub status_type: String,
+    #[serde(default)]
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -638,6 +661,48 @@ pub async fn inbox_read(workspace: String, gids: Vec<String>, unread: bool) -> R
 pub async fn patch_project(gid: String, body: serde_json::Value) -> Result<(), String> {
     let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
     request("PATCH", &format!("/v1/projects/{}", enc(&gid)), Some(&bytes)).await.map(|_| ())
+}
+
+pub async fn project_status(gid: String, status_type: String, title: String, text: String) -> Result<(), String> {
+    let bytes = serde_json::to_vec(&serde_json::json!({ "status_type": status_type, "title": title, "text": text })).map_err(|e| e.to_string())?;
+    request("POST", &format!("/v1/projects/{}/status", enc(&gid)), Some(&bytes)).await.map(|_| ())
+}
+
+/// op = "duplicate" | "template" → 새 프로젝트·템플릿 Ref(Job 이 끝날 때까지 기다린다)
+pub async fn project_job(gid: String, op: &'static str, name: String) -> Result<Ref, String> {
+    let bytes = serde_json::to_vec(&serde_json::json!({ "name": name })).map_err(|e| e.to_string())?;
+    json("POST", &format!("/v1/projects/{}/{op}", enc(&gid)), Some(&bytes)).await
+}
+
+pub async fn project_member(gid: String, user: String, add: bool) -> Result<(), String> {
+    if add {
+        let bytes = serde_json::to_vec(&serde_json::json!({ "gid": user })).map_err(|e| e.to_string())?;
+        request("POST", &format!("/v1/projects/{}/members", enc(&gid)), Some(&bytes)).await.map(|_| ())
+    } else {
+        request("DELETE", &format!("/v1/projects/{}/members/{}", enc(&gid), enc(&user)), None).await.map(|_| ())
+    }
+}
+
+/// path = "/v1/portfolios" | "/v1/goals"
+pub async fn create_named(path: &'static str, workspace: String, name: String) -> Result<Ref, String> {
+    let bytes = serde_json::to_vec(&serde_json::json!({ "workspace": workspace, "name": name })).map_err(|e| e.to_string())?;
+    json("POST", path, Some(&bytes)).await
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct PortfoliosResponse {
+    #[serde(default)]
+    portfolios: Vec<Ref>,
+}
+
+pub async fn portfolios(ws: String) -> Result<Vec<Ref>, String> {
+    let r: PortfoliosResponse = json("GET", &format!("/v1/portfolios?workspace={}", enc(&ws)), None).await?;
+    Ok(r.portfolios)
+}
+
+pub async fn portfolio_add(portfolio: String, project: String) -> Result<(), String> {
+    let bytes = serde_json::to_vec(&serde_json::json!({ "gid": project })).map_err(|e| e.to_string())?;
+    request("POST", &format!("/v1/portfolios/{}/items", enc(&portfolio)), Some(&bytes)).await.map(|_| ())
 }
 
 pub async fn delete_project(gid: String) -> Result<(), String> {

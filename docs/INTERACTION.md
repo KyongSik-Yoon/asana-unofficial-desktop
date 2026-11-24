@@ -82,8 +82,9 @@
 | 보드 카드 | 담당자 아바타(없으면 빈 아바타), 마우스를 올리면 연필(이름 바꾸기)·마감일·좋아요 | 같음(빈 아바타 → 담당자 고르기, 마감일 → 날짜 팝오버, 연필 → 그 자리 이름 바꾸기, Enter 는 저장만) |
 | 보드 카드의 프로젝트 칩 | 프로젝트 보드에서는 그 프로젝트 칩을 숨김 | 같음 |
 | 보드 열 머리글 | 마우스를 올리면 ⇤(열 접기) · + · ⋯, 이름을 누르면 이름 바꾸기, 접은 열은 좁은 세로 띠 | 같음(⋯ 메뉴는 목록 섹션 메뉴와 같은 항목, 문구만 "열") |
-| 프로젝트 제목 ▾ | Edit project settings · Manage permissions · Set color & icon › · Copy project link · Duplicate · Save as template · Add to portfolio · Create table · Import › · Export or sync › · Archive · Delete project | 같은 항목. 색 고르기·링크 복사·보관·삭제(확인 후)는 앱에서, 나머지와 아이콘은 브라우저 |
-| 제목 옆 ☆ · Set status | 즐겨찾기 · 상태 업데이트 | 브라우저(즐겨찾기 API 없음, 상태 업데이트는 웹 대화상자) |
+| 프로젝트 제목 ▾ | Edit project settings · Manage permissions · Set color & icon › · Copy project link · Duplicate · Save as template · Add to portfolio · Create table · Import › · Export or sync › · Archive · Delete project | 같은 항목. 설정(이름·소유자·마감일·설명)·권한(멤버·공개 범위)·색과 아이콘·링크 복사·복제(끝나면 새 프로젝트로)·템플릿 저장·포트폴리오 추가·보관·삭제는 앱 대화상자로, 표 만들기·가져오기·내보내기와 설정의 의존 관계·일정·알림 탭은 브라우저 |
+| 제목 옆 ☆ · 상태 | 즐겨찾기 · "● On track" 칩(없으면 Set status) → 상태 업데이트 | 상태 칩·상태 업데이트 대화상자(5가지 상태·제목·요약)는 앱, ☆ 는 브라우저(즐겨찾기 API 없음) |
+| Share | 멤버·초대·볼 수 있는 사람 | 공유 대화상자(멤버 추가·빼기, 공개 범위 나만·팀·워크스페이스) |
 | 보기 탭 | Overview · List · Board · Timeline · Dashboard · Calendar · Messages · Knowledge · + | 같은 탭(List·Board 는 앱, 나머지와 + 는 브라우저) |
 | 내 작업 제목 ▾ | Add tasks via AI · Add tasks via email · Sync/Export › | 같은 항목, 모두 브라우저(API 없음) |
 | 프로젝트 기본 필터 | 없음(완료 작업도 보임) | 같음(내 작업만 기본 Incomplete) |
@@ -91,9 +92,9 @@
 ## 셸(탑바·사이드바·레일)
 | 동작 | 웹 결과 | asana-ui |
 |---|---|---|
-| Create | Task · Project · Page · Message · Team · Portfolio · Goal · AI Teammate · Table · Invite | 같은 항목. Task 는 앱, 나머지는 브라우저(웹 대화상자) |
+| Create | Task · Project · Page · Message · Team · Portfolio · Goal · AI Teammate · Table · Invite | 같은 항목. Task·Portfolio·Goal(이름으로 만들기)은 앱, 나머지는 브라우저 |
 | 사이드바 Work "+" | New project · New portfolio | 같음(브라우저) |
-| 사이드바 프로젝트 우클릭 | Share project · Open in new tab · Copy link · Set color & icon › · Remove from starred · Add to portfolio | 같음. 새 탭·링크 복사·색은 앱, 나머지 브라우저 |
+| 사이드바 프로젝트 우클릭 | Share project · Open in new tab · Copy link · Set color & icon › · Remove from starred · Add to portfolio | 같음. 즐겨찾기 해제만 브라우저 |
 | 도움말 ? | Help & getting started 창(도움말·지원·개인정보·앱 연동·단축키·데스크톱 앱) | 같은 항목 메뉴(외부 도움말 사이트로) |
 | 프로필 아바타 | 이름·이메일, Set out of office · My organization · Invite · Profile · Settings · Add another account · Log out | 로그아웃 빼고 같음(앱은 토큰을 써서 로그아웃 개념이 없음), 모두 브라우저 |
 | 프로젝트 목록 | 비어 있는 "Untitled section" 숨김(보드는 보임) | 같음 |

@@ -90,7 +90,18 @@ fn project_menu<'a>(app: &'a App, gid: &'a str, url: String) -> Element<'a, Mess
                 }
                 grid = grid.push(r);
             }
-            column![t(l("Set color", "색 설정"), ty::SMALL, pal.text_weak, theme::regular()), grid, menu_item(app, Icon::Open, l("Set icon in browser", "아이콘은 브라우저에서"), web(), false)].spacing(8).padding(8).into()
+            // 아이콘(Asana 프로젝트 아이콘 이름)
+            let color = app.projects.get(gid).and_then(|p| p.color.clone());
+            let mut icons = column![].spacing(6);
+            let names = ["list", "board", "timeline", "calendar", "rocket", "people", "graph", "star", "bug", "light_bulb", "globe", "gear", "notebook", "computer", "check", "target", "megaphone", "chat_bubbles", "briefcase", "mountain_flag", "puzzle", "presentation", "ticket", "coins"];
+            for chunk in names.chunks(6) {
+                let mut r = row![].spacing(6);
+                for n in chunk {
+                    r = r.push(button(crate::shell::project_icon(color.as_deref(), Some(n), 24.0, 14.0, 5.0)).on_press(Message::ProjectIcon(gid.to_string(), n.to_string())).padding(2).style(widgets::ghost_style(pal, 4.0, pal.text)));
+                }
+                icons = icons.push(r);
+            }
+            column![t(l("Set color", "색 설정"), ty::SMALL, pal.text_weak, theme::regular()), grid, t(l("Set icon", "아이콘 설정"), ty::SMALL, pal.text_weak, theme::regular()), icons].spacing(8).padding(8).into()
         }
         Some(2) => column![
             t(l("Delete project?", "프로젝트를 삭제할까요?"), ty::LARGE, pal.text, theme::medium()),
@@ -109,14 +120,14 @@ fn project_menu<'a>(app: &'a App, gid: &'a str, url: String) -> Element<'a, Mess
         .padding(12)
         .into(),
         _ => column![
-            menu_item(app, Icon::Customize, l("Edit project settings", "프로젝트 설정 편집"), web(), false),
-            menu_item(app, Icon::Lock, l("Manage project permissions", "프로젝트 권한 관리"), web(), false),
+            menu_item(app, Icon::Customize, l("Edit project settings", "프로젝트 설정 편집"), Message::OpenDialog(crate::dialogs::Kind::Settings, gid.to_string()), false),
+            menu_item(app, Icon::Lock, l("Manage project permissions", "프로젝트 권한 관리"), Message::OpenDialog(crate::dialogs::Kind::Members, gid.to_string()), false),
             menu_item(app, Icon::Square, l("Set color & icon", "색과 아이콘 설정"), Message::HeaderSub(1), false),
             sep(),
             menu_item(app, Icon::Link, l("Copy project link", "프로젝트 링크 복사"), Message::CopyLink, false),
-            menu_item(app, Icon::Copy, l("Duplicate", "복제"), web(), false),
-            menu_item(app, Icon::Clipboard, l("Save as template", "템플릿으로 저장"), web(), false),
-            menu_item(app, Icon::Portfolio, l("Add to portfolio", "포트폴리오에 추가"), web(), false),
+            menu_item(app, Icon::Copy, l("Duplicate", "복제"), Message::OpenDialog(crate::dialogs::Kind::Duplicate, gid.to_string()), false),
+            menu_item(app, Icon::Clipboard, l("Save as template", "템플릿으로 저장"), Message::OpenDialog(crate::dialogs::Kind::Template, gid.to_string()), false),
+            menu_item(app, Icon::Portfolio, l("Add to portfolio", "포트폴리오에 추가"), Message::OpenDialog(crate::dialogs::Kind::Portfolio, gid.to_string()), false),
             menu_item(app, Icon::List, l("Create table from project", "프로젝트로 표 만들기"), web(), false),
             sep(),
             menu_item(app, Icon::Open, l("Import", "가져오기"), web(), false),
@@ -176,16 +187,29 @@ fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs
         .height(Length::Fixed(28.0));
     if let (Some(_), Some(url)) = (project, link.clone()) {
         title_row = title_row.push(widgets::icon_button(pal, Icon::PStar, 14.0, 24.0, Message::OpenUrl(url.clone())));
+        // 웹: 상태가 있으면 "● On track" 칩, 없으면 "Set status" — 누르면 상태 업데이트 대화상자
+        let gid = project.unwrap_or_default().to_string();
+        let status = app.projects.get(&gid).and_then(|p| p.status.clone());
+        let (dot, label) = match &status {
+            Some(st) => (crate::dialogs::status_color(app, &st.status_type), crate::dialogs::status_label(app, &st.status_type)),
+            None => (pal.text_weak, if ko { "상태 설정" } else { "Set status" }),
+        };
+        let _ = url;
         title_row = title_row.push(
-            button(row![Icon::CheckCircle.view(12.0, pal.text_weak), t(if ko { "상태 설정" } else { "Set status" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center))
-                .on_press(Message::OpenUrl(url))
-                .padding([2, 6])
+            button(row![container(space()).width(Length::Fixed(8.0)).height(Length::Fixed(8.0)).style(move |_| container::Style { background: Some(Background::Color(dot)), border: Border { radius: 4.0.into(), ..Border::default() }, ..Default::default() }), t(label, ty::SMALL, if status.is_some() { pal.text } else { pal.text_weak }, theme::regular())].spacing(6).align_y(Alignment::Center))
+                .on_press(Message::OpenDialog(crate::dialogs::Kind::Status, gid))
+                .padding([2, 8])
                 .style(widgets::ghost_style(pal, 6.0, pal.text_weak)),
         );
     }
     if let Some(url) = link {
         title_row = title_row.push(space::horizontal());
-        title_row = title_row.push(small_button(app, Icon::Share, app.s.share, Message::OpenUrl(url.clone())));
+        // 프로젝트 Share → 공유 대화상자(멤버·공개 범위), 내 작업은 브라우저
+        let share = match project {
+            Some(g) => Message::OpenDialog(crate::dialogs::Kind::Members, g.to_string()),
+            None => Message::OpenUrl(url.clone()),
+        };
+        title_row = title_row.push(small_button(app, Icon::Share, app.s.share, share));
         title_row = title_row.push(space().width(16));
         title_row = title_row.push(small_button(app, Icon::Customize, app.s.customize, Message::OpenUrl(url)));
     }

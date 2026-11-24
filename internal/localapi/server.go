@@ -41,7 +41,9 @@ const (
 	recentCompleted = 7 * 24 * time.Hour
 
 	attachmentFields = "name,host,view_url,download_url,created_at,size"
-	maxUploadBytes   = 100 << 20 // Asana: 100MB per file
+	projectFields    = "gid,name,color,icon,permalink_url,notes,due_on,start_on,owner.name,owner.photo.image_60x60,team.name," +
+		"privacy_setting,members.name,members.photo.image_60x60,current_status_update.status_type,current_status_update.title"
+	maxUploadBytes = 100 << 20 // Asana: 100MB per file
 )
 
 // Server implements the IPC contract.
@@ -147,6 +149,15 @@ func (s *Server) Handler() http.Handler {
 	v1("DELETE /v1/tasks/{gid}/rel/{rel}/{other}", s.handleTaskRelation)
 	v1("POST /v1/sections", s.handleCreateSection)
 	v1("PATCH /v1/projects/{gid}", s.handlePatchProject)
+	v1("POST /v1/projects/{gid}/members", s.handleProjectMember)
+	v1("DELETE /v1/projects/{gid}/members/{user}", s.handleProjectMember)
+	v1("POST /v1/projects/{gid}/status", s.handleProjectStatus)
+	v1("POST /v1/projects/{gid}/duplicate", s.handleProjectJob)
+	v1("POST /v1/projects/{gid}/template", s.handleProjectJob)
+	v1("GET /v1/portfolios", s.handlePortfolios)
+	v1("POST /v1/portfolios", s.handleCreatePortfolio)
+	v1("POST /v1/portfolios/{gid}/items", s.handlePortfolioItem)
+	v1("POST /v1/goals", s.handleCreateGoal)
 	v1("DELETE /v1/projects/{gid}", s.handleDeleteProject)
 	v1("PATCH /v1/sections/{gid}", s.handleRenameSection)
 	v1("DELETE /v1/sections/{gid}", s.handleDeleteSection)
@@ -396,7 +407,7 @@ func (s *Server) getProject(ctx context.Context, gid string) (*ProjectView, erro
 		var tasks []aTask
 		err := par(
 			func() error {
-				return s.ac.Get(ctx, "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {"gid,name,color,icon,permalink_url"}}, &p)
+				return s.ac.Get(ctx, "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {projectFields}}, &p)
 			},
 			func() (err error) {
 				secs, err = asana.GetAll[aRef](ctx, s.ac, "/projects/"+url.PathEscape(gid)+"/sections", url.Values{"opt_fields": {"gid,name"}}, maxListItems)
@@ -413,7 +424,19 @@ func (s *Server) getProject(ctx context.Context, gid string) (*ProjectView, erro
 		}
 		ab := s.customTypeOptions(ctx, tasks)
 		out := &ProjectView{GID: p.GID, Name: p.Name, Color: p.Color, Icon: p.Icon, PermalinkURL: p.PermalinkURL,
-			Sections: refs(secs), Tasks: make([]TaskRow, 0, len(tasks))}
+			Sections: refs(secs), Tasks: make([]TaskRow, 0, len(tasks)),
+			Notes: p.Notes, DueOn: p.DueOn, StartOn: p.StartOn, Owner: p.Owner.ref(), PrivacySetting: p.PrivacySetting, Members: []UserRef{}}
+		if p.Team != nil && p.Team.GID != "" {
+			out.Team = &Ref{GID: p.Team.GID, Name: p.Team.Name}
+		}
+		for _, m := range p.Members {
+			if u := m.ref(); u != nil {
+				out.Members = append(out.Members, *u)
+			}
+		}
+		if p.CurrentStatus != nil && p.CurrentStatus.StatusType != "" {
+			out.Status = &Status{Type: p.CurrentStatus.StatusType, Title: p.CurrentStatus.Title}
+		}
 		for _, t := range tasks {
 			out.Tasks = append(out.Tasks, toRow(t, sectionIn(t, gid), ab))
 		}
@@ -1054,6 +1077,13 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Color    *string `json:"color"`
 		Archived *bool   `json:"archived"`
+		Name     *string `json:"name"`
+		Notes    *string `json:"notes"`
+		DueOn    *string `json:"due_on"`   // "" = 지움
+		StartOn  *string `json:"start_on"` // "" = 지움
+		Owner    *string `json:"owner"`    // 사용자 gid
+		Icon     *string `json:"icon"`
+		Privacy  *string `json:"privacy_setting"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		badRequest(w, "invalid JSON body")
@@ -1070,6 +1100,40 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 	if body.Archived != nil {
 		data["archived"] = *body.Archived
 	}
+	if body.Name != nil {
+		if strings.TrimSpace(*body.Name) == "" {
+			badRequest(w, "name must not be empty")
+			return
+		}
+		data["name"] = *body.Name
+	}
+	if body.Notes != nil {
+		data["notes"] = *body.Notes
+	}
+	for k, v := range map[string]*string{"due_on": body.DueOn, "start_on": body.StartOn} {
+		if v != nil {
+			if *v == "" {
+				data[k] = nil
+			} else {
+				data[k] = *v
+			}
+		}
+	}
+	if body.Owner != nil {
+		data["owner"] = *body.Owner
+	}
+	if body.Icon != nil {
+		data["icon"] = *body.Icon
+	}
+	if body.Privacy != nil {
+		switch *body.Privacy {
+		case "public_to_workspace", "private_to_team", "private":
+			data["privacy_setting"] = *body.Privacy
+		default:
+			badRequest(w, "privacy_setting must be public_to_workspace, private_to_team or private")
+			return
+		}
+	}
 	if len(data) == 0 {
 		badRequest(w, "no fields to update")
 		return
@@ -1078,6 +1142,221 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 	s.project.Invalidate(gid)
 	s.sidebar.InvalidateAll()
 	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleProjectMember adds (POST {gid}) or removes (DELETE …/{user}) a project member: addMembers / removeMembers.
+func (s *Server) handleProjectMember(w http.ResponseWriter, r *http.Request) {
+	gid, user, op := r.PathValue("gid"), r.PathValue("user"), "removeMembers"
+	if r.Method == http.MethodPost {
+		var body struct {
+			GID string `json:"gid"`
+		}
+		if err := decodeBody(r, &body); err != nil || body.GID == "" {
+			badRequest(w, "gid is required")
+			return
+		}
+		user, op = body.GID, "addMembers"
+	}
+	err := s.ac.Post(r.Context(), "/projects/"+url.PathEscape(gid)+"/"+op, url.Values{"opt_fields": {"gid"}}, map[string]any{"members": []string{user}}, nil)
+	s.project.Invalidate(gid)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// handleProjectStatus posts a status update: POST /status_updates {parent, status_type, title, text}.
+func (s *Server) handleProjectStatus(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	var body struct {
+		Type  string `json:"status_type"`
+		Title string `json:"title"`
+		Text  string `json:"text"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		badRequest(w, "invalid JSON body")
+		return
+	}
+	switch body.Type {
+	case "on_track", "at_risk", "off_track", "on_hold", "complete":
+	default:
+		badRequest(w, "status_type must be on_track, at_risk, off_track, on_hold or complete")
+		return
+	}
+	if strings.TrimSpace(body.Title) == "" {
+		badRequest(w, "title is required")
+		return
+	}
+	err := s.ac.Post(r.Context(), "/status_updates", url.Values{"opt_fields": {"gid"}},
+		map[string]any{"parent": gid, "status_type": body.Type, "title": body.Title, "text": body.Text}, nil)
+	s.project.Invalidate(gid)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// waitJob polls /jobs/{gid} (same backoff/timeout as task duplicate) until it succeeds, returning the gid in field.
+func (s *Server) waitJob(ctx context.Context, jobGID, status, field string) (string, int, error) {
+	pctx, cancel := context.WithTimeout(ctx, s.dupTimeout)
+	defer cancel()
+	wait := s.dupBackoff
+	q := url.Values{"opt_fields": {"status," + field + ".gid"}}
+	result := ""
+	for status != "succeeded" || result == "" {
+		if status == "failed" {
+			return "", http.StatusBadGateway, errors.New("job failed")
+		}
+		select {
+		case <-time.After(wait):
+		case <-pctx.Done():
+			if ctx.Err() != nil {
+				return "", 0, ctx.Err()
+			}
+			return "", http.StatusGatewayTimeout, errors.New("job timed out")
+		}
+		if wait = wait * 3 / 2; wait > dupBackoffMax {
+			wait = dupBackoffMax
+		}
+		var job map[string]json.RawMessage
+		if err := s.ac.Get(pctx, "/jobs/"+url.PathEscape(jobGID), q, &job); err != nil {
+			return "", 0, err
+		}
+		_ = json.Unmarshal(job["status"], &status)
+		var ref aRef
+		if json.Unmarshal(job[field], &ref) == nil {
+			result = ref.GID
+		}
+	}
+	return result, 0, nil
+}
+
+// handleProjectJob duplicates a project (…/duplicate {name}) or saves it as a template (…/template {name}) and waits for the job.
+func (s *Server) handleProjectJob(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := decodeBody(r, &body); err != nil || strings.TrimSpace(body.Name) == "" {
+		badRequest(w, "name is required")
+		return
+	}
+	ctx := r.Context()
+	op, field, data := "duplicate", "new_project", map[string]any{"name": body.Name,
+		"include": []string{"members", "notes", "task_notes", "task_assignee", "task_subtasks", "task_attachments", "task_dates", "task_dependencies", "task_followers", "task_tags", "task_projects"}}
+	if strings.HasSuffix(r.URL.Path, "/template") {
+		var p aProject
+		if err := s.ac.Get(ctx, "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {"team.gid"}}, &p); err != nil {
+			writeErr(w, err)
+			return
+		}
+		op, field, data = "saveAsTemplate", "new_project_template", map[string]any{"name": body.Name, "public": false}
+		if p.Team != nil && p.Team.GID != "" {
+			data["team"] = p.Team.GID
+		} else {
+			ws, err := s.defaultWorkspace(ctx)
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			data["workspace"] = ws
+		}
+	}
+	var job struct {
+		GID    string `json:"gid"`
+		Status string `json:"status"`
+	}
+	if err := s.ac.Post(ctx, "/projects/"+url.PathEscape(gid)+"/"+op, url.Values{"opt_fields": {"gid,status"}}, data, &job); err != nil {
+		writeErr(w, err)
+		return
+	}
+	newGID, code, err := s.waitJob(ctx, job.GID, job.Status, field)
+	s.sidebar.InvalidateAll()
+	if err != nil {
+		if code != 0 {
+			writeJSON(w, code, errBody{err.Error(), code})
+		} else {
+			writeErr(w, err)
+		}
+		return
+	}
+	writeJSON(w, 200, Ref{GID: newGID, Name: body.Name})
+}
+
+// handlePortfolios lists my portfolios (for "Add to portfolio"): GET /portfolios?workspace&owner=me.
+func (s *Server) handlePortfolios(w http.ResponseWriter, r *http.Request) {
+	ws, err := s.workspaceFor(r.Context(), r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var raw []aRef
+	if err := s.ac.Get(r.Context(), "/portfolios", url.Values{"workspace": {ws}, "owner": {"me"}, "limit": {"100"}, "opt_fields": {"name"}}, &raw); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"portfolios": refs(raw)})
+}
+
+func (s *Server) handleCreatePortfolio(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Workspace string `json:"workspace"`
+		Name      string `json:"name"`
+	}
+	if err := decodeBody(r, &body); err != nil || strings.TrimSpace(body.Name) == "" {
+		badRequest(w, "name is required")
+		return
+	}
+	s.createIn(w, r, "/portfolios", body.Workspace, map[string]any{"name": body.Name})
+}
+
+func (s *Server) handleCreateGoal(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Workspace string `json:"workspace"`
+		Name      string `json:"name"`
+	}
+	if err := decodeBody(r, &body); err != nil || strings.TrimSpace(body.Name) == "" {
+		badRequest(w, "name is required")
+		return
+	}
+	s.createIn(w, r, "/goals", body.Workspace, map[string]any{"name": body.Name})
+}
+
+// createIn POSTs data (+workspace) to path and returns {gid, name}.
+func (s *Server) createIn(w http.ResponseWriter, r *http.Request, path, ws string, data map[string]any) {
+	ctx := r.Context()
+	if ws == "" {
+		var err error
+		if ws, err = s.defaultWorkspace(ctx); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	data["workspace"] = ws
+	var out aRef
+	if err := s.ac.Post(ctx, path, url.Values{"opt_fields": {"gid,name"}}, data, &out); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, Ref{GID: out.GID, Name: out.Name})
+}
+
+// handlePortfolioItem adds a project to a portfolio: POST /portfolios/{gid}/addItem {item}.
+func (s *Server) handlePortfolioItem(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		GID string `json:"gid"`
+	}
+	if err := decodeBody(r, &body); err != nil || body.GID == "" {
+		badRequest(w, "gid is required")
+		return
+	}
+	if err := s.ac.Post(r.Context(), "/portfolios/"+url.PathEscape(r.PathValue("gid"))+"/addItem", nil, map[string]any{"item": body.GID}, nil); err != nil {
 		writeErr(w, err)
 		return
 	}

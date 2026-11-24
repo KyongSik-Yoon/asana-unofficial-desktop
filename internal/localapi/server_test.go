@@ -194,6 +194,26 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 	})
 	mux.HandleFunc("DELETE /projects/p1", func(w http.ResponseWriter, r *http.Request) { data(w, `{}`) })
 	mux.HandleFunc("GET /tasks/t2", func(w http.ResponseWriter, r *http.Request) { data(w, `{"gid":"t2","projects":[]}`) })
+	post := func(path, reply string) {
+		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			f.mu.Lock()
+			f.posts = append(f.posts, r.URL.Path+" "+string(b))
+			f.mu.Unlock()
+			data(w, reply)
+		})
+	}
+	post("/projects/p1/addMembers", `{"gid":"p1"}`)
+	post("/projects/p1/removeMembers", `{"gid":"p1"}`)
+	post("/status_updates", `{"gid":"su1"}`)
+	post("/projects/p1/duplicate", `{"gid":"pj1","status":"in_progress"}`)
+	post("/portfolios", `{"gid":"pf9","name":"PF"}`)
+	post("/goals", `{"gid":"g9","name":"Goal"}`)
+	post("/portfolios/pf1/addItem", `{}`)
+	mux.HandleFunc("GET /jobs/pj1", func(w http.ResponseWriter, r *http.Request) {
+		data(w, `{"gid":"pj1","status":"succeeded","new_project":{"gid":"p2"}}`)
+	})
+	mux.HandleFunc("GET /portfolios", func(w http.ResponseWriter, r *http.Request) { data(w, `[{"gid":"pf1","name":"Mine"}]`) })
 	mux.HandleFunc("POST /sections/s2/addTask", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -1008,6 +1028,51 @@ func TestPatchDeleteProject(t *testing.T) {
 	defer f.mu.Unlock()
 	if strings.Join(f.puts, "\n") != `/projects/p1 {"data":{"color":"dark-green"}}`+"\n"+`/projects/p1 {"data":{"archived":true}}` {
 		t.Fatalf("puts %q", f.puts)
+	}
+}
+
+func TestProjectSettingsMembersStatusJobsPortfolios(t *testing.T) {
+	f, srv, api := newTestServer(t)
+	srv.dupBackoff = 5 * time.Millisecond
+	steps := []struct{ method, path, body, want string }{
+		{"PATCH", "/v1/projects/p1", `{"name":"N","notes":"D","due_on":"","owner":"u2","icon":"rocket","privacy_setting":"private"}`, `"ok":true`},
+		{"POST", "/v1/projects/p1/members", `{"gid":"u2"}`, `"ok":true`},
+		{"DELETE", "/v1/projects/p1/members/u2", "", `"ok":true`},
+		{"POST", "/v1/projects/p1/status", `{"status_type":"at_risk","title":"T","text":"x"}`, `"ok":true`},
+		{"POST", "/v1/projects/p1/duplicate", `{"name":"Copy"}`, `"gid":"p2"`},
+		{"GET", "/v1/portfolios?workspace=w1", "", `"Mine"`},
+		{"POST", "/v1/portfolios/pf1/items", `{"gid":"p1"}`, `"ok":true`},
+		{"POST", "/v1/portfolios", `{"workspace":"w1","name":"PF"}`, `"gid":"pf9"`},
+		{"POST", "/v1/goals", `{"workspace":"w1","name":"Goal"}`, `"gid":"g9"`},
+	}
+	for _, st := range steps {
+		code, b := doReq(t, st.method, api.URL+st.path, st.body)
+		if code != 200 || !strings.Contains(b, st.want) {
+			t.Fatalf("%s %s: %d %s", st.method, st.path, code, b)
+		}
+	}
+	for _, bad := range []struct{ path, body string }{
+		{"/v1/projects/p1/status", `{"status_type":"meh","title":"T"}`},
+		{"/v1/projects/p1/status", `{"status_type":"on_track","title":""}`},
+		{"/v1/projects/p1/duplicate", `{"name":" "}`},
+	} {
+		if code, _ := doReq(t, "POST", api.URL+bad.path, bad.body); code != 400 {
+			t.Fatalf("%s %s must be 400", bad.path, bad.body)
+		}
+	}
+	if code, _ := doReq(t, "PATCH", api.URL+"/v1/projects/p1", `{"privacy_setting":"secret"}`); code != 400 {
+		t.Fatalf("bad privacy must be 400")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	joined := strings.Join(f.posts, "\n")
+	for _, w := range []string{`/projects/p1/addMembers {"data":{"members":["u2"]}}`, `/status_updates {"data":{"parent":"p1","status_type":"at_risk","text":"x","title":"T"}}`, `/portfolios/pf1/addItem {"data":{"item":"p1"}}`} {
+		if !strings.Contains(joined, w) {
+			t.Fatalf("missing %s in %s", w, joined)
+		}
+	}
+	if !strings.Contains(strings.Join(f.puts, "\n"), `"due_on":null`) {
+		t.Fatalf("due_on clear: %q", f.puts)
 	}
 }
 

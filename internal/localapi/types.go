@@ -164,6 +164,21 @@ type ProjectView struct {
 	Sections     []Ref     `json:"sections"`
 	Tasks        []TaskRow `json:"tasks"`
 	PermalinkURL string    `json:"permalink_url"`
+	// 프로젝트 설정·권한·상태(웹 "Edit project settings"·"Share"·"Set status")
+	Notes          string    `json:"notes"`
+	DueOn          *string   `json:"due_on"`
+	StartOn        *string   `json:"start_on"`
+	Owner          *UserRef  `json:"owner"`
+	Team           *Ref      `json:"team"`
+	PrivacySetting string    `json:"privacy_setting"`
+	Members        []UserRef `json:"members"`
+	Status         *Status   `json:"status"`
+}
+
+// Status is the project's current status update (status_type: on_track|at_risk|off_track|on_hold|complete).
+type Status struct {
+	Type  string `json:"status_type"`
+	Title string `json:"title"`
 }
 
 // ---- raw Asana shapes ----
@@ -196,11 +211,22 @@ type aRef struct {
 }
 
 type aProject struct {
-	GID          string  `json:"gid"`
-	Name         string  `json:"name"`
-	Color        *string `json:"color"`
-	Icon         *string `json:"icon"`
-	PermalinkURL string  `json:"permalink_url"`
+	GID            string  `json:"gid"`
+	Name           string  `json:"name"`
+	Color          *string `json:"color"`
+	Icon           *string `json:"icon"`
+	PermalinkURL   string  `json:"permalink_url"`
+	Notes          string  `json:"notes"`
+	DueOn          *string `json:"due_on"`
+	StartOn        *string `json:"start_on"`
+	Owner          *aUser  `json:"owner"`
+	Team           *aRef   `json:"team"`
+	PrivacySetting string  `json:"privacy_setting"`
+	Members        []aUser `json:"members"`
+	CurrentStatus  *struct {
+		StatusType string `json:"status_type"`
+		Title      string `json:"title"`
+	} `json:"current_status_update"`
 }
 
 func (p aProject) ref() ProjectRef {

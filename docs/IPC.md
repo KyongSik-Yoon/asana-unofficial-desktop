@@ -46,13 +46,18 @@ Notification { gid, created_at, is_read, created_by: UserRef|null, story_resourc
 | GET /v1/sidebar?workspace= | `{favorites:[ProjectRef], projects:[ProjectRef], teams:[Ref]}` (projects = 내가 속한 팀들의 비보관 프로젝트, 최대 50) |
 | GET /v1/my-tasks?workspace= | `{list_gid, sections:[Ref], tasks:[TaskRow]}` (미완료 + 최근 완료) |
 | GET /v1/assigned-by-me?workspace= | `{tasks:[TaskRow]}` — 내가 배정한 작업(홈 위젯). 업스트림 검색 `GET /workspaces/{ws}/tasks/search?assigned_by.any=me`(유료 요금제 전용, 아니면 402 전달), 미완료 50 + 최근 7일 완료 20 을 병렬로. 60초 캐시, 작업 변경 시 무효화 |
+| GET /v1/projects/{gid} | (아래 행) + 프로젝트 설정용 `notes, due_on, start_on, owner: UserRef, team: Ref, privacy_setting, members: [UserRef], status: {status_type, title}\|null` |
 | GET /v1/projects/{gid} | `{gid, name, color, icon, sections:[Ref], tasks:[TaskRow], permalink_url}` |
 | GET /v1/tasks/{gid} | TaskDetail |
 | PATCH /v1/tasks/{gid} | body `{completed?, name?, notes?, due_on?, due_at?, start_on?, assignee?, liked?, resource_subtype?, approval_status?, html_notes?}` (html_notes: 서식 있는 설명 전체, `<body>…</body>` 아니면 400; resource_subtype: default_task\|milestone\|approval — 웹 "Convert to"; approval_status: pending\|approved\|rejected\|changes_requested — 그 밖은 400) (due_on/due_at/start_on "" = 지움; due_at 은 RFC3339, 아니면 400; assignee "me" \| "" = 해제 \| user gid; liked: bool — Asana `liked` 는 PUT /tasks 에서 쓰기 가능) → TaskDetail |
 | DELETE /v1/tasks/{gid} | → `{ok:true}` (캐시 무효화) |
 | POST /v1/tasks | body `{workspace, name, section_gid?, project_gid?, assignee_me: bool, insert_after?, insert_before?, resource_subtype?}` → TaskRow (resource_subtype: "default_task"\|"approval"\|"milestone", 그 밖은 400; insert_* 는 task gid, section_gid 필수·서로 배타, 위반 시 400; 생성 후 POST /sections/{section_gid}/addTask 로 위치 지정) |
 | POST /v1/sections | body `{project_gid, name, insert_before?, insert_after?}`(섹션 gid, 서로 배타) → Ref. 업스트림 `POST /projects/{project_gid}/sections`. 내 작업 목록 gid 도 프로젝트라 같이 쓴다. my-tasks/project 캐시 무효화 |
-| PATCH /v1/projects/{gid} | body `{color?, archived?}`(color: none\|dark-*\|light-* 의 Asana 색 이름, 그 밖은 400; 비면 400) → `{ok}`. 업스트림 `PUT /projects/{gid}`. 프로젝트·사이드바 캐시 무효화 |
+| PATCH /v1/projects/{gid} | body `{color?, archived?, name?, notes?, due_on?, start_on?, owner?, icon?, privacy_setting?}`(color: none\|dark-*\|light-*; due_on/start_on "" = 지움; privacy: public_to_workspace\|private_to_team\|private; 이름 빈 값·모르는 값·빈 body 는 400) → `{ok}`. 업스트림 `PUT /projects/{gid}`. 프로젝트·사이드바 캐시 무효화 |
+| POST /v1/projects/{gid}/members · DELETE …/members/{user} | body `{gid}` → `{ok}`. 업스트림 addMembers / removeMembers `{members:[gid]}` |
+| POST /v1/projects/{gid}/status | body `{status_type, title, text?}`(on_track\|at_risk\|off_track\|on_hold\|complete, title 필수) → `{ok}`. 업스트림 `POST /status_updates {parent,…}` |
+| POST /v1/projects/{gid}/duplicate · …/template | body `{name}` → Ref(새 프로젝트·템플릿). 업스트림 `POST /projects/{gid}/duplicate`(멤버·설명·작업 내용 포함) · `saveAsTemplate {name, team\|workspace, public:false}` → Job 폴링(작업 복제와 같은 백오프·시간 제한) |
+| GET /v1/portfolios?workspace= · POST /v1/portfolios · POST /v1/portfolios/{gid}/items · POST /v1/goals | 내 포트폴리오 목록 `{portfolios:[Ref]}` · 만들기 `{name}`→Ref · 프로젝트 넣기 `{gid}`(addItem) · 목표 만들기 `{name}`→Ref |
 | DELETE /v1/projects/{gid} | → `{ok}`. 업스트림 `DELETE /projects/{gid}`. 프로젝트·사이드바·내 작업 캐시 무효화 |
 | PATCH /v1/sections/{gid} | body `{name}`(비면 400) → `{ok}`. 업스트림 `PUT /sections/{gid}`. 캐시 무효화 |
 | DELETE /v1/sections/{gid} | → `{ok}`. Asana 는 빈 섹션만 지운다(마지막 섹션도 불가) — 업스트림 4xx 를 그대로 전달. 캐시 무효화 |
