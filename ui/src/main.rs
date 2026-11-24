@@ -16,6 +16,7 @@ mod popover;
 mod bulk;
 mod ctxmenu;
 mod dialogs;
+mod export;
 mod search;
 mod shell;
 mod session;
@@ -513,6 +514,11 @@ pub enum Message {
     StartAddTop(String),
     PaneMenu(bool),
     HeaderMenu(bool),
+    /// 지금 목록을 CSV 로 저장(포털 저장 창) / 인쇄용 화면으로 열기, 작업 인쇄
+    ExportCsv,
+    PrintList,
+    PrintTask(String),
+    Exported(Result<Option<String>, String>),
     OpenDialog(dialogs::Kind, String),
     DialogClose,
     DialogName(String),
@@ -1675,6 +1681,39 @@ impl App {
                     p.icon = Some(icon.clone());
                 }
                 Task::perform(ipc::patch_project(gid, serde_json::json!({ "icon": icon })), |r| Message::ProjectDone(false, r))
+            }
+            Message::ExportCsv => {
+                self.header_menu = None;
+                let Some(list) = self.current_list() else { return Task::none() };
+                let csv = export::list_csv(self, list);
+                let name = format!("{}.csv", if list.name.is_empty() { "My tasks".to_string() } else { list.name.clone() });
+                Task::perform(ipc::save_file(name, csv.into_bytes()), Message::Exported)
+            }
+            Message::Exported(r) => {
+                match r {
+                    Ok(Some(p)) => self.toast = Some(p),
+                    Ok(None) => {}
+                    Err(e) => self.toast = Some(e),
+                }
+                Task::none()
+            }
+            Message::PrintList => {
+                self.header_menu = None;
+                let Some(list) = self.current_list() else { return Task::none() };
+                let title = if list.name.is_empty() { "My tasks".to_string() } else { list.name.clone() };
+                if let Err(e) = export::open_print(&title, &export::list_html(self, list, &title)) {
+                    self.toast = Some(e);
+                }
+                Task::none()
+            }
+            Message::PrintTask(gid) => {
+                self.pane_menu = false;
+                if let Some(d) = self.details.get(&gid)
+                    && let Err(e) = export::open_print(&d.row.name, &export::task_html(d))
+                {
+                    self.toast = Some(e);
+                }
+                Task::none()
             }
             Message::HeaderMenu(open) => {
                 self.header_menu = open.then_some(0);

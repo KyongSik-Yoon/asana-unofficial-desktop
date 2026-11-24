@@ -248,7 +248,7 @@ fn task_menu<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     col = col
         .push(item(Icon::Open, "Convert to project", "프로젝트로 변환", &[], web.clone(), false))
         .push(item(Icon::Copy, "Duplicate task", "작업 복제", &[], Message::CtxDuplicate(g.clone()), false))
-        .push(item(Icon::Open, "Print", "인쇄", &[], web.clone(), false));
+        .push(item(Icon::Clipboard, "Print", "인쇄", &[], Message::PrintTask(g.clone()), false));
     if d.memberships.is_empty() {
         let ws = app.me.as_ref().map(|m| m.workspace.name.clone()).unwrap_or_default();
         let label = if ko { "조직에 공개".to_string() } else { format!("Make public to {ws}") };

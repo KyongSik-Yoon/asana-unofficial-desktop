@@ -1210,3 +1210,23 @@ fn follow_up_task_dialog() {
     let msgs = press(&app, "Create task");
     assert!(msgs.iter().any(|m| matches!(m, Message::DialogSubmit)), "{msgs:?}");
 }
+
+#[test]
+fn export_csv_follows_visible_order_and_print_html() {
+    let mut app = fixture();
+    if let Some(l) = app.my_tasks.as_mut() {
+        l.tasks[1].completed = true;
+        l.tasks[0].name = "Write, spec".into();
+    }
+    let csv = crate::export::list_csv(&app, app.my_tasks.as_ref().unwrap());
+    let lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(lines[0], "Task ID,Name,Section/Column,Assignee,Due Date,Completed At,Projects,Notes Link");
+    assert_eq!(lines.len(), 3, "completed task hidden by default filter: {csv}");
+    assert!(lines[1].starts_with("t1,\"Write, spec\",Recently assigned,"), "{}", lines[1]);
+    let html = crate::export::list_html(&app, app.my_tasks.as_ref().unwrap(), "My tasks");
+    assert!(html.contains("<h2>Recently assigned</h2>") && html.contains("print()"));
+    // 메뉴에서 CSV·인쇄
+    let _ = app.update(Message::HeaderMenu(true));
+    let mut ui = sim(&app);
+    assert!(ui.find("Export CSV").is_ok() && ui.find("Print").is_ok());
+}

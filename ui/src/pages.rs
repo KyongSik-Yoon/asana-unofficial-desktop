@@ -103,6 +103,14 @@ fn project_menu<'a>(app: &'a App, gid: &'a str, url: String) -> Element<'a, Mess
             }
             column![t(l("Set color", "색 설정"), ty::SMALL, pal.text_weak, theme::regular()), grid, t(l("Set icon", "아이콘 설정"), ty::SMALL, pal.text_weak, theme::regular()), icons].spacing(8).padding(8).into()
         }
+        // Export or sync ›: CSV·인쇄는 앱에서(지금 보이는 목록), 시트 동기화 등은 브라우저
+        Some(3) => column![
+            menu_item(app, Icon::List, l("CSV", "CSV 로 저장"), Message::ExportCsv, false),
+            menu_item(app, Icon::Clipboard, l("Print", "인쇄"), Message::PrintList, false),
+            menu_item(app, Icon::Open, l("Sync to sheets & more", "시트 동기화 등(브라우저)"), web(), false),
+        ]
+        .padding(4)
+        .into(),
         Some(2) => column![
             t(l("Delete project?", "프로젝트를 삭제할까요?"), ty::LARGE, pal.text, theme::medium()),
             t(l("Unassigned tasks that are only in this project are deleted too.", "이 프로젝트에만 있는 담당자 없는 작업도 함께 삭제됩니다."), ty::SMALL, pal.text_weak, theme::regular()),
@@ -131,7 +139,7 @@ fn project_menu<'a>(app: &'a App, gid: &'a str, url: String) -> Element<'a, Mess
             menu_item(app, Icon::List, l("Create table from project", "프로젝트로 표 만들기"), web(), false),
             sep(),
             menu_item(app, Icon::Open, l("Import", "가져오기"), web(), false),
-            menu_item(app, Icon::Open, l("Export or sync", "내보내기·동기화"), web(), false),
+            menu_item(app, Icon::Open, l("Export or sync", "내보내기·동기화"), Message::HeaderSub(3), false),
             sep(),
             menu_item(app, Icon::Folder, l("Archive", "보관"), Message::ArchiveProject(gid.to_string()), false),
             menu_item(app, Icon::Trash, l("Delete project", "프로젝트 삭제"), Message::HeaderSub(2), true),
@@ -150,6 +158,8 @@ fn my_tasks_menu<'a>(app: &'a App, url: String) -> Element<'a, Message> {
         column![
             menu_item(app, Icon::ModeAgents, l("Add tasks via AI", "AI 로 작업 추가"), Message::OpenUrl(url.clone()), false),
             menu_item(app, Icon::Comment2, l("Add tasks via email", "이메일로 작업 추가"), Message::OpenUrl(url.clone()), false),
+            menu_item(app, Icon::List, l("Export CSV", "CSV 로 저장"), Message::ExportCsv, false),
+            menu_item(app, Icon::Clipboard, l("Print", "인쇄"), Message::PrintList, false),
             menu_item(app, Icon::Refresh, l("Sync/Export", "동기화·내보내기"), Message::OpenUrl(url), false),
         ]
         .padding(4),

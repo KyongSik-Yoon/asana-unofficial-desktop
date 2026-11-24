@@ -659,6 +659,14 @@ pub async fn delete_attachment(gid: String, task: String) -> Result<(), String> 
     request("DELETE", &format!("/v1/attachments/{}?task={}", enc(&gid), enc(&task)), None).await.map(|_| ())
 }
 
+/// xdg 데스크톱 포털 저장 대화상자 → 고른 경로에 쓴다(취소면 Ok(None))
+pub async fn save_file(default_name: String, content: Vec<u8>) -> Result<Option<String>, String> {
+    let Some(f) = rfd::AsyncFileDialog::new().set_file_name(&default_name).save_file().await else { return Ok(None) };
+    let path = f.path().to_path_buf();
+    std::fs::write(&path, content).map_err(|e| e.to_string())?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 /// xdg 데스크톱 포털 파일 선택기(여러 개)
 pub async fn pick_files() -> Vec<String> {
     rfd::AsyncFileDialog::new().pick_files().await.unwrap_or_default().into_iter().map(|f| f.path().to_string_lossy().into_owned()).collect()

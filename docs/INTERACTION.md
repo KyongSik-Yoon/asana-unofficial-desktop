@@ -42,7 +42,7 @@
 | ⋯ 메뉴, 아래 줄 | ⋯: AI("Work with Dash")·Copy as Markdown / 아래 줄: + · 이모지 · @ · Appreciations(원 안의 별), 오른쪽 "N people will be notified" | ⋯ 는 복사만(AI 없음). "+" 는 파일 첨부, "@" 는 멘션 시작. 이모지·Appreciations 는 아직 동작 없음 |
 | 서식 있는 설명 | 서식대로 보이고, 누르면 그 자리에서 서식 편집 | 서식대로 그려 두고, 누르면 표시 문법(`**굵게**`·`# 제목`·`- 목록`·`> 인용`·`[글](주소)`·`@이름`·`---`) 편집기로 바뀐다. 저장하면 html_notes 로 되돌린다(멘션·작업 링크 유지). "브라우저에서 서식 편집" 링크는 선택. 표·이미지·여러 단계 목록·강조·h3 이 있으면 되돌릴 때 잃으므로 읽기 전용 + 브라우저 편집 |
 | 패널 툴바 좋아요 | 누르면 좋아요, 파란 꽉 찬 엄지 | 같음 |
-| 패널 툴바 ⋯ | Add to projects(Tab P)·Add subtask(Tab S)·Add tags(Tab T)·Attach files·Create follow-up task·Merge duplicate tasks·Summarize·Draft subtasks·Convert to ›·Duplicate task·Print·Make public·Delete task(Tab Bksp) | 같은 항목. 하위 작업 추가·변환(작업·마일스톤·승인)·복제·삭제·후속 작업(Shift Tab F, 웹과 같은 창: 제목 "Follow up on …"·설명에 원래 작업 링크)은 앱에서, 중복 병합·AI·인쇄·공개 전환은 브라우저 |
+| 패널 툴바 ⋯ | Add to projects(Tab P)·Add subtask(Tab S)·Add tags(Tab T)·Attach files·Create follow-up task·Merge duplicate tasks·Summarize·Draft subtasks·Convert to ›·Duplicate task·Print·Make public·Delete task(Tab Bksp) | 같은 항목. 하위 작업 추가·변환(작업·마일스톤·승인)·복제·삭제·후속 작업(Shift Tab F, 웹과 같은 창: 제목 "Follow up on …"·설명에 원래 작업 링크)은 앱에서, 인쇄(인쇄용 화면)는 앱, 중복 병합·AI·공개 전환은 브라우저 |
 | 비공개 안내 띠 | 프로젝트 없는 작업: "This task(milestone/approval) is private to you." + Make public | 같음(Make public 은 브라우저 — 공개 전환 API 없음) |
 | 승인 작업 | Mark complete 대신 Approve · Request changes · Reject, 고른 것은 "Approved/Changes requested/Rejected" 색 바탕 | 같음(다시 누르면 pending) |
 | 마일스톤 | 제목 위 "◇ Milestone" | 같음 |
@@ -82,11 +82,11 @@
 | 보드 카드 | 담당자 아바타(없으면 빈 아바타), 마우스를 올리면 연필(이름 바꾸기)·마감일·좋아요 | 같음(빈 아바타 → 담당자 고르기, 마감일 → 날짜 팝오버, 연필 → 그 자리 이름 바꾸기, Enter 는 저장만) |
 | 보드 카드의 프로젝트 칩 | 프로젝트 보드에서는 그 프로젝트 칩을 숨김 | 같음 |
 | 보드 열 머리글 | 마우스를 올리면 ⇤(열 접기) · + · ⋯, 이름을 누르면 이름 바꾸기, 접은 열은 좁은 세로 띠 | 같음(⋯ 메뉴는 목록 섹션 메뉴와 같은 항목, 문구만 "열") |
-| 프로젝트 제목 ▾ | Edit project settings · Manage permissions · Set color & icon › · Copy project link · Duplicate · Save as template · Add to portfolio · Create table · Import › · Export or sync › · Archive · Delete project | 같은 항목. 설정(이름·소유자·마감일·설명)·권한(멤버·공개 범위)·색과 아이콘·링크 복사·복제(끝나면 새 프로젝트로)·템플릿 저장·포트폴리오 추가·보관·삭제는 앱 대화상자로, 표 만들기·가져오기·내보내기와 설정의 의존 관계·일정·알림 탭은 브라우저 |
+| 프로젝트 제목 ▾ | Edit project settings · Manage permissions · Set color & icon › · Copy project link · Duplicate · Save as template · Add to portfolio · Create table · Import › · Export or sync › · Archive · Delete project | 같은 항목. 설정(이름·소유자·마감일·설명)·권한(멤버·공개 범위)·색과 아이콘·링크 복사·복제(끝나면 새 프로젝트로)·템플릿 저장·포트폴리오 추가·보관·삭제는 앱 대화상자로, Export or sync › 의 CSV 저장(포털 저장 창)·인쇄(인쇄용 화면을 브라우저 인쇄 창으로)는 앱, 표 만들기·가져오기·시트 동기화와 설정의 의존 관계·일정·알림 탭은 브라우저 |
 | 제목 옆 ☆ · 상태 | 즐겨찾기 · "● On track" 칩(없으면 Set status) → 상태 업데이트 | 상태 칩·상태 업데이트 대화상자(5가지 상태·제목·요약)는 앱, ☆ 는 브라우저(즐겨찾기 API 없음) |
 | Share | 멤버·초대·볼 수 있는 사람 | 공유 대화상자(멤버 추가·빼기, 공개 범위 나만·팀·워크스페이스) |
 | 보기 탭 | Overview · List · Board · Timeline · Dashboard · Calendar · Messages · Knowledge · + | 같은 탭(List·Board 는 앱, 나머지와 + 는 브라우저) |
-| 내 작업 제목 ▾ | Add tasks via AI · Add tasks via email · Sync/Export › | 같은 항목, 모두 브라우저(API 없음) |
+| 내 작업 제목 ▾ | Add tasks via AI · Add tasks via email · Sync/Export › | 같은 항목 + 앱의 CSV 저장·인쇄, 나머지는 브라우저(API 없음) |
 | 프로젝트 기본 필터 | 없음(완료 작업도 보임) | 같음(내 작업만 기본 Incomplete) |
 
 ## 셸(탑바·사이드바·레일)
