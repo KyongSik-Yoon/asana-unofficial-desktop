@@ -1317,3 +1317,19 @@ fn local_star_and_inbox_archive_bookmark() {
     let mut ui = sim(&app);
     assert!(ui.find("Task B").is_ok());
 }
+
+#[test]
+fn row_counts_comments_open_subtasks_attachments() {
+    let mut app = fixture();
+    if let Some(l) = app.my_tasks.as_mut() {
+        l.tasks[0].num_subtasks = 3;
+        l.tasks[1].num_subtasks = 2;
+    }
+    let mut m = std::collections::HashMap::new();
+    m.insert("t1".to_string(), crate::ipc::Counts { comments: 4, attachments: 8, open_subtasks: 2 });
+    m.insert("t2".to_string(), crate::ipc::Counts { comments: 0, attachments: 0, open_subtasks: 0 });
+    let _ = app.update(Message::CountsLoaded(Ok(m)));
+    let mut ui = sim(&app);
+    assert!(ui.find("4").is_ok() && ui.find("8").is_ok() && ui.find("2").is_ok(), "comments, attachments, open subtasks");
+    assert!(ui.find("3").is_err(), "API subtask count (incl. completed) replaced by open count");
+}

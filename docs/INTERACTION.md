@@ -26,8 +26,7 @@
 | 섹션 ⋯ 메뉴 | Add automation to section › · Rename section · Add section ›(위·아래) · Duplicate section · Expand or collapse groups › · Hide all empty groups · Delete section(빈 섹션만, 기본 섹션은 비활성) | 같은 항목을 펼친 목록으로(› 하위 메뉴 대신 "위에/아래에 섹션 추가", "모두 펼치기/접기"). 자동화·복제는 공개 API 가 없어 브라우저로 연다 |
 | 열 머리글 ▾ | Sort ›(오름·내림) · Filter · Group › · Add column · Move column ›(왼쪽·오른쪽) · Hide column. 이름 열은 정렬만 | 같음(› 대신 펼친 항목). 협업자·공개 범위 열은 정렬·그룹 없음 |
 | 행의 좋아요 수 | 내가 누른 작업은 파란 꽉 찬 엄지 | 같음 |
-| 행의 하위 작업 수 | 미완료 하위 작업만 센다(모두 완료면 ▸ 도 없음) | API `num_subtasks` 는 완료 포함 — 맞추려면 작업마다 하위 작업 조회가 필요해 하지 않음 |
-| 행의 댓글 수·첨부 수 | "2 ○" · "1 📎" | 공개 API 에 없음 — 표시 안 함 |
+| 행의 숫자 | 👍 · 💬 댓글 · ⧉ 미완료 하위 작업(모두 완료면 ▸ 도 없음) · 📎 첨부(설명·댓글의 인라인 이미지는 안 셈) | 같음. 데몬이 Asana batch API 로 모으고 작업별 10분 캐시(목록을 열 때 보이는 미완료 작업 60개까지), 2026-11-24 웹과 행마다 같은 숫자 확인 |
 | 필터·정렬·그룹 저장 | 웹은 저장된 보기(서버)에 남는다 | 앱은 목록마다 `~/.config/asana-desktop/views.json` 에만 저장 — 웹과 동기화하지 않음 |
 
 ## 태스크 패널

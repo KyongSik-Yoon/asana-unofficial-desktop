@@ -45,6 +45,7 @@ Notification { gid, created_at, is_read, created_by: UserRef|null, story_resourc
 | GET /v1/me | `{gid, name, email, photo, workspaces:[Ref], workspace: Ref}` (Ref.name 포함; workspace = 기본, 설정에서 고른 것 또는 첫 번째) |
 | GET /v1/sidebar?workspace= | `{favorites:[ProjectRef], projects:[ProjectRef], teams:[Ref]}` (projects = 내가 속한 팀들의 비보관 프로젝트, 최대 50) |
 | GET /v1/my-tasks?workspace= | `{list_gid, sections:[Ref], tasks:[TaskRow]}` (미완료 + 최근 완료) |
+| GET /v1/counts?gids=a,b,… | `{gid: {comments, attachments, open_subtasks}}`(1..60개, 아니면 400) — 목록 행 옆 숫자. 캐시에 없는 작업만 Asana batch API(`POST /batch`, 작업당 설명·stories·attachments·subtasks 4개 GET, 요청당 2작업, 동시 4개)로. 웹처럼 설명·댓글의 인라인 이미지(`<img data-asana-gid>`)는 첨부로 세지 않는다. 작업별 10분 캐시, 그 작업이 바뀌면 무효화 |
 | GET /v1/assigned-by-me?workspace= | `{tasks:[TaskRow]}` — 내가 배정한 작업(홈 위젯). 업스트림 검색 `GET /workspaces/{ws}/tasks/search?assigned_by.any=me`(유료 요금제 전용, 아니면 402 전달), 미완료 50 + 최근 7일 완료 20 을 병렬로. 60초 캐시, 작업 변경 시 무효화 |
 | GET /v1/projects/{gid} | (아래 행) + 프로젝트 설정용 `notes, due_on, start_on, owner: UserRef, team: Ref, privacy_setting, members: [UserRef], status: {status_type, title}\|null` |
 | GET /v1/projects/{gid} | `{gid, name, color, icon, sections:[Ref], tasks:[TaskRow], permalink_url}` |

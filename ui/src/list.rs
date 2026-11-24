@@ -409,7 +409,9 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> El
     let renaming = app.renaming.as_ref().filter(|(g, _)| *g == task.gid).map(|(_, v)| v.as_str());
     let hovered = app.hovered.as_deref() == Some(task.gid.as_str());
     let open = app.expanded.contains(&task.gid);
-    let expander: Element<Message> = if task.num_subtasks > 0 {
+    // 하위 작업이 모두 완료면 웹처럼 ▸ 도 없다(숫자를 받은 뒤)
+    let open_subs = app.counts.get(&task.gid).map(|c| c.open_subtasks).unwrap_or(task.num_subtasks);
+    let expander: Element<Message> = if open_subs > 0 {
         button(container((if open { Icon::Triangle } else { Icon::TriangleRight }).view(14.0, pal.text_weak)).center(Length::Fill))
             .on_press(Message::ToggleSubtasks(task.gid.clone()))
             .width(Length::Fixed(20.0))
@@ -457,12 +459,21 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool) -> El
         name = name.push(space().width(8));
         name = name.push(t(format!("‹ {}", ellipsize(&p.name, 24)), (14.0, 20.0), pal.text_weak, theme::regular()));
     }
+    // 웹: 👍 · 💬 · ⧉(미완료 하위 작업) · 📎. 숫자를 받기 전에는 API 의 하위 작업 수(완료 포함)
     let mut counts = row![].spacing(8).align_y(Alignment::Center);
     if task.num_likes > 0 {
         counts = counts.push(like_count(app, task));
     }
-    if task.num_subtasks > 0 {
-        counts = counts.push(count(app, task.num_subtasks, Icon::Subtask));
+    let known = app.counts.get(&task.gid);
+    if let Some(c) = known.filter(|c| c.comments > 0) {
+        counts = counts.push(count(app, c.comments, Icon::Comment2));
+    }
+    let subs = known.map(|c| c.open_subtasks).unwrap_or(task.num_subtasks);
+    if subs > 0 {
+        counts = counts.push(count(app, subs, Icon::Subtask));
+    }
+    if let Some(c) = known.filter(|c| c.attachments > 0) {
+        counts = counts.push(count(app, c.attachments, Icon::Attach));
     }
     name = name.push(space().width(8)).push(counts).push(space::horizontal());
     if hovered || selected {

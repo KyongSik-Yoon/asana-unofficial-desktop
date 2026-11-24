@@ -382,6 +382,8 @@ pub struct App {
     pub pane_picker: Option<PanePicker>,
     pub mention: Option<Mention>,
     pub inbox_view: inbox::View,
+    /// 목록 행 옆 숫자(웹: 💬 · 📎 · 미완료 하위 작업)
+    pub counts: HashMap<String, ipc::Counts>,
     /// 이 PC 에만 저장하는 즐겨찾기·수신함 보관·북마크(localstore.rs)
     pub local: localstore::Local,
     /// 홈 My tasks 위젯 탭(0 Upcoming, 1 Overdue, 2 Completed)
@@ -581,6 +583,7 @@ pub enum Message {
     LikeTask(String),
     ActivityTab(bool),
     InboxMenu(Option<inbox::Menu>),
+    CountsLoaded(Result<HashMap<String, ipc::Counts>, String>),
     /// 이 PC 즐겨찾기 토글, 수신함 카드 보관·북마크(그 작업의 알림 전부), Bookmarks·Archive 탭
     ToggleLocalStar(ipc::ProjectRef),
     ArchiveCard(String),
@@ -732,6 +735,7 @@ impl App {
             pane_picker: None,
             mention: None,
             inbox_view: inbox::View::default(),
+            counts: HashMap::new(),
             local: if cfg!(test) || shots::dir().is_some() { localstore::Local::default() } else { localstore::load() },
             home_tab: 0,
             calendar_month: {
@@ -954,6 +958,18 @@ impl App {
         if !cfg!(test) && shots::dir().is_none() {
             localstore::save(&self.local);
         }
+    }
+
+    /// 지금 목록에서 숫자를 모르는 미완료 작업(최대 60개)의 수를 받는다
+    fn fetch_counts(&self, list: &ipc::TaskList) -> Task<Message> {
+        if cfg!(test) {
+            return Task::none();
+        }
+        let gids: Vec<String> = list.tasks.iter().filter(|t| !t.completed && !self.counts.contains_key(&t.gid)).take(60).map(|t| t.gid.clone()).collect();
+        if gids.is_empty() {
+            return Task::none();
+        }
+        Task::perform(ipc::counts(gids), Message::CountsLoaded)
     }
 
     pub fn workspace_pub(&self) -> String {
@@ -1185,8 +1201,9 @@ impl App {
                 Ok(l) => {
                     let photos: Vec<Option<String>> =
                         l.tasks.iter().map(|t| t.assignee.as_ref().and_then(|a| a.photo.clone())).collect();
+                    let counts = self.fetch_counts(&l);
                     self.my_tasks = Some(l);
-                    let images = self.want_images(photos.iter().map(|p| p.as_deref()));
+                    let images = Task::batch([self.want_images(photos.iter().map(|p| p.as_deref())), counts]);
                     if std::mem::take(&mut self.pending_create) && self.tab().page == Page::MyTasks {
                         return Task::batch([images, self.update(Message::Create)]);
                     }
@@ -1201,8 +1218,9 @@ impl App {
                 Ok(l) => {
                     let photos: Vec<Option<String>> =
                         l.tasks.iter().map(|t| t.assignee.as_ref().and_then(|a| a.photo.clone())).collect();
+                    let counts = self.fetch_counts(&l);
                     self.projects.insert(gid, l);
-                    self.want_images(photos.iter().map(|p| p.as_deref()))
+                    Task::batch([self.want_images(photos.iter().map(|p| p.as_deref())), counts])
                 }
                 Err(e) => {
                     self.error = Some(e);
@@ -1305,6 +1323,7 @@ impl App {
             }
             Message::Patched(gid, r) => match r {
                 Ok(d) => {
+                    self.counts.remove(&gid);
                     self.set_completed_everywhere(&gid, d.row.completed);
                     self.cache_rich(&d);
                     self.details.insert(gid, d);
@@ -1944,6 +1963,12 @@ impl App {
                 self.inbox_view.local_tab = t;
                 if t.is_some() {
                     self.inbox_view.mentioned_tab = false;
+                }
+                Task::none()
+            }
+            Message::CountsLoaded(r) => {
+                if let Ok(m) = r {
+                    self.counts.extend(m);
                 }
                 Task::none()
             }

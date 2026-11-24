@@ -214,6 +214,14 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 		data(w, `{"gid":"pj1","status":"succeeded","new_project":{"gid":"p2"}}`)
 	})
 	mux.HandleFunc("GET /portfolios", func(w http.ResponseWriter, r *http.Request) { data(w, `[{"gid":"pf1","name":"Mine"}]`) })
+	mux.HandleFunc("POST /batch", func(w http.ResponseWriter, r *http.Request) {
+		// t1 만 묻는다고 가정: 설명에 인라인 이미지 a2 · 댓글 2(시스템 1 섞임) · 첨부 2(a2 는 인라인) · 하위 작업 2(완료 1)
+		io.WriteString(w, `{"data":[
+			{"status_code":200,"body":{"data":{"html_notes":"<body><img data-asana-gid=\"9002\" data-asana-type=\"attachment\"/></body>"}}},
+			{"status_code":200,"body":{"data":[{"resource_subtype":"comment_added","html_text":"<body>x</body>"},{"resource_subtype":"assigned"},{"resource_subtype":"comment_added"}]}},
+			{"status_code":200,"body":{"data":[{"gid":"9001","name":"a.pdf"},{"gid":"9002","name":"image.png"}]}},
+			{"status_code":200,"body":{"data":[{"completed":true},{"completed":false}]}}]}`)
+	})
 	mux.HandleFunc("POST /sections/s2/addTask", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -1073,6 +1081,22 @@ func TestProjectSettingsMembersStatusJobsPortfolios(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(f.puts, "\n"), `"due_on":null`) {
 		t.Fatalf("due_on clear: %q", f.puts)
+	}
+}
+
+func TestCountsBatchAndCache(t *testing.T) {
+	f, _, api := newTestServer(t)
+	var got map[string]Counts
+	getJSON(t, api.URL+"/v1/counts?gids=t1", &got)
+	if got["t1"] != (Counts{Comments: 2, Attachments: 1, OpenSubs: 1}) {
+		t.Fatalf("%+v", got)
+	}
+	getJSON(t, api.URL+"/v1/counts?gids=t1", &got)
+	if n := f.count("POST /batch"); n != 1 {
+		t.Fatalf("second call should hit cache, batch calls=%d", n)
+	}
+	if code, _ := doReq(t, "GET", api.URL+"/v1/counts?gids=", ""); code != 400 {
+		t.Fatalf("empty gids must be 400")
 	}
 }
 

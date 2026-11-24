@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -59,20 +60,22 @@ type Server struct {
 	assigned  *ttlMap[[]TaskRow]
 	// taskProjects: 수신함 카드 위 프로젝트 이름(알림은 work_objects.projects 를 비워 준다)
 	taskProjects *ttlMap[[]ProjectRef]
-	typeahead    *ttlMap[*Typeahead]
-	listGIDs     *ttlMap[string]
-	customTypes  *ttlMap[[]string]
-	images       *imageCache
-	imgSF        singleflightGroup[cachedImage]
-	imgClient    *http.Client
-	hub          *hub
-	quit         chan struct{}
-	quitOnce     sync.Once
-	eventsEvery  time.Duration
-	sigEvery     time.Duration
-	heartbeat    time.Duration
-	dupTimeout   time.Duration // max wait for a duplicate-task job
-	dupBackoff   time.Duration // first job poll interval (grows x1.5 up to dupBackoffMax)
+	// counts: 목록 행의 댓글·첨부·미완료 하위 작업 수(작업별 10분 캐시)
+	counts      *ttlMap[Counts]
+	typeahead   *ttlMap[*Typeahead]
+	listGIDs    *ttlMap[string]
+	customTypes *ttlMap[[]string]
+	images      *imageCache
+	imgSF       singleflightGroup[cachedImage]
+	imgClient   *http.Client
+	hub         *hub
+	quit        chan struct{}
+	quitOnce    sync.Once
+	eventsEvery time.Duration
+	sigEvery    time.Duration
+	heartbeat   time.Duration
+	dupTimeout  time.Duration // max wait for a duplicate-task job
+	dupBackoff  time.Duration // first job poll interval (grows x1.5 up to dupBackoffMax)
 }
 
 type cachedImage struct {
@@ -91,6 +94,7 @@ func New(ac *asana.Client, workspaceGID string) *Server {
 		task:         newTTLMap[*TaskDetail](15 * time.Second),
 		assigned:     newTTLMap[[]TaskRow](60 * time.Second),
 		taskProjects: newTTLMap[[]ProjectRef](10 * time.Minute),
+		counts:       newTTLMap[Counts](10 * time.Minute),
 		inbox:        newTTLMap[[]Notification](30 * time.Second),
 		typeahead:    newTTLMap[*Typeahead](typeaheadTTL),
 		listGIDs:     newTTLMap[string](10 * time.Minute),
@@ -135,6 +139,7 @@ func (s *Server) Handler() http.Handler {
 	v1("GET /v1/me", s.handleMe)
 	v1("GET /v1/sidebar", s.handleSidebar)
 	v1("GET /v1/my-tasks", s.handleMyTasks)
+	v1("GET /v1/counts", s.handleCounts)
 	v1("GET /v1/assigned-by-me", s.handleAssignedByMe)
 	v1("GET /v1/projects/{gid}", s.handleProject)
 	v1("GET /v1/tasks/{gid}", s.handleTask)
@@ -555,6 +560,7 @@ func (s *Server) fillInboxProjects(ctx context.Context, raw []aNotification, out
 func (s *Server) invalidateMutation(taskGID string) {
 	if taskGID != "" {
 		s.task.Invalidate(taskGID)
+		s.counts.Invalidate(taskGID)
 	}
 	s.assigned.InvalidateAll()
 	s.myTasks.InvalidateAll()
@@ -668,6 +674,138 @@ func (s *Server) handleAssignedByMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"tasks": rows})
+}
+
+var reAsanaGID = regexp.MustCompile(`data-asana-gid="(\d+)"`)
+
+// Counts is what the web shows next to a row name: comments, attachments and incomplete subtasks.
+type Counts struct {
+	Comments    int `json:"comments"`
+	Attachments int `json:"attachments"`
+	OpenSubs    int `json:"open_subtasks"`
+}
+
+// handleCounts returns {gid: Counts} for ?gids=a,b,… (at most 60). Uncached tasks are fetched with the Asana batch API:
+// three GETs per task (stories, attachments, subtasks), ten actions per POST /batch, four batches in flight. 10-minute cache.
+func (s *Server) handleCounts(w http.ResponseWriter, r *http.Request) {
+	var gids []string
+	for _, g := range strings.Split(r.URL.Query().Get("gids"), ",") {
+		if g = strings.TrimSpace(g); g != "" {
+			gids = append(gids, g)
+		}
+	}
+	if len(gids) == 0 || len(gids) > 60 {
+		badRequest(w, "gids must list 1..60 task gids")
+		return
+	}
+	ctx := r.Context()
+	out := map[string]Counts{}
+	var mu sync.Mutex
+	var missing []string
+	for _, g := range gids {
+		if c, ok := s.counts.Peek(g); ok {
+			out[g] = c
+		} else {
+			missing = append(missing, g)
+		}
+	}
+	type action struct {
+		RelativePath string         `json:"relative_path"`
+		Method       string         `json:"method"`
+		Data         map[string]any `json:"data,omitempty"`
+		Options      map[string]any `json:"options"`
+	}
+	sem := make(chan struct{}, 4)
+	var fns []func() error
+	// 작업당 4개(설명·스토리·첨부·하위 작업) → 요청당 2개 작업(8개)
+	for i := 0; i < len(missing); i += 2 {
+		chunk := missing[i:min(i+2, len(missing))]
+		fns = append(fns, func() error {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			var acts []action
+			for _, g := range chunk {
+				p := "/tasks/" + url.PathEscape(g)
+				acts = append(acts,
+					action{p, "get", nil, map[string]any{"fields": []string{"html_notes"}}},
+					action{p + "/stories", "get", nil, map[string]any{"fields": []string{"resource_subtype", "html_text"}, "limit": 100}},
+					action{"/attachments", "get", map[string]any{"parent": g}, map[string]any{"fields": []string{"name"}, "limit": 100}},
+					action{p + "/subtasks", "get", nil, map[string]any{"fields": []string{"completed"}, "limit": 100}})
+			}
+			type item struct {
+				GID             string `json:"gid"`
+				ResourceSubtype string `json:"resource_subtype"`
+				HTMLText        string `json:"html_text"`
+				HTMLNotes       string `json:"html_notes"`
+				Completed       bool   `json:"completed"`
+			}
+			var res []struct {
+				StatusCode int             `json:"status_code"`
+				Body       json.RawMessage `json:"body"`
+			}
+			if err := s.ac.Post(ctx, "/batch", nil, map[string]any{"actions": acts}, &res); err != nil {
+				return err
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			list := func(i int) []item {
+				var b struct {
+					Data []item `json:"data"`
+				}
+				_ = json.Unmarshal(res[i].Body, &b)
+				return b.Data
+			}
+			one := func(i int) item {
+				var b struct {
+					Data item `json:"data"`
+				}
+				_ = json.Unmarshal(res[i].Body, &b)
+				return b.Data
+			}
+			for k, g := range chunk {
+				if len(res) < 4*k+4 {
+					break
+				}
+				// 웹 행 숫자는 설명·댓글에 붙여 넣은 인라인 이미지(<img data-asana-gid=첨부>)를 첨부로 세지 않는다
+				inline := map[string]bool{}
+				html := one(4 * k).HTMLNotes
+				var c Counts
+				for _, x := range list(4*k + 1) {
+					if x.ResourceSubtype == "comment_added" {
+						c.Comments++
+						html += x.HTMLText
+					}
+				}
+				for _, m := range reAsanaGID.FindAllStringSubmatch(html, -1) {
+					inline[m[1]] = true
+				}
+				for _, x := range list(4*k + 2) {
+					if !inline[x.GID] {
+						c.Attachments++
+					}
+				}
+				for _, x := range list(4*k + 3) {
+					if !x.Completed {
+						c.OpenSubs++
+					}
+				}
+				ok := true
+				for j := 0; j < 4; j++ {
+					ok = ok && res[4*k+j].StatusCode == 200
+				}
+				if ok {
+					s.counts.Put(g, c)
+				}
+				out[g] = c
+			}
+			return nil
+		})
+	}
+	if err := par(fns...); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) handleProject(w http.ResponseWriter, r *http.Request) {

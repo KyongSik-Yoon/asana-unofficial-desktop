@@ -742,6 +742,21 @@ pub async fn assigned_by_me(ws: String) -> Result<Vec<TaskRow>, String> {
     Ok(r.tasks)
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq)]
+pub struct Counts {
+    #[serde(default)]
+    pub comments: u32,
+    #[serde(default)]
+    pub attachments: u32,
+    #[serde(default)]
+    pub open_subtasks: u32,
+}
+
+/// 목록 행의 댓글·첨부·미완료 하위 작업 수(데몬이 batch API·10분 캐시로 모은다)
+pub async fn counts(gids: Vec<String>) -> Result<std::collections::HashMap<String, Counts>, String> {
+    json("GET", &format!("/v1/counts?gids={}", enc(&gids.join(","))), None).await
+}
+
 pub async fn create_subtask(parent: String, name: String) -> Result<TaskRow, String> {
     let bytes = serde_json::to_vec(&serde_json::json!({ "name": name })).map_err(|e| e.to_string())?;
     json("POST", &format!("/v1/tasks/{}/subtasks", enc(&parent)), Some(&bytes)).await

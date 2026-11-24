@@ -103,6 +103,24 @@ func (c *ttlMap[T]) Get(ctx context.Context, key string, fn func(context.Context
 	})
 }
 
+// Peek returns a fresh cached value without fetching.
+func (c *ttlMap[T]) Peek(key string) (T, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.m[key]; ok && time.Since(e.at) < c.ttl {
+		return e.val, true
+	}
+	var zero T
+	return zero, false
+}
+
+// Put stores a value fetched elsewhere (batch requests).
+func (c *ttlMap[T]) Put(key string, v T) {
+	c.mu.Lock()
+	c.m[key] = ttlEntry[T]{val: v, at: time.Now()}
+	c.mu.Unlock()
+}
+
 // Invalidate drops one key; keys with a "|" suffix scope (e.g. "gid|ws") are matched by prefix "gid|".
 func (c *ttlMap[T]) Invalidate(key string) {
 	c.mu.Lock()
