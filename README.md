@@ -111,3 +111,7 @@ cd ui && cargo test && cargo clippy         # UI
 ```
 
 `scripts/verify/` has the scenario runners used to capture screens and compare them with the web app (see [AGENTS.md](AGENTS.md)).
+
+## License
+
+[MIT](LICENSE)

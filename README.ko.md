@@ -106,3 +106,7 @@ cd ui && cargo test && cargo clippy         # 앱
 ```
 
 `scripts/verify/` 에 화면을 찍어 웹과 대조할 때 쓰는 시나리오 실행기가 있습니다([AGENTS.md](AGENTS.md) 참고).
+
+## 라이선스
+
+[MIT](LICENSE)
