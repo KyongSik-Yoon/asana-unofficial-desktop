@@ -86,7 +86,7 @@
 | 즐겨찾기 ☆ | 즐겨찾기(사이드바 Starred) | Asana 즐겨찾기는 그대로 보이고(해제는 브라우저), 그 밖의 프로젝트는 ☆·사이드바 우클릭으로 **이 PC 즐겨찾기**에 넣고 뺀다(Starred 에 "· PC") |
 | 제목 옆 ☆ · 상태 | 즐겨찾기 · "● On track" 칩(없으면 Set status) → 상태 업데이트 | 상태 칩·상태 업데이트 대화상자(5가지 상태·제목·요약)는 앱, ☆ 는 브라우저(즐겨찾기 API 없음) |
 | Share | 멤버·초대·볼 수 있는 사람 | 공유 대화상자(멤버 추가·빼기, 공개 범위 나만·팀·워크스페이스) |
-| 보기 탭 | Overview · List · Board · Timeline · Dashboard · Calendar · Messages · Knowledge · + | 같은 탭(List·Board 는 앱, 나머지와 + 는 브라우저) |
+| 보기 탭 | Overview · List · Board · Timeline · Dashboard · Calendar · Messages · Knowledge · + | 같은 탭. List·Board·Timeline(시작~마감 막대, 날짜 없음 목록)·Dashboard(숫자·막대)·Calendar(월 달력)는 앱, Overview·Messages·Knowledge·+ 는 브라우저 |
 | 내 작업 제목 ▾ | Add tasks via AI · Add tasks via email · Sync/Export › | 같은 항목 + 앱의 CSV 저장·인쇄, 나머지는 브라우저(API 없음) |
 | 프로젝트 기본 필터 | 없음(완료 작업도 보임) | 같음(내 작업만 기본 Incomplete) |
 

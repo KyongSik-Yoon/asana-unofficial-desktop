@@ -340,7 +340,7 @@ pub fn project<'a>(app: &'a App, gid: &'a str, name: &'a str) -> Element<'a, Mes
             (s.overview, TabTarget::Browser(format!("{base}/overview"))),
             (s.list, TabTarget::Mode(ListMode::List)),
             (s.board, TabTarget::Mode(ListMode::Board)),
-            (s.timeline, TabTarget::Browser(format!("{base}/timeline"))),
+            (s.timeline, TabTarget::Mode(ListMode::Timeline)),
             (s.dashboard, TabTarget::Mode(ListMode::Dashboard)),
             (s.calendar, TabTarget::Mode(ListMode::Calendar)),
             (s.messages, TabTarget::Browser(format!("{base}/messages"))),

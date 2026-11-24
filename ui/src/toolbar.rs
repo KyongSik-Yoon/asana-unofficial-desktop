@@ -420,6 +420,7 @@ fn options_panel<'a>(app: &'a App, o: &ViewOpts, my: bool) -> Element<'a, Messag
         crate::ListMode::Board => l(ko, "Board", "보드"),
         crate::ListMode::Calendar => l(ko, "Calendar", "캘린더"),
         crate::ListMode::Dashboard => l(ko, "Dashboard", "대시보드"),
+        crate::ListMode::Timeline => l(ko, "Timeline", "타임라인"),
     };
     let body = column![
         t(view_name, ty::LARGE, pal.text, theme::regular()),

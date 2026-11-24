@@ -85,6 +85,7 @@ pub fn view<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Mes
         ListMode::Board => board(app, list),
         ListMode::Calendar => crate::calendar::view(app, list),
         ListMode::Dashboard => crate::calendar::dashboard(app, list),
+        ListMode::Timeline => crate::calendar::timeline(app, list),
     }
 }
 

@@ -1333,3 +1333,17 @@ fn row_counts_comments_open_subtasks_attachments() {
     assert!(ui.find("4").is_ok() && ui.find("8").is_ok() && ui.find("2").is_ok(), "comments, attachments, open subtasks");
     assert!(ui.find("3").is_err(), "API subtask count (incl. completed) replaced by open count");
 }
+
+#[test]
+fn timeline_bars_and_unscheduled() {
+    let mut app = fixture();
+    let today = crate::dates::today();
+    if let Some(l) = app.my_tasks.as_mut() {
+        l.tasks[0].start_on = Some(today.to_string());
+        l.tasks[0].due_on = Some((today + chrono::Duration::days(3)).to_string());
+    }
+    let _ = app.update(Message::SetMode(crate::ListMode::Timeline));
+    let mut ui = sim(&app);
+    assert!(ui.find("Unscheduled (2)").is_ok());
+    assert!(ui.find("Review PR").is_ok());
+}

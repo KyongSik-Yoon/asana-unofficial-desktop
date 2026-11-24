@@ -192,3 +192,87 @@ pub fn shift(first: NaiveDate, dir: i32) -> NaiveDate {
         d => first - Months::new((-d) as u32),
     }
 }
+
+/// 타임라인(웹 Timeline): 주 단위 머리글, 작업마다 시작일~마감일 막대(시작일 없으면 마감일 하루), 날짜 없는 작업은 아래 목록.
+pub fn timeline<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
+    const DAY: f32 = 28.0;
+    const DAYS: i64 = 42;
+    const NAME_W: f32 = 260.0;
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let start = app.timeline_start;
+    let today = dates::today();
+    let head = row![
+        button(t(l(app, "Today", "오늘"), ty::SMALL, pal.text, theme::regular())).on_press(Message::TimelineShift(0)).padding([4, 10]).style(widgets::secondary_style(pal)),
+        widgets::icon_button(pal, Icon::ChevronLeft, 14.0, 28.0, Message::TimelineShift(-1)),
+        widgets::icon_button(pal, Icon::ChevronRight, 14.0, 28.0, Message::TimelineShift(1)),
+        t(if ko { format!("{}년 {}월", start.year(), start.month()) } else { start.format("%B %Y").to_string() }, ty::LARGE, pal.text, theme::medium()),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .padding(Padding { top: 0.0, bottom: 8.0, left: 24.0, right: 24.0 });
+    // 날짜 머리글(주 시작마다 "11/22")
+    let mut days = row![container(space()).width(Length::Fixed(NAME_W))].spacing(0);
+    for i in 0..DAYS {
+        let d = start + chrono::Duration::days(i);
+        let label = if d.weekday().num_days_from_sunday() == 0 { format!("{}/{}", d.month(), d.day()) } else { String::new() };
+        days = days.push(container(t(label, ty::SMALL, if d == today { pal.primary_text } else { pal.text_weak }, theme::regular())).width(Length::Fixed(DAY)).padding([2, 2]));
+    }
+    let tasks: Vec<&TaskRow> = crate::list::grouped(app, list).into_iter().flat_map(|(_, r)| r).collect();
+    let mut rows = column![].spacing(2);
+    let mut unscheduled = Vec::new();
+    for task in &tasks {
+        let end = due(task);
+        let begin = task.start_on.as_deref().and_then(dates::parse).or(end);
+        let (Some(b), Some(e)) = (begin, end.or(begin)) else {
+            unscheduled.push(*task);
+            continue;
+        };
+        let from = (b - start).num_days().clamp(0, DAYS);
+        let to = ((e - start).num_days() + 1).clamp(0, DAYS);
+        let mut r = row![container(t(ellipsize(&task.name, 30), ty::SMALL, pal.text, theme::regular())).width(Length::Fixed(NAME_W)).padding([4, 8])].align_y(Alignment::Center);
+        if to > from {
+            r = r.push(space().width(Length::Fixed(from as f32 * DAY)));
+            let done = task.completed;
+            r = r.push(
+                button(t(ellipsize(&task.name, ((to - from) as usize * 3).max(2)), ty::SMALL, iced::Color::WHITE, theme::regular()))
+                    .on_press(Message::OpenTask(task.gid.clone()))
+                    .width(Length::Fixed((to - from) as f32 * DAY))
+                    .height(Length::Fixed(22.0))
+                    .padding([2, 6])
+                    .style(move |_, st| button::Style {
+                        background: Some(Background::Color(if done { pal.text_disabled } else if matches!(st, button::Status::Hovered) { pal.primary_bg_hover } else { pal.primary_bg })),
+                        border: Border { radius: 4.0.into(), ..Border::default() },
+                        ..Default::default()
+                    }),
+            );
+        } else {
+            // 보이는 기간 밖(← 이전, → 이후)
+            let before = e < start;
+            r = r.push(t(if before { "←" } else { "→" }, ty::SMALL, pal.text_weak, theme::regular()));
+        }
+        rows = rows.push(r.height(Length::Fixed(26.0)));
+    }
+    let mut col = column![days, widgets::divider(pal.border), rows].spacing(4);
+    if !unscheduled.is_empty() {
+        col = col.push(space().height(12)).push(t(if ko { format!("날짜 없음 ({})", unscheduled.len()) } else { format!("Unscheduled ({})", unscheduled.len()) }, ty::BODY, pal.text, theme::medium()));
+        for task in unscheduled.into_iter().take(50) {
+            col = col.push(
+                button(t(ellipsize(&task.name, 60), ty::SMALL, pal.text, theme::regular()))
+                    .on_press(Message::OpenTask(task.gid.clone()))
+                    .padding([3, 8])
+                    .style(widgets::ghost_style(pal, 4.0, pal.text)),
+            );
+        }
+    }
+    column![head, scrollable(container(col).padding(Padding { left: 24.0, right: 24.0, bottom: 40.0, ..Padding::ZERO })).direction(scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() }).height(Length::Fill)].into()
+}
+
+/// 타임라인 시작(일요일): 0 = 이번 주 한 주 전부터, ±1 = 2주씩
+pub fn timeline_shift(start: NaiveDate, dir: i32) -> NaiveDate {
+    let this_week = dates::today() - chrono::Duration::days(dates::today().weekday().num_days_from_sunday() as i64);
+    match dir {
+        0 => this_week - chrono::Duration::days(7),
+        d => start + chrono::Duration::days(14 * d as i64),
+    }
+}

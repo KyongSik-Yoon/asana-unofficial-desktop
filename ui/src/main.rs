@@ -89,6 +89,7 @@ pub enum ListMode {
     /// 웹 Calendar·Dashboard 탭을 앱 안에서(calendar.rs)
     Calendar,
     Dashboard,
+    Timeline,
 }
 
 #[derive(Debug, Clone)]
@@ -390,6 +391,7 @@ pub struct App {
     pub home_tab: usize,
     /// 캘린더 보기의 달(1일)
     pub calendar_month: chrono::NaiveDate,
+    pub timeline_start: chrono::NaiveDate,
     /// 홈 "Tasks I've assigned"(None = 아직, Some(Err) = 못 받음 — 검색 API 가 유료 전용) 과 탭
     pub assigned: Option<Result<Vec<ipc::TaskRow>, String>>,
     pub assigned_tab: usize,
@@ -592,6 +594,7 @@ pub enum Message {
     HomeTab(usize),
     /// 캘린더 달 옮기기(-1 이전, +1 다음, 0 오늘)
     CalMonth(i32),
+    TimelineShift(i32),
     AssignedLoaded(Result<Vec<ipc::TaskRow>, String>),
     AssignedTab(usize),
     HomeMenu(Option<u8>),
@@ -738,6 +741,7 @@ impl App {
             counts: HashMap::new(),
             local: if cfg!(test) || shots::dir().is_some() { localstore::Local::default() } else { localstore::load() },
             home_tab: 0,
+            timeline_start: calendar::timeline_shift(dates::today(), 0),
             calendar_month: {
                 use chrono::Datelike;
                 let d = dates::today();
@@ -1926,6 +1930,10 @@ impl App {
                 self.assigned_tab = i;
                 Task::none()
             }
+            Message::TimelineShift(dir) => {
+                self.timeline_start = calendar::timeline_shift(self.timeline_start, dir);
+                Task::none()
+            }
             Message::CalMonth(dir) => {
                 self.calendar_month = calendar::shift(self.calendar_month, dir);
                 Task::none()
@@ -2993,6 +3001,10 @@ impl App {
                         }
                     }
                     "j4-header-menu" => self.update(Message::HeaderMenu(true)),
+                    "j5-timeline" => {
+                        self.header_menu = None;
+                        self.update(Message::SetMode(ListMode::Timeline))
+                    }
                     "c0-my-tasks" => self.navigate(Page::MyTasks),
                     "c1-calendar" => self.update(Message::SetMode(ListMode::Calendar)),
                     "c2-dashboard" => self.update(Message::SetMode(ListMode::Dashboard)),
