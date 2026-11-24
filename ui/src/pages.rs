@@ -94,7 +94,7 @@ fn project_menu<'a>(app: &'a App, gid: &'a str, url: String) -> Element<'a, Mess
         }
         Some(2) => column![
             t(l("Delete project?", "프로젝트를 삭제할까요?"), ty::LARGE, pal.text, theme::medium()),
-            t(l("Tasks only in this project are deleted too.", "이 프로젝트에만 있는 작업도 함께 삭제됩니다."), ty::SMALL, pal.text_weak, theme::regular()),
+            t(l("Unassigned tasks that are only in this project are deleted too.", "이 프로젝트에만 있는 담당자 없는 작업도 함께 삭제됩니다."), ty::SMALL, pal.text_weak, theme::regular()),
             row![
                 space::horizontal(),
                 button(t(l("Cancel", "취소"), ty::BODY, pal.text, theme::regular())).on_press(Message::HeaderMenu(false)).padding([4, 10]).style(widgets::secondary_style(pal)),
