@@ -1,53 +1,113 @@
 # asana-unofficial-desktop
 
-> **비공식 프로젝트입니다.** Asana, Inc. 가 만들거나 후원·보증하지 않으며 관계가 없습니다.
-> Asana 는 Asana, Inc. 의 상표입니다. Unofficial client — not affiliated with, sponsored or endorsed by Asana, Inc.
+[한국어 (Korean)](./README.ko.md)
 
-Linux 용 비공식 네이티브 Asana 클라이언트. 맥 Asana.app 과 같은 외형·사용성을 목표로 하되,
-웹앱/Electron 대신 **Rust `iced` UI(`asana-ui`) + Go 데몬(`asanad`)** 으로 만든다
-(스택은 [gemini-desktop-linux](https://github.com/KyongSik-Yoon/gemini-desktop-linux) 를 따름).
+A **native Linux desktop client for Asana** — Rust [`iced`](https://github.com/iced-rs/iced) UI plus a small Go daemon.
+It looks and works like Asana on the web, so there is nothing new to learn, but it runs in a fraction of the memory
+of a browser tab and does no work while it sits idle.
 
-| | 메모리 (실측, 1920×1080·배율 1, My Tasks 43건·수신함 50건 로드 후) |
-|---|---|
-| asana-ui | RSS 84 MiB (PSS 39 MiB) |
-| asanad | RSS 21 MiB |
-| 브라우저의 Asana 웹 | ~1 GB |
+> **Unofficial.** This project is not made, sponsored or endorsed by Asana, Inc. Asana is a trademark of Asana, Inc.
+> You sign in with your own Asana personal access token; no tokens, secrets or Asana app assets are bundled.
 
-## 설치
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/screenshots/my-tasks-dark.webp" />
+    <img alt="My tasks with the task pane open" src="./assets/screenshots/task-pane.webp" width="100%" />
+  </picture>
+</p>
+
+<sub>All screenshots use the built-in demo workspace (`sh scripts/demo.sh`) — fictional people and projects.</sub>
+
+## Why
+
+- **Light.** About **85 MB** for the app and **23 MB** for the daemon, against roughly **1 GB** for Asana in a browser.
+- **Quiet when idle.** No timers and no polling unless a window is open. The daemon caches and merges duplicate requests
+  and always asks Asana for just the fields it shows.
+- **Works like the web.** Same layout, the same `Tab` + key shortcuts, `Ctrl+Enter` to send, the same menus and pickers.
+  It was built by clicking through the web app control by control and matching each one.
+- **More views, not fewer.** List, Board, Timeline, Calendar and Dashboard all run in the app, alongside Home, Inbox and My tasks.
+- **Rich text that you can see while you type.** Comments and descriptions keep bold, italic, code, headings, lists,
+  links and @mentions. Formatting appears as you type and is saved back as Asana rich text.
+- **A real desktop app.** Tabs that come back after a restart, a system tray icon with an unread count,
+  desktop notifications, drag-and-drop attachments, CSV export and printing.
+  Light and dark themes follow your system, and the interface is in English or Korean based on your locale.
+- **Private by design.** Your token stays on your machine, and it is never written to logs. Images are fetched through a local
+  proxy that never forwards your credentials.
+
+## Screenshots
+
+| Board | Timeline |
+| :---: | :---: |
+| ![Board](./assets/screenshots/board.webp) | ![Timeline](./assets/screenshots/timeline.webp) |
+
+| Inbox | Home |
+| :---: | :---: |
+| ![Inbox](./assets/screenshots/inbox.webp) | ![Home](./assets/screenshots/home.webp) |
+
+| Calendar | Dark theme |
+| :---: | :---: |
+| ![Calendar](./assets/screenshots/calendar.webp) | ![Dark theme](./assets/screenshots/my-tasks-dark.webp) |
+
+Formatting shows up while you type, and is sent as Asana rich text:
+
+![Live formatting in the comment box](./assets/screenshots/live-formatting.webp)
+
+## Try it without an account
 
 ```bash
-./install.sh            # ~/.local/bin 에 asanad, asana-ui + 런처·아이콘
-./install.sh --with-service   # asanad 를 systemd --user 서비스로 상시 실행
-asanad doctor           # 토큰·API·소켓 점검
+sh scripts/demo.sh
 ```
 
-요구: Go 1.27+, Rust 1.85+(edition 2024), Noto Sans CJK KR(한글), Liberation Sans.
+This builds the app if needed and opens it on a fictional workspace ("Acme Inc."). The data lives in memory, and nothing
+is sent anywhere. You can complete tasks, edit them and leave comments; everything resets when you close the app.
 
-## 인증
+## Install
 
-Asana 개인 액세스 토큰(PAT)을 다음 순서로 찾는다. 토큰 값은 로그에 남기지 않는다.
+Requirements: Go 1.27+, Rust 1.85+ (edition 2024), and the fonts Liberation Sans and Noto Sans CJK KR.
+It is developed and tested on Arch Linux with Hyprland (Wayland).
 
-1. `ASANA_TOKEN` 환경변수
-2. `~/.config/asana-desktop/token`
-3. Claude Code 자격증명(`~/.claude/.credentials.json` 의 `pluginSecrets.*.asanaToken`)
-
-## 구현 범위
-
-- 데스크톱 탭 바(맥 앱 메뉴 단축키, 탭 세션 복원), 탑바(생성·검색·도움말·프로필), 사이드바
-- 홈, 내 작업(목록·보드), 프로젝트(목록·보드), 수신함, 태스크 상세 패널(완료, 제목·설명 편집, 하위 작업, 댓글)
-  - 쓰기(완료·편집·생성·댓글)는 실제 계정에서 데몬 경유로 검증함(docs/PARITY.md §6)
-- 라이트/다크(시스템 테마 추종), 한국어/영어(로캘)
-- 실시간 갱신: 창이 열려 있을 때만 데몬이 Events API·폴링으로 변경을 감지해 SSE 로 알린다. 닫혀 있으면 백그라운드 작업 0.
-
-아직 만들지 않은 화면(포트폴리오, 목표, 타임라인, 캘린더 등 — API 는 있음)과 공개 API 가 없는 화면(보고·대시보드, 메시지,
-수신함 보관함 등)은 브라우저로 연다. 화면별 상태는 [docs/PARITY.md](docs/PARITY.md).
-
-## 구조
-
-```
-cmd/asanad, internal/{asana,config,localapi}   Go 데몬: REST 클라이언트, TTL 캐시, 이미지 프록시, SSE
-ui/src                                          iced UI (theme.rs = 맥 앱 CSS 토큰)
-docs/IPC.md                                     데몬 ↔ UI 계약
+```bash
+./install.sh                  # installs asanad + asana-ui to ~/.local/bin, plus a launcher and icon
+./install.sh --with-service   # also runs asanad as a systemd --user service
+asanad doctor                 # checks the token, the API and the socket
 ```
 
-라이선스: MIT. Asana 는 Asana, Inc. 의 상표이며 이 프로젝트는 Asana 와 무관하다. Asana 의 아이콘·폰트·CSS 파일은 포함하지 않는다.
+Then start **Asana Unofficial** from your launcher, or run `asana-ui`. The app starts the daemon itself if it isn't running.
+
+### Sign in
+
+Create a [personal access token](https://developers.asana.com/docs/personal-access-token) in Asana, then provide it in
+**one** of these ways (checked in this order):
+
+1. the `ASANA_TOKEN` environment variable
+2. the file `~/.config/asana-desktop/token`
+3. a Claude Code plugin secret (`pluginSecrets.*.asanaToken` in `~/.claude/.credentials.json`)
+
+## How it works
+
+```
+asana-ui (Rust, iced)  ──HTTP over a Unix socket──▶  asanad (Go)  ──HTTPS──▶  Asana REST API
+   all screens                                       cache · batching · events · image proxy
+```
+
+- **`asanad`** talks to the Asana API. It keeps short-lived caches and merges identical requests,
+  and asks Asana for changes only while a window is open, sending them to the UI as server-sent events (SSE).
+- **`asana-ui`** draws everything natively. It redraws only when something changes.
+- The contract between them is in [docs/IPC.md](docs/IPC.md). How each control behaves compared with the web is in
+  [docs/INTERACTION.md](docs/INTERACTION.md), and the side-by-side check against the web is in [docs/PARITY.md](docs/PARITY.md).
+
+## What opens in the browser
+
+A few Asana features have no public API, so their buttons open the web app instead:
+project Overview, Messages, Knowledge, rules and automations, and making a private task public.
+A few things the web app stores on Asana's servers — stars, inbox bookmarks and archive, and the order of projects in the sidebar —
+are kept on this PC instead, and are marked "this PC" in the app.
+
+## Development
+
+```bash
+go vet ./... && go test -race ./...         # daemon
+cd ui && cargo test && cargo clippy         # UI
+```
+
+`scripts/verify/` has the scenario runners used to capture screens and compare them with the web app (see [AGENTS.md](AGENTS.md)).
