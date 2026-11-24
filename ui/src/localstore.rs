@@ -15,6 +15,9 @@ pub struct Local {
     /// 북마크한 알림 gid
     #[serde(default)]
     pub bookmarks: Vec<String>,
+    /// 사이드바 Work 프로젝트 순서(웹은 사용자가 끌어 정한 배치 — 읽고 쓰는 API 가 없다)
+    #[serde(default)]
+    pub sidebar_order: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -45,6 +48,26 @@ impl Local {
             }
             None => self.starred.push(LocalProject { gid: p.gid.clone(), name: p.name.clone(), color: p.color.clone(), icon: p.icon.clone() }),
         }
+    }
+
+    /// gids 를 이 PC 순서대로(모르는 것은 원래 순서로 뒤에)
+    pub fn ordered<'a, T>(&self, items: &'a [T], gid: impl Fn(&T) -> &str) -> Vec<&'a T> {
+        let rank = |g: &str| self.sidebar_order.iter().position(|x| x == g).unwrap_or(usize::MAX);
+        let mut v: Vec<(usize, &T)> = items.iter().enumerate().collect();
+        v.sort_by_key(|(i, t)| (rank(gid(t)), *i));
+        v.into_iter().map(|(_, t)| t).collect()
+    }
+
+    /// 사이드바에서 한 칸 위(-1)·아래(+1)로. 지금 보이는 순서를 기준으로 저장한다.
+    pub fn move_in(&mut self, visible: &[String], gid: &str, dir: i32) {
+        let mut order: Vec<String> = visible.to_vec();
+        if let Some(i) = order.iter().position(|x| x == gid) {
+            let j = i as i32 + dir;
+            if j >= 0 && (j as usize) < order.len() {
+                order.swap(i, j as usize);
+            }
+        }
+        self.sidebar_order = order;
     }
 
     /// 목록에 있으면 빼고, 없으면 넣는다
@@ -81,5 +104,21 @@ pub fn save(l: &Local) {
         if std::fs::write(&tmp, bytes).is_ok() {
             let _ = std::fs::rename(tmp, p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_order_moves_and_keeps_unknown() {
+        let mut l = Local::default();
+        let items = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        l.move_in(&items, "c", -1);
+        let v: Vec<&String> = l.ordered(&items, |s| s.as_str());
+        assert_eq!(v, ["a", "c", "b"]);
+        let more = vec!["a".to_string(), "b".to_string(), "c".to_string(), "d".to_string()];
+        assert_eq!(l.ordered(&more, |s| s.as_str()), ["a", "c", "b", "d"]);
     }
 }

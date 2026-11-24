@@ -588,6 +588,8 @@ pub enum Message {
     CountsLoaded(Result<HashMap<String, ipc::Counts>, String>),
     /// 이 PC 즐겨찾기 토글, 수신함 카드 보관·북마크(그 작업의 알림 전부), Bookmarks·Archive 탭
     ToggleLocalStar(ipc::ProjectRef),
+    /// 사이드바 Work 프로젝트를 위·아래로(이 PC 순서)
+    MoveSidebar(String, i32),
     ArchiveCard(String),
     BookmarkCard(String),
     InboxLocalTab(Option<u8>),
@@ -1940,6 +1942,13 @@ impl App {
             }
             Message::HomeTab(i) => {
                 self.home_tab = i;
+                Task::none()
+            }
+            Message::MoveSidebar(gid, dir) => {
+                self.shell_menu = None;
+                let visible: Vec<String> = self.local.ordered(&self.sidebar.projects, |p| p.gid.as_str()).into_iter().map(|p| p.gid.clone()).collect();
+                self.local.move_in(&visible, &gid, dir);
+                self.save_local();
                 Task::none()
             }
             Message::ToggleLocalStar(p) => {

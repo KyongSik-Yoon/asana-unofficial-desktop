@@ -498,7 +498,8 @@ fn sidebar(app: &App) -> Element<'_, Message> {
     col = col.push(space().height(12));
     col = col.push(group_header(app, "nav:work", s.work, true));
     if !app.collapsed.contains("nav:work") {
-        for p in &app.sidebar.projects {
+        // 웹 Work 배치는 API 로 읽을 수 없어 이 PC 순서(우클릭 위·아래로 옮기기)를 쓴다
+        for p in app.local.ordered(&app.sidebar.projects, |p| p.gid.as_str()) {
             col = col.push(project_entry(app, p, false));
         }
     }
@@ -682,6 +683,11 @@ fn project_menu<'a>(app: &'a App, p: &'a crate::ipc::ProjectRef, starred: bool) 
         ));
     }
     items.push(sm_item(app, Icon::Plus, l("Add to portfolio", "포트폴리오에 추가"), Message::OpenDialog(crate::dialogs::Kind::Portfolio, p.gid.clone())));
+    if !starred {
+        items.push(container(widgets::divider(app.pal.border)).padding([4, 0]).into());
+        items.push(sm_item(app, Icon::ChevronLeft, l("Move up (this PC)", "위로 옮기기(이 PC)"), Message::MoveSidebar(p.gid.clone(), -1)));
+        items.push(sm_item(app, Icon::ChevronRight, l("Move down (this PC)", "아래로 옮기기(이 PC)"), Message::MoveSidebar(p.gid.clone(), 1)));
+    }
     let _ = url;
     sm_card(app, items, 230.0)
 }

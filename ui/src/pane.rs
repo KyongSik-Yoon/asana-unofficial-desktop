@@ -537,7 +537,11 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
     };
 
     // 웹: 프로젝트가 없는 작업은 "This task is private to you." 띠 + Make public
-    let banner: Element<Message> = match detail.filter(|d| d.memberships.is_empty() && d.row.parent.is_none()) {
+    // 웹: 비공개 프로젝트에만 있는 작업은 "This task is private to members of this project."(프로젝트를 받아 둔 경우)
+    let private_project = detail.is_some_and(|d| {
+        !d.memberships.is_empty() && d.memberships.iter().all(|m| app.projects.get(&m.project.gid).is_some_and(|p| p.privacy_setting == "private"))
+    });
+    let banner: Element<Message> = match detail.filter(|d| (d.memberships.is_empty() && d.row.parent.is_none()) || private_project) {
         Some(d) => {
             let ko = app.lang == crate::i18n::Lang::Ko;
             let me = app.me.as_ref().map(|m| m.gid.as_str()).unwrap_or("");
@@ -548,6 +552,7 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
                 _ => if ko { "작업" } else { "task" },
             };
             let msg = match (others, ko) {
+                _ if private_project => if ko { format!("이 {what}은(는) 프로젝트 멤버만 볼 수 있습니다.") } else { format!("This {what} is private to members of this project.") },
                 (false, false) => format!("This {what} is private to you."),
                 (false, true) => format!("이 {what}은(는) 나만 볼 수 있습니다."),
                 (true, false) => format!("This {what} is visible to its collaborators."),

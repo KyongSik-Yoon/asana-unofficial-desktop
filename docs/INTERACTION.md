@@ -42,7 +42,7 @@
 | 서식 있는 설명 | 서식대로 보이고, 누르면 그 자리에서 서식 편집 | 서식대로 그려 두고, 누르면 표시 문법(`**굵게**`·`# 제목`·`- 목록`·`> 인용`·`[글](주소)`·`@이름`·`---`) 편집기로 바뀐다. 저장하면 html_notes 로 되돌린다(멘션·작업 링크 유지). "브라우저에서 서식 편집" 링크는 선택. 표·이미지·여러 단계 목록·강조·h3 이 있으면 되돌릴 때 잃으므로 읽기 전용 + 브라우저 편집 |
 | 패널 툴바 좋아요 | 누르면 좋아요, 파란 꽉 찬 엄지 | 같음 |
 | 패널 툴바 ⋯ | Add to projects(Tab P)·Add subtask(Tab S)·Add tags(Tab T)·Attach files·Create follow-up task·Merge duplicate tasks·Summarize·Draft subtasks·Convert to ›·Duplicate task·Print·Make public·Delete task(Tab Bksp) | 같은 항목. 하위 작업 추가·변환(작업·마일스톤·승인)·복제·삭제·후속 작업(Shift Tab F, 웹과 같은 창: 제목 "Follow up on …"·설명에 원래 작업 링크)은 앱에서, 인쇄(인쇄용 화면)는 앱, 중복 병합·AI·공개 전환은 브라우저 |
-| 비공개 안내 띠 | 프로젝트 없는 작업: "This task(milestone/approval) is private to you." + Make public | 같음(Make public 은 브라우저 — 공개 전환 API 없음) |
+| 비공개 안내 띠 | 프로젝트 없는 작업: "This task is private to you.", 비공개 프로젝트의 작업: "This task is private to members of this project." + Make public | 같음(비공개 프로젝트는 그 프로젝트를 받아 둔 경우, Make public 은 브라우저) |
 | 승인 작업 | Mark complete 대신 Approve · Request changes · Reject, 고른 것은 "Approved/Changes requested/Rejected" 색 바탕 | 같음(다시 누르면 pending) |
 | 마일스톤 | 제목 위 "◇ Milestone" | 같음 |
 | 하위 작업 | "Subtasks 0 / 1 +" 머리글, 맨 끝 "Add subtask" 입력 줄(Enter 로 만들고 다음 줄 유지) | 같음 |
@@ -95,7 +95,7 @@
 |---|---|---|
 | Create | Task · Project · Page · Message · Team · Portfolio · Goal · AI Teammate · Table · Invite | 같은 항목. Task·Portfolio·Goal(이름으로 만들기)은 앱, 나머지는 브라우저 |
 | 사이드바 Work "+" | New project · New portfolio | 같음(브라우저) |
-| 사이드바 프로젝트 우클릭 | Share project · Open in new tab · Copy link · Set color & icon › · Remove from starred · Add to portfolio | 같음. 즐겨찾기 해제만 브라우저 |
+| 사이드바 프로젝트 우클릭 | Share project · Open in new tab · Copy link · Set color & icon › · Remove from starred · Add to portfolio | 같음(Asana 즐겨찾기 해제만 브라우저) + Work 프로젝트는 "위로·아래로 옮기기(이 PC)" — 웹 배치는 API 로 읽고 쓸 수 없어 이 PC 순서로 |
 | 도움말 ? | Help & getting started 창(도움말·지원·개인정보·앱 연동·단축키·데스크톱 앱) | 같은 항목 메뉴(외부 도움말 사이트로) |
 | 프로필 아바타 | 이름·이메일, Set out of office · My organization · Invite · Profile · Settings · Add another account · Log out | 로그아웃 빼고 같음(앱은 토큰을 써서 로그아웃 개념이 없음), 모두 브라우저 |
 | 프로젝트 목록 | 비어 있는 "Untitled section" 숨김(보드는 보임) | 같음 |
