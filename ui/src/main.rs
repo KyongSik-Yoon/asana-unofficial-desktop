@@ -3137,7 +3137,7 @@ impl App {
                         };
                         Task::batch([new, nav, open])
                     }
-                    "l0-open" => match self.my_tasks.as_ref().and_then(|l| l.tasks.first()).map(|t| t.gid.clone()) {
+                    "l0-open" => match std::env::var("ASANA_UI_WATCH_TASK").ok().or_else(|| self.my_tasks.as_ref().and_then(|l| l.tasks.first()).map(|t| t.gid.clone())) {
                         Some(g) => self.update(Message::OpenTask(g)),
                         None => Task::none(),
                     },
@@ -3150,6 +3150,23 @@ impl App {
                             let _ = self.update(Message::CommentAction(Action::Edit(e)));
                         }
                         self.update(Message::FocusComment)
+                    }
+                    // 설명 편집기(ASANA_UI_WATCH_TASK 가 있을 때만 — 저장된다)
+                    "l2-notes" if std::env::var("ASANA_UI_WATCH_TASK").is_ok() => {
+                        use iced::widget::text_editor::{Action, Edit, Motion};
+                        let text = std::env::var("ASANA_UI_LIVE_TEXT").map(|t| t.replace("\\n", "\n")).unwrap_or_else(|_| "# 제목 줄\n**굵게** 와 *italic* 과 `code` 와 ~~취소~~\n> 인용 [링크](https://asana.com)\n- 목록 항목".into());
+                        let _ = self.update(Message::NotesAction(Action::Move(Motion::DocumentEnd)));
+                        for ch in text.chars() {
+                            let e = if ch == '\n' { Edit::Enter } else { Edit::Insert(ch) };
+                            let _ = self.update(Message::NotesAction(Action::Edit(e)));
+                        }
+                        Task::none()
+                    }
+                    "l3-notes-cleared" if std::env::var("ASANA_UI_WATCH_TASK").is_ok() => {
+                        use iced::widget::text_editor::{Action, Edit};
+                        let _ = self.update(Message::NotesAction(Action::SelectAll));
+                        let _ = self.update(Message::NotesAction(Action::Edit(Edit::Backspace)));
+                        self.update(Message::FlushDraft)
                     }
                     "k1-typed" => {
                         use iced::widget::text_editor::{Action, Edit};

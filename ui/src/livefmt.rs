@@ -155,12 +155,16 @@ pub struct Settings {
     pub code: Color,
     pub mark: Color,
     pub base: Font,
+    /// 내용이 바뀔 때마다 달라지는 값(줄 수·커서). iced 0.14 편집기는 다시 그리기 전에 여러 번 고치면 마지막 수정 줄만
+    /// 기억해(topmost_line_changed 를 덮어씀) 앞줄 서식이 낡는다 — 이 값이 바뀌면 update() 가 보이는 줄을 처음부터 다시 칠한다.
+    pub rev: (usize, usize, usize),
 }
 
 impl Settings {
     /// 앱 팔레트에서. names = 이 글에 넣은 멘션 이름
-    pub fn new(pal: &crate::theme::Palette, names: Vec<String>) -> Self {
-        Self { names, weak: pal.text_weak, accent: pal.primary_text, code: pal.text, mark: pal.warning_text, base: crate::theme::regular() }
+    pub fn new(pal: &crate::theme::Palette, names: Vec<String>, content: &iced::widget::text_editor::Content) -> Self {
+        let c = content.cursor().position;
+        Self { names, weak: pal.text_weak, accent: pal.primary_text, code: pal.text, mark: pal.warning_text, base: crate::theme::regular(), rev: (content.line_count(), c.line, c.column) }
     }
 }
 
@@ -296,7 +300,7 @@ mod tests {
     #[test]
     fn code_block_state_follows_fences() {
         use iced::advanced::text::highlighter::Highlighter;
-        let s = Settings { names: vec![], weak: Color::BLACK, accent: Color::BLACK, code: Color::WHITE, mark: Color::BLACK, base: Font::DEFAULT };
+        let s = Settings { names: vec![], weak: Color::BLACK, accent: Color::BLACK, code: Color::WHITE, mark: Color::BLACK, base: Font::DEFAULT, rev: (0, 0, 0) };
         let mut h = Live::new(&s);
         let lines = ["보통", "```", "**굵게 아님**", "```", "**굵게**"];
         let out: Vec<Vec<(Range<usize>, Format<Font>)>> = lines.iter().map(|l| h.highlight_line(l).collect()).collect();

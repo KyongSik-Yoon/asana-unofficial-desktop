@@ -804,7 +804,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
             let ed: Element<Message> = text_editor(&dr.notes)
             .id(NOTES_ID)
             // 입력하는 동안 표시 문법을 서식대로(굵게·기울임·코드·제목·링크), 기호는 흐리게
-            .highlight_with::<crate::livefmt::Live>(crate::livefmt::Settings::new(&pal, dr.notes_mentions.iter().map(|m| m.0.clone()).collect()), crate::livefmt::to_format)
+            .highlight_with::<crate::livefmt::Live>(crate::livefmt::Settings::new(&pal, dr.notes_mentions.iter().map(|m| m.0.clone()).collect(), &dr.notes), crate::livefmt::to_format)
             .placeholder(match (d.row.resource_subtype.as_str(), app.lang == crate::i18n::Lang::Ko) {
                 ("approval", false) => "What is this approval about?",
                 ("milestone", false) => "What is this milestone about?",
@@ -1057,7 +1057,7 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
     let input: Element<Message> = match draft {
         Some(d) => text_editor(&d.comment)
             .id(COMMENT_ID)
-            .highlight_with::<crate::livefmt::Live>(crate::livefmt::Settings::new(&pal, d.mentions.iter().map(|m| m.0.clone()).collect()), crate::livefmt::to_format)
+            .highlight_with::<crate::livefmt::Live>(crate::livefmt::Settings::new(&pal, d.mentions.iter().map(|m| m.0.clone()).collect(), &d.comment), crate::livefmt::to_format)
             .placeholder(placeholder)
             .on_action(Message::CommentAction)
             .key_binding(move |kp| {

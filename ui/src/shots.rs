@@ -10,6 +10,7 @@
 //! - ASANA_UI_SCENARIO=rich ASANA_UI_WATCH_TASK=<gid>: 서식 있는 설명 끝에 글을 덧붙여 저장(실제 계정에 쓴다 — 테스트 작업만).
 //! - ASANA_UI_SCENARIO=proj ASANA_UI_PROJECT=<gid>: 프로젝트 목록·보드·열 메뉴·카드 hover·제목 메뉴 캡처(서버에 쓰지 않음).
 //! - ASANA_UI_SCENARIO=live [ASANA_UI_LIVE_TEXT=<"\n" 로 줄 나눈 글>]: 첫 작업 댓글 칸에 표시 문법을 입력만 해 실시간 서식 캡처(보내지 않음).
+//!   ASANA_UI_WATCH_TASK=<gid> 를 주면 그 작업을 열고 설명 편집기에도 같은 글을 넣어 찍은 뒤 지워 저장한다(실제 계정에 쓴다 — 테스트 작업만).
 //! - ASANA_UI_SHOT_CMD=<cmd>: 캡처를 iced 대신 외부 명령으로(인자: 단계 이름). text_editor 내용까지 찍으려면 grim 사용
 
 use std::path::PathBuf;
@@ -24,7 +25,7 @@ pub const INBOX_STEPS: &[&str] = &["i0-inbox", "i1-filter", "i2-compact"];
 pub const RICH_STEPS: &[&str] = &["r0-open", "r1-edited", "r2-reload"];
 pub const PROJ_STEPS: &[&str] = &["j0-list", "j1-board", "j2-column-menu", "j3-card-hover", "j4-header-menu", "j5-timeline"];
 pub const SHELL_STEPS: &[&str] = &["s0-home", "s1-create", "s2-work-plus", "s3-profile", "s4-project-menu"];
-pub const LIVE_STEPS: &[&str] = &["l0-open", "l1-typed"];
+pub const LIVE_STEPS: &[&str] = &["l0-open", "l1-typed", "l2-notes", "l3-notes-cleared"];
 pub const VIEWS_STEPS: &[&str] = &["c0-my-tasks", "c1-calendar", "c2-dashboard"];
 pub const WRITE_STEPS: &[&str] = &["w0-my-tasks", "w1-create", "w2-open", "w3-title", "w4-notes", "w5-comment", "w5b-drag", "w5c-fmt-toolbar", "w5c2-style-menu", "w5c3-more-menu", "w5d-fmt-send", "w6-complete", "w7-reload"];
 
