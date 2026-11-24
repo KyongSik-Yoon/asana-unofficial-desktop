@@ -40,6 +40,7 @@
 | 서식 단축키 | Ctrl+B/I/U, Ctrl+Alt+0~3, Ctrl+Shift+8/7/C | 같음. 실제 창에 키를 보내 확인(`ASANA_UI_SCENARIO=keys` + `scripts/verify/keys.sh`). Ctrl+Alt+숫자는 탭 전환·확대 초기화로 새지 않는다 |
 | ⋯ 메뉴, 아래 줄 | ⋯: AI("Work with Dash")·Copy as Markdown / 아래 줄: + · 이모지 · @ · Appreciations(원 안의 별), 오른쪽 "N people will be notified" | ⋯ 는 복사만(AI 없음). "+" 는 파일 첨부, "@" 는 멘션 시작. 이모지·Appreciations 는 아직 동작 없음 |
 | 서식 있는 설명 | 서식대로 보이고, 누르면 그 자리에서 서식 편집 | 서식대로 그려 두고, 누르면 표시 문법(`**굵게**`·`# 제목`·`- 목록`·`> 인용`·`[글](주소)`·`@이름`·`---`) 편집기로 바뀐다. 저장하면 html_notes 로 되돌린다(멘션·작업 링크 유지). "브라우저에서 서식 편집" 링크는 선택. 표·이미지·여러 단계 목록·강조·h3 이 있으면 되돌릴 때 잃으므로 읽기 전용 + 브라우저 편집 |
+| 입력 중 서식 | 웹은 WYSIWYG(기호 없이 서식만) | 댓글 칸·설명 편집기에서 표시 문법을 입력하는 동안 서식대로 보인다: 굵게·제목은 굵게, 기울임(라틴 글자만), `코드` 고정폭, 링크·멘션 파란색, 취소선·인용 흐리게, 기호는 흐리게 남는다. 글자는 그대로라 한글 입력·되돌리기가 그대로. 한계: 제목 글자 크기·취소선/밑줄 선은 없음, 공백 없이 붙은 영문(`AAA**BBB**`)은 서식이 안 보일 수 있음(cosmic-text 0.15) — 보내는 결과는 같다 |
 | 패널 툴바 좋아요 | 누르면 좋아요, 파란 꽉 찬 엄지 | 같음 |
 | 패널 툴바 ⋯ | Add to projects(Tab P)·Add subtask(Tab S)·Add tags(Tab T)·Attach files·Create follow-up task·Merge duplicate tasks·Summarize·Draft subtasks·Convert to ›·Duplicate task·Print·Make public·Delete task(Tab Bksp) | 같은 항목. 하위 작업 추가·변환(작업·마일스톤·승인)·복제·삭제·후속 작업(Shift Tab F, 웹과 같은 창: 제목 "Follow up on …"·설명에 원래 작업 링크)은 앱에서, 인쇄(인쇄용 화면)는 앱, 중복 병합·AI·공개 전환은 브라우저 |
 | 비공개 안내 띠 | 프로젝트 없는 작업: "This task is private to you.", 비공개 프로젝트의 작업: "This task is private to members of this project." + Make public | 같음(비공개 프로젝트는 그 프로젝트를 받아 둔 경우, Make public 은 브라우저) |

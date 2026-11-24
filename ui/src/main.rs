@@ -9,6 +9,7 @@ mod icons;
 mod inbox;
 mod ipc;
 mod list;
+mod livefmt;
 mod localstore;
 mod pages;
 mod pane;
@@ -3135,6 +3136,20 @@ impl App {
                             None => Task::none(),
                         };
                         Task::batch([new, nav, open])
+                    }
+                    "l0-open" => match self.my_tasks.as_ref().and_then(|l| l.tasks.first()).map(|t| t.gid.clone()) {
+                        Some(g) => self.update(Message::OpenTask(g)),
+                        None => Task::none(),
+                    },
+                    "l1-typed" => {
+                        // 보내지 않고 댓글 칸에만(실시간 서식 확인)
+                        use iced::widget::text_editor::{Action, Edit};
+                        let text = std::env::var("ASANA_UI_LIVE_TEXT").map(|t| t.replace("\\n", "\n")).unwrap_or_else(|_| "# 제목 줄\n**굵게** 와 *italic* 과 `code` 와 ~~취소~~\n> 인용 [링크](https://asana.com)\n- 목록 항목".into());
+                        for ch in text.chars() {
+                            let e = if ch == '\n' { Edit::Enter } else { Edit::Insert(ch) };
+                            let _ = self.update(Message::CommentAction(Action::Edit(e)));
+                        }
+                        self.update(Message::FocusComment)
                     }
                     "k1-typed" => {
                         use iced::widget::text_editor::{Action, Edit};
