@@ -23,7 +23,9 @@ TaskRow    { gid, name, completed, completed_at|null, due_on|null, due_at|null, 
              custom_status: CustomStatus|null,
              followers: [UserRef],                       // 목록용: 최대 8명 (TaskDetail.followers 는 전체)
              created_at, modified_at, created_by: UserRef|null }   // 목록 정렬·그룹(만든 날짜·수정 날짜·만든 사람)용
-Story      { gid, type, resource_subtype, text, html_text, created_at, created_by: UserRef|null, num_likes, liked }
+Story      { gid, type, resource_subtype, text, html_text, created_at, created_by: UserRef|null, num_likes, liked,
+             is_pinned, is_editable, is_edited, permalink_url, reaction_summary: [{emoji_base, count, reacted}] }
+             // 👍 반응 = like(num_likes·liked). reaction_summary 는 Asana 가 늦게 채우기도 한다. 다른 이모지 반응은 쓰기 API 가 없다
 TaskDetail = TaskRow + { notes, html_notes, approval_status,       // approval_status: 승인 작업만, 아니면 ""
              attachments: [{gid, name, host, view_url, download_url, created_at, size}],  // GET /attachments?parent= (download_url 은 곧 만료)
              followers: [UserRef],                       // TaskRow.followers 를 덮어씀(상한 없음)
@@ -70,6 +72,8 @@ Notification { gid, created_at, is_read, created_by: UserRef|null, story_resourc
 | POST /v1/tasks/{gid}/move | body `{section_gid, insert_before?, insert_after?}` → `{ok:true}` (my-tasks 섹션·프로젝트 섹션 모두 가능; section_gid 필수, insert_* 는 task gid 이며 서로 배타 — 위반 시 400. 업스트림 `POST /sections/{section_gid}/addTask` `{"data":{"task":gid,"insert_before"\|"insert_after":...}}`. **기본 위치**: insert_* 를 생략하면 Asana 문서상 섹션의 **맨 위**에 삽입(끝 아님). 프로젝트의 다른 섹션에서는 제거됨. 구분선(resource_subtype=section)은 이동 불가. my-tasks/project/task 캐시 무효화) |
 | POST /v1/tasks/{gid}/duplicate | body `{name}` (필수, 비면 400) → TaskRow. 업스트림 `POST /tasks/{gid}/duplicate` `{"data":{"name":...,"include":["notes","assignee","subtasks","attachments","tags","followers","projects","dates","parent"]}}` 는 Job 을 돌려주고, `GET /jobs/{gid}`(opt_fields=status,new_task.gid) 를 300ms→1s 백오프로 최대 ~10초 폴링해 succeeded 가 되면 새 태스크를 일반 TaskRow 필드로 조회해 반환(section_gid: my-tasks 섹션, 없으면 첫 프로젝트 membership 섹션). job failed → 502, 시간 초과 → 504 (오류 봉투). my-tasks/project/task 캐시 무효화 |
 | POST /v1/tasks/{gid}/comments | body `{text}` 또는 `{html_text}`(`<body>…</body>` 로 감싼 Asana HTML, 아니면 400) → Story |
+| PATCH /v1/stories/{gid}?task= | body 에 아무거나: `{text?\|html_text?, is_pinned?, liked?}`(html_text 는 비지 않은 `<body>…</body>`, text 는 비지 않게, 하나도 없으면 400) → Story. 업스트림 `PUT /stories/{gid}`(수정은 내 댓글만 — is_editable). task 의 상세·숫자 캐시만 무효화 |
+| DELETE /v1/stories/{gid}?task= | → `{ok}`. 업스트림 `DELETE /stories/{gid}`. task 의 상세·숫자 캐시만 무효화 |
 | GET /v1/typeahead?workspace=&type=&query=&count= | type = `user`\|`task`\|`project`\|`tag`\|`all`(기본 all, 그 외 400; tag 는 all 에 들지 않음); query 비어 있어도 됨(관련도/최근 순); count 기본 10, 1..20 으로 clamp(정수 아님 → 400). → `{users:[UserRef + email?], projects:[ProjectRef], tasks:[{gid,name,completed,projects:[ProjectRef],assignee:UserRef\|null}], tags:[Ref]}` — 네 키 항상 존재, 요청하지 않은 type 은 `[]`. email 은 Asana 가 주지 않으면 생략. 업스트림 `GET /workspaces/{ws}/typeahead?resource_type=` (all 은 3개 병렬). 20초 캐시 + singleflight, 백그라운드 작업 없음 |
 | GET /v1/inbox?workspace= | `{notifications:[Notification]}` (최대 50) |
 | POST /v1/inbox/read | body `{gids:[...], unread?: bool, workspace?}`(1..50개, 아니면 400) → `{ok, failed_gids:[...]}`. 업스트림 `POST /users/me/notifications/markRead`(unread 면 `markUnread`, 보관된 알림은 수신함 맨 위로 돌아옴) `{"data":{workspace, notification_gids}}`. 수신함 캐시 무효화 |

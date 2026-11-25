@@ -73,6 +73,18 @@ type Story struct {
 	CreatedBy       *UserRef `json:"created_by"`
 	NumLikes        int      `json:"num_likes"`
 	Liked           bool     `json:"liked"`
+	IsPinned        bool     `json:"is_pinned"`
+	IsEditable      bool     `json:"is_editable"`
+	IsEdited        bool     `json:"is_edited"`
+	PermalinkURL    string   `json:"permalink_url"`
+	// 이모지 반응 묶음(👍 는 num_likes·liked 와 같은 값). Asana 는 반응 쓰기 API 가 없어 👍(liked) 만 바꿀 수 있다.
+	ReactionSummary []Reaction `json:"reaction_summary"`
+}
+
+type Reaction struct {
+	EmojiBase string `json:"emoji_base"`
+	Count     int    `json:"count"`
+	Reacted   bool   `json:"reacted"`
 }
 
 type Membership struct {
@@ -287,15 +299,20 @@ type aTask struct {
 }
 
 type aStory struct {
-	GID             string `json:"gid"`
-	Type            string `json:"type"`
-	ResourceSubtype string `json:"resource_subtype"`
-	Text            string `json:"text"`
-	HTMLText        string `json:"html_text"`
-	CreatedAt       string `json:"created_at"`
-	CreatedBy       *aUser `json:"created_by"`
-	NumLikes        int    `json:"num_likes"`
-	Liked           bool   `json:"liked"`
+	GID             string     `json:"gid"`
+	Type            string     `json:"type"`
+	ResourceSubtype string     `json:"resource_subtype"`
+	Text            string     `json:"text"`
+	HTMLText        string     `json:"html_text"`
+	CreatedAt       string     `json:"created_at"`
+	CreatedBy       *aUser     `json:"created_by"`
+	NumLikes        int        `json:"num_likes"`
+	Liked           bool       `json:"liked"`
+	IsPinned        bool       `json:"is_pinned"`
+	IsEditable      bool       `json:"is_editable"`
+	IsEdited        bool       `json:"is_edited"`
+	PermalinkURL    string     `json:"permalink_url"`
+	ReactionSummary []Reaction `json:"reaction_summary"`
 }
 
 type aNotification struct {
@@ -368,7 +385,9 @@ func myTaskSection(a aTask) *string {
 
 func toStory(a aStory) Story {
 	return Story{GID: a.GID, Type: a.Type, ResourceSubtype: a.ResourceSubtype, Text: a.Text, HTMLText: a.HTMLText,
-		CreatedAt: a.CreatedAt, CreatedBy: a.CreatedBy.ref(), NumLikes: a.NumLikes, Liked: a.Liked}
+		CreatedAt: a.CreatedAt, CreatedBy: a.CreatedBy.ref(), NumLikes: a.NumLikes, Liked: a.Liked,
+		IsPinned: a.IsPinned, IsEditable: a.IsEditable, IsEdited: a.IsEdited, PermalinkURL: a.PermalinkURL,
+		ReactionSummary: append([]Reaction{}, a.ReactionSummary...)}
 }
 
 func toStories(in []aStory) []Story {

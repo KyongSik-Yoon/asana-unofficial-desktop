@@ -38,6 +38,17 @@ func TestDemoReadsAndWrites(t *testing.T) {
 	if _, out := call(t, s, "GET", "/tasks/t1/stories", ""); len(out["data"].([]any)) != 4 {
 		t.Errorf("comment not added: %v", out)
 	}
+	// 댓글 좋아요 취소는 👍 반응도 빼고, 수정은 edited 로, 삭제는 목록에서 뺀다
+	if _, out := call(t, s, "PUT", "/stories/st2", `{"data":{"liked":false,"is_pinned":true}}`); asJSON(out["data"].(map[string]any)["reaction_summary"]) != `[{"count":2,"emoji_base":"👀","reacted":false}]` {
+		t.Errorf("unlike: %v", out)
+	}
+	if _, out := call(t, s, "PUT", "/stories/st3", `{"data":{"html_text":"<body>v2</body>"}}`); out["data"].(map[string]any)["is_edited"] != true {
+		t.Errorf("edit: %v", out)
+	}
+	call(t, s, "DELETE", "/stories/st3", "")
+	if _, out := call(t, s, "GET", "/tasks/t1/stories", ""); len(out["data"].([]any)) != 3 {
+		t.Errorf("story not deleted: %v", out)
+	}
 	if code, _ := call(t, s, "GET", "/events", ""); code != http.StatusPreconditionFailed {
 		t.Errorf("events without sync = %d", code)
 	}

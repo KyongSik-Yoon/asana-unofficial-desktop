@@ -33,7 +33,8 @@ const (
 		"tags.gid,tags.name,custom_fields.gid,custom_fields.name,custom_fields.type,custom_fields.display_value," +
 		"custom_fields.enum_value.color,dependencies.gid,dependencies.name"
 	storyFields = "gid,type,resource_subtype,text,html_text,created_at,created_by.gid,created_by.name," +
-		"created_by.photo.image_60x60,num_likes,liked"
+		"created_by.photo.image_60x60,num_likes,liked,is_pinned,is_editable,is_edited,permalink_url," +
+		"reaction_summary.emoji_base,reaction_summary.count,reaction_summary.reacted"
 	notifFields = "created_at,is_read,created_by.gid,created_by.name,created_by.photo.image_60x60,story.gid," +
 		"story.text,story.html_text,story_resource_subtype,work_objects.gid,work_objects.name,work_objects.resource_type," +
 		"work_objects.projects.name,work_objects.projects.color,work_objects.projects.icon"
@@ -150,6 +151,8 @@ func (s *Server) Handler() http.Handler {
 	v1("POST /v1/tasks/{gid}/subtasks", s.handleCreateSubtask)
 	v1("POST /v1/tasks/{gid}/attachments", s.handleUpload)
 	v1("DELETE /v1/attachments/{gid}", s.handleDeleteAttachment)
+	v1("PATCH /v1/stories/{gid}", s.handlePatchStory)
+	v1("DELETE /v1/stories/{gid}", s.handleDeleteStory)
 	v1("POST /v1/tasks/{gid}/rel/{rel}", s.handleTaskRelation)
 	v1("DELETE /v1/tasks/{gid}/rel/{rel}/{other}", s.handleTaskRelation)
 	v1("POST /v1/sections", s.handleCreateSection)
@@ -1716,6 +1719,73 @@ func (s *Server) handleComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, toStory(st))
+}
+
+// invalidateStory drops only what a comment change affects: that task's detail and its row counts.
+func (s *Server) invalidateStory(taskGID string) {
+	if taskGID != "" {
+		s.task.Invalidate(taskGID)
+		s.counts.Invalidate(taskGID)
+	}
+}
+
+// handlePatchStory edits a comment: PUT /stories/{gid} with any of text|html_text, is_pinned, liked.
+// ?task= names the parent task whose cache is dropped.
+func (s *Server) handlePatchStory(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Text     *string `json:"text"`
+		HTMLText *string `json:"html_text"`
+		IsPinned *bool   `json:"is_pinned"`
+		Liked    *bool   `json:"liked"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		badRequest(w, "invalid body")
+		return
+	}
+	payload := map[string]any{}
+	switch {
+	case body.HTMLText != nil:
+		h := strings.TrimSpace(*body.HTMLText)
+		if !strings.HasPrefix(h, "<body>") || !strings.HasSuffix(h, "</body>") || h == "<body></body>" {
+			badRequest(w, "html_text must be non-empty and wrapped in <body>")
+			return
+		}
+		payload["html_text"] = h
+	case body.Text != nil:
+		if strings.TrimSpace(*body.Text) == "" {
+			badRequest(w, "text must not be empty")
+			return
+		}
+		payload["text"] = *body.Text
+	}
+	if body.IsPinned != nil {
+		payload["is_pinned"] = *body.IsPinned
+	}
+	if body.Liked != nil {
+		payload["liked"] = *body.Liked
+	}
+	if len(payload) == 0 {
+		badRequest(w, "nothing to change")
+		return
+	}
+	var st aStory
+	err := s.ac.Put(r.Context(), "/stories/"+url.PathEscape(r.PathValue("gid")), url.Values{"opt_fields": {storyFields}}, payload, &st)
+	s.invalidateStory(r.URL.Query().Get("task"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, toStory(st))
+}
+
+func (s *Server) handleDeleteStory(w http.ResponseWriter, r *http.Request) {
+	_, err := s.ac.Do(r.Context(), http.MethodDelete, "/stories/"+url.PathEscape(r.PathValue("gid")), nil, nil)
+	s.invalidateStory(r.URL.Query().Get("task"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {

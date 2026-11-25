@@ -111,8 +111,12 @@ func New() *Server {
 	}
 	s.stories["t1"] = []obj{
 		{"gid": "st1", "type": "system", "resource_subtype": "added_to_project", "text": "added to Website relaunch", "created_at": s.ts(-10), "created_by": s.users["u2"]},
-		{"gid": "st2", "type": "comment", "resource_subtype": "comment_added", "text": "Looks great! Could we try a darker call-to-action button?", "html_text": "<body>Looks great! Could we try a <strong>darker</strong> call-to-action button?</body>", "created_at": s.ts(-1), "created_by": s.users["u3"], "num_likes": 1, "liked": true},
-		{"gid": "st3", "type": "comment", "resource_subtype": "comment_added", "text": "Pushed a new version with the darker button 👍", "html_text": "<body>Pushed a new version with the darker button 👍</body>", "created_at": s.ts(0), "created_by": s.users["u1"]},
+		{"gid": "st2", "type": "comment", "resource_subtype": "comment_added", "text": "Looks great! Could we try a darker call-to-action button?", "html_text": "<body>Looks great! Could we try a <strong>darker</strong> call-to-action button?</body>", "created_at": s.ts(-1), "created_by": s.users["u3"], "num_likes": 1, "liked": true,
+			"reaction_summary": []obj{{"emoji_base": "👍", "count": 1, "reacted": true}, {"emoji_base": "👀", "count": 2, "reacted": false}}},
+		{"gid": "st3", "type": "comment", "resource_subtype": "comment_added", "text": "Pushed a new version with the darker button 👍", "html_text": "<body>Pushed a new version with the darker button 👍</body>", "created_at": s.ts(0), "created_by": s.users["u1"], "is_editable": true},
+	}
+	for _, st := range s.stories["t1"] {
+		st["permalink_url"] = "https://app.asana.com/0/t1/t1/" + st["gid"].(string)
 	}
 	note := func(gid, task, who, sub, text string, read bool, days int) obj {
 		tk := s.tasks[task]
@@ -299,6 +303,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		t["modified_at"] = time.Now().UTC().Format(time.RFC3339Nano)
 		data(w, t)
+	case (r.Method == http.MethodPut || r.Method == http.MethodDelete) && len(seg) == 2 && seg[0] == "stories":
+		var body struct{ Data obj }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for task, list := range s.stories {
+			for i, st := range list {
+				if st["gid"] != seg[1] {
+					continue
+				}
+				if r.Method == http.MethodDelete {
+					s.stories[task] = append(list[:i:i], list[i+1:]...)
+					data(w, obj{})
+					return
+				}
+				s.patchStory(st, body.Data)
+				data(w, st)
+				return
+			}
+		}
+		http.Error(w, `{"errors":[{"message":"Not found"}]}`, 404)
 	case r.Method == http.MethodPost && len(seg) == 3 && seg[0] == "tasks" && seg[2] == "stories":
 		var body struct{ Data obj }
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -308,7 +331,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if text == "" {
 			text = html
 		}
-		st := obj{"gid": "st" + strconv.Itoa(s.nextID), "type": "comment", "resource_subtype": "comment_added", "text": text, "html_text": html, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "created_by": s.users[me]}
+		sg := "st" + strconv.Itoa(s.nextID)
+		st := obj{"gid": sg, "type": "comment", "resource_subtype": "comment_added", "text": text, "html_text": html, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "created_by": s.users[me],
+			"is_editable": true, "permalink_url": "https://app.asana.com/0/" + seg[1] + "/" + seg[1] + "/" + sg}
 		s.stories[seg[1]] = append(s.stories[seg[1]], st)
 		data(w, st)
 	case r.Method == http.MethodPost && (path == "/tasks" || (len(seg) == 3 && seg[0] == "tasks" && seg[2] == "subtasks")):
@@ -390,4 +415,37 @@ func (s *Server) batch(w http.ResponseWriter, r *http.Request) {
 		out = append(out, obj{"status_code": 200, "body": obj{"data": v}})
 	}
 	data(w, out)
+}
+
+// patchStory applies PUT /stories fields the app sends: text|html_text (marks edited), is_pinned, liked (keeps 👍 in reaction_summary).
+func (s *Server) patchStory(st, d obj) {
+	if h, ok := d["html_text"].(string); ok {
+		st["html_text"], st["text"], st["is_edited"] = h, h, true
+	}
+	if t, ok := d["text"].(string); ok {
+		st["text"], st["html_text"], st["is_edited"] = t, "", true
+	}
+	if p, ok := d["is_pinned"].(bool); ok {
+		st["is_pinned"] = p
+	}
+	if l, ok := d["liked"].(bool); ok && l != (st["liked"] == true) {
+		n, _ := st["num_likes"].(int)
+		if l {
+			n++
+		} else {
+			n--
+		}
+		st["liked"], st["num_likes"] = l, n
+		rs, _ := st["reaction_summary"].([]obj)
+		out := []obj{}
+		for _, r := range rs {
+			if r["emoji_base"] != "👍" {
+				out = append(out, r)
+			}
+		}
+		if n > 0 {
+			out = append([]obj{{"emoji_base": "👍", "count": n, "reacted": l}}, out...)
+		}
+		st["reaction_summary"] = out
+	}
 }

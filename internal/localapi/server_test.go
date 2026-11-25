@@ -103,6 +103,14 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 		f.mu.Unlock()
 		w.Write([]byte(`{"data":{"gid":"st9","type":"comment","resource_subtype":"comment_added","text":"x","created_at":"2026-11-24T00:00:00Z"}}`))
 	})
+	mux.HandleFunc("PUT /stories/st2", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.cmtBody = string(b)
+		f.mu.Unlock()
+		w.Write([]byte(`{"data":{"gid":"st2","type":"comment","text":"edited","is_edited":true,"is_pinned":true,"is_editable":true,"liked":true,"num_likes":1,"permalink_url":"https://app.asana.com/0/t1/t1/st2","reaction_summary":[{"emoji_base":"👍","count":1,"reacted":true}],"created_at":"2026-02-02T00:00:00Z"}}`))
+	})
+	mux.HandleFunc("DELETE /stories/st2", func(w http.ResponseWriter, r *http.Request) { data(w, `{}`) })
 	mux.HandleFunc("GET /tasks/t1/stories", func(w http.ResponseWriter, r *http.Request) {
 		data(w, `[{"gid":"st2","type":"comment","text":"later","created_at":"2026-02-02T00:00:00Z"},{"gid":"st1","type":"system","text":"first","created_at":"2026-01-01T00:00:00Z"}]`)
 	})
@@ -1328,5 +1336,40 @@ func TestCommentHTMLText(t *testing.T) {
 	}
 	if code, _ := doReq(t, "POST", api.URL+"/v1/tasks/t1/comments", `{"html_text":"<strong>b</strong>"}`); code != 400 {
 		t.Fatalf("unwrapped html should be 400: %d", code)
+	}
+}
+
+func TestPatchAndDeleteStory(t *testing.T) {
+	f, _, api := newTestServer(t)
+	patch := func(body string) (int, string) {
+		return doReq(t, "PATCH", api.URL+"/v1/stories/st2?task=t1", body)
+	}
+	code, b := patch(`{"html_text":"<body>edited</body>","is_pinned":true}`)
+	if code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+	var st Story
+	if err := json.Unmarshal([]byte(b), &st); err != nil || !st.IsEdited || !st.IsPinned || st.PermalinkURL == "" ||
+		len(st.ReactionSummary) != 1 || st.ReactionSummary[0].EmojiBase != "👍" || !st.ReactionSummary[0].Reacted {
+		t.Fatalf("story %+v (%v)", st, err)
+	}
+	f.mu.Lock()
+	raw := f.cmtBody
+	f.mu.Unlock()
+	var env struct{ Data map[string]any }
+	_ = json.Unmarshal([]byte(raw), &env)
+	if env.Data["html_text"] != "<body>edited</body>" || env.Data["is_pinned"] != true || len(env.Data) != 2 {
+		t.Fatalf("upstream body %s", raw)
+	}
+	if code, b := patch(`{"liked":false}`); code != 200 {
+		t.Fatalf("like %d %s", code, b)
+	}
+	for _, bad := range []string{`{}`, `{"text":"  "}`, `{"html_text":"<b>x</b>"}`, `{"html_text":"<body></body>"}`} {
+		if code, _ := patch(bad); code != 400 {
+			t.Fatalf("%s should be 400, got %d", bad, code)
+		}
+	}
+	if code, b := doReq(t, "DELETE", api.URL+"/v1/stories/st2?task=t1", ""); code != 200 || !strings.Contains(b, "ok") {
+		t.Fatalf("delete %d %s", code, b)
 	}
 }
