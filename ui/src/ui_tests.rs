@@ -1502,4 +1502,40 @@ fn comment_edit_and_delete() {
     apply(&mut app, m);
     assert!(app.details["t1"].stories.iter().all(|s| s.gid != "s1"));
     assert!(tall(&app).find("My note").is_err());
+    // 웹처럼 되돌리기 토스트: 누르면 그 자리로 돌아오고 삭제는 보내지 않는다
+    let m = clicks(&app, "Undo");
+    apply(&mut app, m);
+    assert_eq!(app.details["t1"].stories[0].gid, "s1");
+    assert!(app.pending_delete.is_none() && app.toast.is_none());
+    // 다시 지우고 시간이 지나면 보낸다(그 사이 작업을 다시 받아도 숨긴 채로)
+    apply(&mut app, vec![Message::StoryDelete("t1".into(), "s1".into())]);
+    let reloaded = TaskDetail { row: row("t1", "Write spec"), stories: vec![story("s1", "Sam", "My note", true)], ..Default::default() };
+    apply(&mut app, vec![Message::TaskLoaded("t1".into(), Ok(reloaded))]);
+    assert!(app.details["t1"].stories.is_empty());
+    apply(&mut app, vec![Message::StoryDeleteCommit("s1".into())]);
+    assert!(app.pending_delete.is_none() && app.toast.is_none());
+}
+
+#[test]
+fn comment_edit_guards() {
+    let mut app = comments_app();
+    // 바꾸지 않고 저장하면 보내지 않는다(수정 표시도 붙지 않는다)
+    apply(&mut app, vec![Message::StoryEditStart("t1".into(), "s1".into()), Message::StoryEditSave]);
+    assert!(!app.details["t1"].stories[0].is_edited);
+    // 글자 그대로의 * 가 있는 댓글은 앱에서 고치면 기울임이 되므로 웹으로 연다
+    app.details.get_mut("t1").unwrap().stories[0].text = "2 * 3 * 4".into();
+    let _ = app.update(Message::StoryEditStart("t1".into(), "s1".into()));
+    assert!(app.story_edit.is_none());
+}
+
+#[test]
+fn comment_hover_from_real_cursor() {
+    // 실제 커서 이동(CursorMoved)으로 댓글에 들어가면 hover 메시지가 난다
+    let app = comments_app();
+    let mut ui = tall(&app);
+    let b = ui.find("My note").expect("comment visible").bounds();
+    ui.point_at(b.center());
+    ui.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: b.center() })]);
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert!(msgs.iter().any(|m| matches!(m, Message::StoryHover(k, true) if k == "s1")), "got {msgs:?}");
 }

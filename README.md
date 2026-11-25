@@ -63,7 +63,7 @@ is sent anywhere. You can complete tasks, edit them and leave comments; everythi
 
 ## Install
 
-Requirements: Go 1.27+, Rust 1.85+ (edition 2024), and the fonts Liberation Sans and Noto Sans CJK KR.
+Requirements: Go 1.27+, Rust 1.85+ (edition 2024), and the fonts Liberation Sans, Noto Sans CJK KR and Noto Color Emoji (comment reactions).
 It is developed and tested on Arch Linux with Hyprland (Wayland).
 
 ```bash

@@ -155,14 +155,13 @@ fn toast<'a>(app: &'a App, msg: &'a str, is_error: bool) -> Element<'a, Message>
     let bg = if pal.dark { Color::from_rgb8(0xf3, 0xf3, 0xf3) } else { Color::from_rgb8(0x1e, 0x1e, 0x1e) };
     let fg = if pal.dark { Color::from_rgb8(0x1e, 0x1e, 0x1e) } else { Color::WHITE };
     let close = if is_error { Message::Refresh } else { Message::DismissToast };
-    let bubble = container(
-        row![
-            t(ellipsize(msg, 120), ty::BODY, fg, theme::regular()),
-            button(Icon::Close.view(14.0, fg)).on_press(close).padding(2).style(ghost_style(pal, 4.0, fg)),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center),
-    )
+    let mut line = row![t(ellipsize(msg, 120), ty::BODY, fg, theme::regular())].spacing(12).align_y(Alignment::Center);
+    // 댓글 삭제는 토스트가 떠 있는 동안 되돌릴 수 있다(웹과 같음)
+    if !is_error && app.pending_delete.is_some() && msg == crate::story_deleted_msg(app.lang) {
+        let ko = app.lang == crate::i18n::Lang::Ko;
+        line = line.push(button(t(if ko { "되돌리기" } else { "Undo" }, ty::BODY, fg, theme::semibold())).on_press(Message::StoryDeleteUndo).padding([2, 6]).style(ghost_style(pal, 4.0, fg)));
+    }
+    let bubble = container(line.push(button(Icon::Close.view(14.0, fg)).on_press(close).padding(2).style(ghost_style(pal, 4.0, fg))))
     .padding([10, 16])
     .style(move |_| container::Style {
         background: Some(Background::Color(bg)),

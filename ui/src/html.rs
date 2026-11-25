@@ -462,3 +462,75 @@ mod markup_tests {
         }
     }
 }
+
+/// 댓글 수정용 표시 문법. 표시 문법으로 옮겼다가 저장할 때 되돌려도 같은 댓글일 때만 (표시 글, 멘션)을 준다.
+/// 아니면 None(웹에서 고친다) — 예: 글자 그대로의 "2 * 3 * 4" 가 기울임으로 바뀌거나 표·이미지가 빠지는 경우.
+/// 멘션은 `<a data-asana-gid/>` 로 돌아가 Asana 가 이름 알약으로 다시 채우므로 링크 대상만 비교한다.
+pub fn comment_markup(html_text: &str, plain: &str, rich: Option<&[Block]>) -> Option<(String, Vec<(String, String)>)> {
+    let Some(blocks) = rich else {
+        return crate::fmt::to_html_with(plain, &[]).is_none().then(|| (plain.to_string(), Vec::new()));
+    };
+    let (markup, mentions, ok) = to_markup(html_text, blocks);
+    if !ok {
+        return None;
+    }
+    let back = crate::fmt::to_html_with(&markup, &mentions)?;
+    let norm = |bs: &[Block]| -> Vec<Block> {
+        // `<a data-asana-gid/>` 는 글이 없어 parse 에서 빠진다 → 양쪽 다 멘션 조각을 빼고 비교(대상 gid 는 아래에서 확인)
+        let clear = |v: &[Inline]| -> Vec<Inline> { v.iter().filter(|i| !matches!(i.link, Some(Link::User(_)) | Some(Link::Task(_)))).cloned().collect() };
+        bs.iter()
+            .map(|b| match b {
+                Block::Para(v) => Block::Para(clear(v)),
+                Block::Heading(l, v) => Block::Heading(*l, clear(v)),
+                Block::Item { ordered, index, level, content } => Block::Item { ordered: *ordered, index: *index, level: *level, content: clear(content) },
+                Block::Quote(v) => Block::Quote(clear(v)),
+                other => other.clone(),
+            })
+            .collect()
+    };
+    let kept = mentions.iter().all(|(_, g)| back.contains(&format!("data-asana-gid=\"{g}\"")));
+    (kept && norm(&parse(&back)) == norm(blocks)).then_some((markup, mentions))
+}
+
+#[cfg(test)]
+mod comment_markup_tests {
+    use super::*;
+
+    fn roundtrip(html: &str) -> Option<String> {
+        let blocks = parse(html);
+        comment_markup(html, "", Some(&blocks)).map(|(m, _)| m)
+    }
+
+    #[test]
+    fn formatting_survives_edit() {
+        for (html, md) in [
+            ("<body>a <strong>b</strong> <em>i</em> <u>u</u> <s>s</s> <code>c</code></body>", "a **b** *i* __u__ ~~s~~ `c`"),
+            ("<body>see <a href=\"https://x.com/a\">link</a> now</body>", "see [link](https://x.com/a) now"),
+            ("<body><ul><li>a</li><li>b <strong>b2</strong></li></ul>after</body>", "- a\n- b **b2**\nafter"),
+            ("<body><ol><li>one</li><li>two</li></ol></body>", "1. one\n2. two"),
+            ("<body><blockquote>quoted</blockquote>tail</body>", "> quoted\ntail"),
+            ("<body><pre>let x = 1;\nlet y = 2;</pre></body>", "```\nlet x = 1;\nlet y = 2;\n```"),
+            ("<body><h1>Title</h1>text</body>", "# Title\ntext"),
+        ] {
+            assert_eq!(roundtrip(html).as_deref(), Some(md), "{html}");
+        }
+    }
+
+    #[test]
+    fn mention_survives_as_gid_link() {
+        let html = "<body>hi <a href=\"https://app.asana.com/0/profile/123\" data-asana-gid=\"123\" data-asana-type=\"user\">@Sam</a> ok</body>";
+        let blocks = parse(html);
+        let (m, mentions) = comment_markup(html, "", Some(&blocks)).expect("mention comment is editable");
+        assert_eq!((m.as_str(), mentions), ("hi @Sam ok", vec![("Sam".to_string(), "123".to_string())]));
+    }
+
+    #[test]
+    fn literal_markup_chars_go_to_web() {
+        // 서식 있는 댓글 안의 글자 그대로 * 는 되돌리면 기울임이 된다 → 앱에서 고치지 않는다
+        assert_eq!(roundtrip("<body><strong>x</strong> 2 * 3 * 4</body>"), None);
+        // 서식 없는 댓글도 같다(평문은 html 없이 저장되지만 * 쌍은 서식으로 읽힌다)
+        assert!(comment_markup("", "2 * 3 * 4", None).is_none());
+        assert_eq!(comment_markup("", "plain note", None).map(|x| x.0).as_deref(), Some("plain note"));
+        assert!(roundtrip("<body>img <img src=\"x\"/></body>").is_none());
+    }
+}

@@ -54,7 +54,7 @@
 | 댓글 @멘션 | "@" 입력(또는 아래 줄 @) → 사람 목록, Enter·Tab·클릭으로 고르면 이름 알약 | 목록·고르기 같음. 입력 칸에는 "@이름" 글자로 보이고, 보낼 때 멘션 링크(`<a data-asana-gid/>`)로 바뀌어 웹에서 알약으로 보인다 |
 | 첨부 파일 | "Attachments N +", 카드(파일 아이콘·이름·"Text File · Download"), 점선 "+" 카드, 패널에 파일 끌어 놓기, ⋯ Attach files, 댓글 칸 "+" | 같음. 파일 선택은 xdg 데스크톱 포털, 이미지는 썸네일, 카드를 누르면 Asana 에서 열림, × 로 지우기 |
 | 활동 탭·정렬 | Comments(댓글·완료·승인 등) / All activity, 오른쪽 "⇅ Newest"(누르면 Oldest) | 같음 |
-| 댓글에 마우스 | 오른쪽 위 [👍 👀 🙌 😀+ \| Reply \| ⋯], ⋯ = Pin to top · Edit comment · Copy comment link · Stop notifications · Delete comment(수정·삭제는 내 댓글만, 삭제는 묻지 않고 되돌리기 토스트). 반응은 본문 아래 알약, 고정하면 맨 위 노란 사본 + 왼쪽 노란 막대, 수정하면 "(edited)" | 👍(좋아요)·고정·수정(표시 문법, Ctrl+Enter 저장)·링크 복사·삭제는 앱에서(되돌리기 없음 — 삭제를 되살리는 API 가 없다). 👀·🙌·반응 추가·Reply(스레드)·Stop notifications 는 공개 API 가 없어 그 댓글을 브라우저로 연다. 다른 사람의 반응 알약은 보이기만 한다. 답글 스레드는 API 가 평평한 댓글로만 줘서 따로 묶지 않는다 |
+| 댓글에 마우스 | 오른쪽 위 [👍 👀 🙌 😀+ \| Reply \| ⋯], ⋯ = Pin to top · Edit comment · Copy comment link · Stop notifications · Delete comment(수정·삭제는 내 댓글만, 삭제는 묻지 않고 되돌리기 토스트). 반응은 본문 아래 알약, 고정하면 맨 위 노란 사본 + 왼쪽 노란 막대, 수정하면 "(edited)" | 👍(좋아요)·고정·수정(표시 문법, Ctrl+Enter 저장 — 되돌리면 달라지는 댓글은 웹으로)·링크 복사·삭제는 앱에서. 삭제는 웹처럼 되돌리기 토스트(5초)가 떠 있는 동안 미뤘다가 보낸다(지운 댓글을 되살리는 API 는 없다). 👀·🙌·반응 추가·Reply(스레드)·Stop notifications 는 공개 API 가 없어 그 댓글을 브라우저로 연다. 다른 사람의 반응 알약은 보이기만 한다. 답글 스레드는 API 가 평평한 댓글로만 줘서 따로 묶지 않는다 |
 | 담당자 옆 섹션 ▾ | 내 작업 섹션 목록 → 옮기기 | 같음 |
 
 ## 수신함

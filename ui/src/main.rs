@@ -131,8 +131,24 @@ pub enum Conn {
 pub struct StoryEdit {
     pub task: String,
     pub gid: String,
+    /// 처음 표시 글(바뀌지 않았으면 저장하지 않는다)
+    pub orig: String,
     pub content: text_editor::Content,
     pub mentions: Vec<(String, String)>,
+}
+
+/// 웹처럼 삭제는 되돌리기 토스트가 떠 있는 동안 미뤘다가 보낸다(Asana 는 지운 댓글을 되살리는 API 가 없다)
+#[derive(Debug, Clone)]
+pub struct PendingDelete {
+    pub task: String,
+    pub index: usize,
+    pub story: ipc::Story,
+}
+
+pub const STORY_UNDO_SECS: u64 = 5;
+
+pub fn story_deleted_msg(lang: i18n::Lang) -> &'static str {
+    if lang == i18n::Lang::Ko { "댓글을 삭제했습니다" } else { "Comment deleted" }
 }
 
 pub struct Draft {
@@ -390,6 +406,7 @@ pub struct App {
     pub story_hover: Option<String>,
     pub story_menu: Option<String>,
     pub story_edit: Option<StoryEdit>,
+    pub pending_delete: Option<PendingDelete>,
     /// 페이지 제목 ▾ 메뉴: 0 메뉴, 1 색 고르기, 2 삭제 확인
     pub header_menu: Option<u8>,
     /// 프로젝트 대화상자(설정·공유·상태·복제·템플릿·포트폴리오, 새 포트폴리오·목표)
@@ -587,6 +604,9 @@ pub enum Message {
     StoryEditSave,
     StoryEditCancel,
     StoryDelete(String, String),
+    StoryDeleteUndo,
+    /// 되돌리기 시간이 지나면 그 댓글 삭제를 보낸다
+    StoryDeleteCommit(String),
     StoryUpdated(String, Result<ipc::Story, String>),
     StoryDeleted(String, Result<(), String>),
     HeaderMenu(bool),
@@ -778,6 +798,7 @@ impl App {
             story_hover: None,
             story_menu: None,
             story_edit: None,
+            pending_delete: None,
             header_menu: None,
             dialog: None,
             shell_menu: None,
@@ -998,6 +1019,14 @@ impl App {
                 self.rich.entry(format!("story:{}", s.gid)).or_insert_with(|| html::parse(&s.html_text));
             }
         }
+    }
+
+    /// 받은 작업 상세를 넣는다. 되돌리기를 기다리는 삭제 댓글은 다시 받아도 숨긴다.
+    fn store_detail(&mut self, gid: String, mut d: ipc::TaskDetail) {
+        if let Some(p) = self.pending_delete.as_ref().filter(|p| p.task == gid) {
+            d.stories.retain(|s| s.gid != p.story.gid);
+        }
+        self.details.insert(gid, d);
     }
 
     fn story_mut(&mut self, task: &str, story: &str) -> Option<&mut ipc::Story> {
@@ -1326,7 +1355,7 @@ impl App {
                         self.set_draft_from(&d);
                     }
                     self.cache_rich(&d);
-                    self.details.insert(gid, d);
+                    self.store_detail(gid, d);
                     self.want_images(photos.iter().map(|p| p.as_deref()))
                 }
                 Err(e) => {
@@ -1398,7 +1427,7 @@ impl App {
                     self.counts.remove(&gid);
                     self.set_completed_everywhere(&gid, d.row.completed);
                     self.cache_rich(&d);
-                    self.details.insert(gid, d);
+                    self.store_detail(gid, d);
                     Task::none()
                 }
                 Err(e) => {
@@ -1972,15 +2001,11 @@ impl App {
             Message::StoryEditStart(task, sg) => {
                 self.story_menu = None;
                 let Some(st) = self.details.get(&task).and_then(|d| d.stories.iter().find(|s| s.gid == sg)) else { return Task::none() };
-                let (text, mentions, ok) = match self.rich.get(&format!("story:{sg}")) {
-                    Some(blocks) => html::to_markup(&st.html_text, blocks),
-                    None => (st.text.clone(), Vec::new(), true),
-                };
-                // 표·이미지처럼 표시 문법으로 되돌릴 수 없는 댓글은 잃지 않게 웹에서 고친다
-                if !ok {
+                // 표시 문법으로 옮겼다 되돌리면 달라지는 댓글(표·이미지, 글자 그대로의 * 등)은 잃지 않게 웹에서 고친다
+                let Some((text, mentions)) = html::comment_markup(&st.html_text, &st.text, self.rich.get(&format!("story:{sg}")).map(|b| b.as_slice())) else {
                     return self.update(Message::OpenUrl(st.permalink_url.clone()));
-                }
-                self.story_edit = Some(StoryEdit { task, gid: sg, content: text_editor::Content::with_text(&text), mentions });
+                };
+                self.story_edit = Some(StoryEdit { task, gid: sg, orig: text.clone(), content: text_editor::Content::with_text(&text), mentions });
                 iced::widget::operation::focus(pane::STORY_EDIT_ID)
             }
             Message::StoryEditAction(a) => {
@@ -1998,6 +2023,9 @@ impl App {
                 let text = e.content.text().trim().to_string();
                 if text.is_empty() {
                     self.story_edit = Some(e);
+                    return Task::none();
+                }
+                if text == e.orig.trim() {
                     return Task::none();
                 }
                 let html = fmt::to_html_with(&text, &e.mentions);
@@ -2022,17 +2050,37 @@ impl App {
             }
             Message::StoryDelete(task, sg) => {
                 self.story_menu = None;
-                if let Some(d) = self.details.get_mut(&task) {
-                    d.stories.retain(|s| s.gid != sg);
+                // 앞서 미뤄 둔 삭제가 있으면 지금 보낸다
+                let earlier = match self.pending_delete.as_ref() {
+                    Some(p) => self.update(Message::StoryDeleteCommit(p.story.gid.clone())),
+                    None => Task::none(),
+                };
+                let Some(d) = self.details.get_mut(&task) else { return earlier };
+                let Some(index) = d.stories.iter().position(|s| s.gid == sg) else { return earlier };
+                let story = d.stories.remove(index);
+                self.pending_delete = Some(PendingDelete { task, index, story });
+                self.toast = Some(story_deleted_msg(self.lang).to_string());
+                Task::batch([earlier, Task::perform(async { tokio::time::sleep(Duration::from_secs(STORY_UNDO_SECS)).await }, move |_| Message::StoryDeleteCommit(sg.clone()))])
+            }
+            Message::StoryDeleteUndo => {
+                if let Some(p) = self.pending_delete.take()
+                    && let Some(d) = self.details.get_mut(&p.task)
+                    && !d.stories.iter().any(|s| s.gid == p.story.gid)
+                {
+                    let i = p.index.min(d.stories.len());
+                    d.stories.insert(i, p.story);
+                }
+                self.toast = None;
+                Task::none()
+            }
+            Message::StoryDeleteCommit(sg) => {
+                let Some(p) = self.pending_delete.take_if(|p| p.story.gid == sg) else { return Task::none() };
+                if self.toast.as_deref() == Some(story_deleted_msg(self.lang)) {
+                    self.toast = None;
                 }
                 self.rich.remove(&format!("story:{sg}"));
-                let ko = self.lang == i18n::Lang::Ko;
-                self.toast = Some(if ko { "댓글을 삭제했습니다" } else { "Comment deleted" }.to_string());
-                let t = task.clone();
-                Task::batch([
-                    Task::perform(ipc::delete_story(sg, task), move |r| Message::StoryDeleted(t.clone(), r)),
-                    Task::perform(async { tokio::time::sleep(Duration::from_secs(3)).await }, |_| Message::DismissToast),
-                ])
+                let t = p.task.clone();
+                Task::perform(ipc::delete_story(sg, p.task), move |r| Message::StoryDeleted(t.clone(), r))
             }
             Message::StoryUpdated(task, r) => match r {
                 Ok(st) => {
