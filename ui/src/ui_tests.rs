@@ -1390,4 +1390,15 @@ fn column_borders_have_resize_grips() {
     // 더블클릭(Reset)은 기본 폭으로
     apply(&mut app, vec![Message::ResizeReset(Divider::Sidebar), Message::ResizeReset(Divider::Pane)]);
     assert_eq!((shell::panel_w(&app), shell::pane_w(&app)), (PANEL_W, PANE_W));
+
+    // 넓은 창에서 정한 폭이라도 좁은 창에서는 목록 몫을 남기고, 손잡이는 실제 선 위에 있다
+    app.local.pane_w = Some(1500.0);
+    app.width = 1100.0;
+    let w = shell::pane_w(&app);
+    assert_eq!(w, 1100.0 - RAIL_W - (PANEL_W + 1.0) - 2.0 - LIST_MIN);
+    let mut ui = Simulator::with_size(iced::Settings::default(), (1100.0, 1000.0), shell::view(&app));
+    ui.point_at(iced::Point::new(1100.0 - w - 1.0, 500.0));
+    ui.simulate(iced_test::simulator::click());
+    let msgs: Vec<Message> = ui.into_messages().collect();
+    assert!(msgs.iter().any(|m| matches!(m, Message::ResizeStart(Divider::Pane))), "got {msgs:?}");
 }

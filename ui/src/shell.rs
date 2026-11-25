@@ -36,19 +36,21 @@ pub fn panel_w(app: &App) -> f32 {
     app.local.sidebar_w.unwrap_or(PANEL_W).clamp(PANEL_MIN, PANEL_MAX)
 }
 
+/// 저장된 폭이어도 창이 좁으면 목록에 LIST_MIN 을 남기도록 줄인다(창 크기·배율은 수시로 바뀐다)
 pub fn pane_w(app: &App) -> f32 {
-    app.local.pane_w.unwrap_or(PANE_W).max(PANE_MIN)
+    app.local.pane_w.unwrap_or(PANE_W).clamp(PANE_MIN, pane_max(app))
+}
+
+fn pane_max(app: &App) -> f32 {
+    let side = if app.sidebar_open { panel_w(app) + 1.0 } else { 0.0 };
+    (app.width - RAIL_W - side - 1.0 - 1.0 - LIST_MIN).max(PANE_MIN)
 }
 
 /// 커서 x(창 기준 논리 좌표)에서 경계의 새 폭. 사이드바 선은 x = RAIL_W + 폭, 패널 선은 x = 창 폭 - 폭 - 1.
 pub fn resized_width(app: &App, d: Divider, x: f32) -> f32 {
     match d {
         Divider::Sidebar => (x - RAIL_W).clamp(PANEL_MIN, PANEL_MAX).round(),
-        Divider::Pane => {
-            let side = if app.sidebar_open { panel_w(app) + 1.0 } else { 0.0 };
-            let max = (app.width - RAIL_W - side - 1.0 - 1.0 - LIST_MIN).max(PANE_MIN);
-            (app.width - 1.0 - x).clamp(PANE_MIN, max).round()
-        }
+        Divider::Pane => (app.width - 1.0 - x).clamp(PANE_MIN, pane_max(app)).round(),
     }
 }
 
