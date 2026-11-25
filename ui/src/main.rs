@@ -430,6 +430,8 @@ pub struct App {
     pub due_picker: Option<picker::DuePicker>,
     /// 끌고 있는 작업과 현재 놓일 대상(행 gid 또는 "section:<gid>")
     pub dragging: Option<String>,
+    /// 끌고 있는 세로 경계(사이드바·작업 패널 폭)
+    pub resizing: Option<shell::Divider>,
     /// 댓글 도구 줄의 열린 메뉴: 0 = 글 스타일(Normal text), 1 = 더보기
     pub fmt_menu: Option<u8>,
     /// 목록마다 필터·정렬·그룹(viewopts), 열린 툴바 메뉴
@@ -517,6 +519,11 @@ pub enum Message {
     DragStart(String),
     DragOverSection(String),
     DragEnd,
+    /// 세로 경계 끌기: 누름, 커서 x(창 기준), 놓음, 더블클릭(기본 폭으로)
+    ResizeStart(shell::Divider),
+    ResizeMove(f32),
+    ResizeEnd,
+    ResizeReset(shell::Divider),
     OpenContextMenu(String),
     CloseContextMenu,
     CtxDuplicate(String),
@@ -774,6 +781,7 @@ impl App {
             multi: Vec::new(),
             context_menu: None,
             dragging: None,
+            resizing: None,
             fmt_menu: None,
             views: if cfg!(test) || shots::dir().is_some() { HashMap::new() } else { viewopts::load() },
             view_menu: None,
@@ -2242,6 +2250,35 @@ impl App {
                 html::Link::User(g) => self.update(Message::OpenUrl(format!("https://app.asana.com/0/profile/{g}"))),
                 html::Link::Url(u) => self.update(Message::OpenUrl(u)),
             },
+            Message::ResizeStart(d) => {
+                self.resizing = Some(d);
+                Task::none()
+            }
+            Message::ResizeMove(x) => {
+                if let Some(d) = self.resizing {
+                    let w = Some(shell::resized_width(self, d, x));
+                    match d {
+                        shell::Divider::Sidebar => self.local.sidebar_w = w,
+                        shell::Divider::Pane => self.local.pane_w = w,
+                    }
+                }
+                Task::none()
+            }
+            Message::ResizeEnd => {
+                if self.resizing.take().is_some() {
+                    self.save_local();
+                }
+                Task::none()
+            }
+            Message::ResizeReset(d) => {
+                self.resizing = None;
+                match d {
+                    shell::Divider::Sidebar => self.local.sidebar_w = None,
+                    shell::Divider::Pane => self.local.pane_w = None,
+                }
+                self.save_local();
+                Task::none()
+            }
             Message::DragStart(gid) => {
                 self.dragging = Some(gid);
                 self.drag_over = None;
@@ -2993,7 +3030,10 @@ impl App {
             }
             Message::Zoom(dir) => {
                 let idx = ZOOM_STEPS.iter().position(|z| (*z - self.zoom).abs() < 0.01).unwrap_or(5) as i32;
+                let old = self.zoom;
                 self.zoom = if dir == 0 { 1.0 } else { ZOOM_STEPS[(idx + dir).clamp(0, ZOOM_STEPS.len() as i32 - 1) as usize] };
+                // 창 크기는 그대로라 Resized 가 오지 않는다: 논리 폭(배율로 나눈 값)을 직접 고친다
+                self.width *= old / self.zoom;
                 Task::none()
             }
             Message::CopyLink => {
@@ -3711,6 +3751,14 @@ impl App {
         if self.dragging.is_some() {
             subs.push(event::listen_with(|ev, _, _| match ev {
                 Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => Some(Message::DragEnd),
+                _ => None,
+            }));
+        }
+        // 경계를 끄는 동안에만 커서 이동·놓기를 구독
+        if self.resizing.is_some() {
+            subs.push(event::listen_with(|ev, _, _| match ev {
+                Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Message::ResizeMove(position.x)),
+                Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => Some(Message::ResizeEnd),
                 _ => None,
             }));
         }

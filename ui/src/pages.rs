@@ -421,7 +421,7 @@ pub fn inbox(app: &App) -> Element<'_, Message> {
                 let group = dates::day_group(&n.created_at, app.lang);
                 if group != last_group {
                     col = col.push(
-                        container(container(t(group.clone(), (14.0, 20.0), pal.text, theme::medium())).width(Length::Fixed(800.0)))
+                        container(container(t(group.clone(), (14.0, 20.0), pal.text, theme::medium())).width(Length::Fill).max_width(800.0))
                             .center_x(Length::Fill)
                             .padding([8, 0]),
                     );
@@ -515,9 +515,9 @@ fn inbox_item<'a>(app: &'a App, n: &'a crate::ipc::Notification) -> Element<'a, 
     };
     let content: Element<Message> = if app.inbox_view.compact {
         let line = format!("{who_name} · {}", ellipsize(n.story_text.trim(), 90));
-        column![head, t(line, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).width(Length::Fixed(800.0)).into()
+        column![head, t(line, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).width(Length::Fill).max_width(800.0).into()
     } else {
-        column![head, row![avatar, activity].spacing(12).align_y(Alignment::Start)].spacing(16).width(Length::Fixed(800.0)).into()
+        column![head, row![avatar, activity].spacing(12).align_y(Alignment::Start)].spacing(16).width(Length::Fill).max_width(800.0).into()
     };
     let pad = if app.inbox_view.compact { 10 } else { 20 };
     let target = obj.filter(|o| o.resource_type == "task").map(|o| Message::OpenNotification(o.gid.clone()));

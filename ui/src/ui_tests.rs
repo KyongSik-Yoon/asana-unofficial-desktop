@@ -1347,3 +1347,47 @@ fn timeline_bars_and_unscheduled() {
     assert!(ui.find("Unscheduled (2)").is_ok());
     assert!(ui.find("Review PR").is_ok());
 }
+
+fn press_at(app: &App, x: f32) -> Vec<Message> {
+    let mut ui = sim(app);
+    ui.point_at(iced::Point::new(x, 500.0));
+    ui.simulate(iced_test::simulator::click());
+    ui.into_messages().collect()
+}
+
+#[test]
+fn column_borders_have_resize_grips() {
+    use shell::{Divider, LIST_MIN, PANE_MIN, PANE_W, PANEL_W, RAIL_W};
+    let mut app = fixture();
+    app.width = 1600.0;
+    app.tab_mut().pane = Some("t1".into());
+    // 사이드바 선(x = 레일 + 패널 폭)과 작업 패널 선(x = 창 폭 - 패널 폭 - 1)을 누르면 끌기가 시작된다
+    let msgs = press_at(&app, RAIL_W + PANEL_W);
+    assert!(msgs.iter().any(|m| matches!(m, Message::ResizeStart(Divider::Sidebar))), "got {msgs:?}");
+    let msgs = press_at(&app, 1600.0 - PANE_W - 1.0);
+    assert!(msgs.iter().any(|m| matches!(m, Message::ResizeStart(Divider::Pane))), "got {msgs:?}");
+    // 선에서 먼 곳은 손잡이가 아니다
+    let msgs = press_at(&app, RAIL_W + PANEL_W + 20.0);
+    assert!(!msgs.iter().any(|m| matches!(m, Message::ResizeStart(_))), "got {msgs:?}");
+
+    apply(&mut app, vec![Message::ResizeStart(Divider::Pane), Message::ResizeMove(799.0)]);
+    assert_eq!(shell::pane_w(&app), 800.0);
+    // 목록 최소 폭과 패널 최소 폭에서 멈춘다
+    apply(&mut app, vec![Message::ResizeMove(0.0)]);
+    assert_eq!(shell::pane_w(&app), 1600.0 - RAIL_W - (PANEL_W + 1.0) - 2.0 - LIST_MIN);
+    apply(&mut app, vec![Message::ResizeMove(1590.0), Message::ResizeEnd]);
+    assert_eq!(shell::pane_w(&app), PANE_MIN);
+    assert!(app.resizing.is_none());
+    // 놓은 뒤의 커서 이동은 폭을 바꾸지 않는다
+    apply(&mut app, vec![Message::ResizeMove(900.0)]);
+    assert_eq!(shell::pane_w(&app), PANE_MIN);
+
+    apply(&mut app, vec![Message::ResizeStart(Divider::Sidebar), Message::ResizeMove(RAIL_W + 250.0), Message::ResizeEnd]);
+    assert_eq!(shell::panel_w(&app), 250.0);
+    // 바뀐 위치의 선에서 다시 잡힌다
+    let msgs = press_at(&app, RAIL_W + 250.0);
+    assert!(msgs.iter().any(|m| matches!(m, Message::ResizeStart(Divider::Sidebar))), "got {msgs:?}");
+    // 더블클릭(Reset)은 기본 폭으로
+    apply(&mut app, vec![Message::ResizeReset(Divider::Sidebar), Message::ResizeReset(Divider::Pane)]);
+    assert_eq!((shell::panel_w(&app), shell::pane_w(&app)), (PANEL_W, PANE_W));
+}

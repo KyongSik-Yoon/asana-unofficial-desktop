@@ -14,7 +14,75 @@ pub const TOPBAR_H: f32 = 48.0;
 pub const RAIL_W: f32 = 64.0;
 pub const PANEL_W: f32 = 180.0;
 pub const PANE_W: f32 = 700.0;
+pub const PANEL_MIN: f32 = 140.0;
+pub const PANEL_MAX: f32 = 480.0;
+pub const PANE_MIN: f32 = 440.0;
+/// 작업 패널을 넓혀도 목록에 남기는 폭
+pub const LIST_MIN: f32 = 320.0;
+/// 경계선 양옆으로 마우스를 받는 폭(선 1px 포함 5px)
+const GRIP: f32 = 2.0;
 pub const SEARCH_ID: &str = "topbar-search";
+
+/// 끌어서 폭을 바꾸는 세로 경계
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Divider {
+    /// 사이드바 | 본문
+    Sidebar,
+    /// 목록 | 작업 패널
+    Pane,
+}
+
+pub fn panel_w(app: &App) -> f32 {
+    app.local.sidebar_w.unwrap_or(PANEL_W).clamp(PANEL_MIN, PANEL_MAX)
+}
+
+pub fn pane_w(app: &App) -> f32 {
+    app.local.pane_w.unwrap_or(PANE_W).max(PANE_MIN)
+}
+
+/// 커서 x(창 기준 논리 좌표)에서 경계의 새 폭. 사이드바 선은 x = RAIL_W + 폭, 패널 선은 x = 창 폭 - 폭 - 1.
+pub fn resized_width(app: &App, d: Divider, x: f32) -> f32 {
+    match d {
+        Divider::Sidebar => (x - RAIL_W).clamp(PANEL_MIN, PANEL_MAX).round(),
+        Divider::Pane => {
+            let side = if app.sidebar_open { panel_w(app) + 1.0 } else { 0.0 };
+            let max = (app.width - RAIL_W - side - 1.0 - 1.0 - LIST_MIN).max(PANE_MIN);
+            (app.width - 1.0 - x).clamp(PANE_MIN, max).round()
+        }
+    }
+}
+
+/// 경계선 위에 겹치는 투명 손잡이(배치는 그대로, 선 ±GRIP 만 마우스를 받는다)
+fn grip<'a>(app: &App, d: Divider) -> Element<'a, Message> {
+    let pal = app.pal;
+    let line = if app.resizing == Some(d) { pal.primary_bg } else { Color::TRANSPARENT };
+    let side = || space().width(Length::Fixed(GRIP)).height(Length::Fill);
+    mouse_area(row![
+        side(),
+        container(space()).width(Length::Fixed(1.0)).height(Length::Fill).style(move |_| container::Style {
+            background: Some(Background::Color(line)),
+            ..Default::default()
+        }),
+        side(),
+    ])
+    .on_press(Message::ResizeStart(d))
+    .on_double_click(Message::ResizeReset(d))
+    .interaction(iced::mouse::Interaction::ResizingHorizontally)
+    .into()
+}
+
+/// 본문 위에 겹치는 손잡이 줄: 사이드바 경계(열려 있을 때)와 작업 패널 경계(열려 있을 때)
+fn grips(app: &App) -> Element<'_, Message> {
+    let mut r = row![].height(Length::Fill);
+    if app.sidebar_open {
+        r = r.push(space().width(Length::Fixed(RAIL_W + panel_w(app) - GRIP))).push(grip(app, Divider::Sidebar));
+    }
+    r = r.push(space().width(Length::Fill));
+    if app.tab().pane.is_some() {
+        r = r.push(grip(app, Divider::Pane)).push(space().width(Length::Fixed(pane_w(app) - GRIP)));
+    }
+    r.into()
+}
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
@@ -27,7 +95,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 main = main.push(sidebar(app));
             }
             main = main.push(widgets::vline(pal.nav_border_strong, 10_000.0));
-            main.push(card(app)).height(Length::Fill).into()
+            stack![main.push(card(app)).height(Length::Fill), grips(app)].height(Length::Fill).into()
         }
     };
     let root = column![tab_bar(app), topbar(app), body];
@@ -51,6 +119,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     if let Some(msg) = app.toast.as_deref().or(app.error.as_deref()) {
         layers.push(toast(app, msg, app.error.is_some() && app.toast.is_none()));
+    }
+    // 끄는 동안 커서가 손잡이를 벗어나도 좌우 화살표 커서를 유지하고 아래 hover 를 막는다
+    if app.resizing.is_some() {
+        layers.push(
+            mouse_area(space().width(Length::Fill).height(Length::Fill))
+                .interaction(iced::mouse::Interaction::ResizingHorizontally)
+                .into(),
+        );
     }
     stack(layers).into()
 }
@@ -510,7 +586,7 @@ fn sidebar(app: &App) -> Element<'_, Message> {
             .direction(thin_scrollbar())
             .style(scroll_style(app.pal)),
     )
-    .width(Length::Fixed(PANEL_W))
+    .width(Length::Fixed(panel_w(app)))
     .height(Length::Fill)
     .into()
 }
@@ -530,7 +606,7 @@ fn card(app: &App) -> Element<'_, Message> {
         Some(gid) => row![
             container(page).width(Length::Fill),
             widgets::vline(pal.border, 10_000.0),
-            container(crate::pane::view(app, gid)).width(Length::Fixed(PANE_W)),
+            container(crate::pane::view(app, gid)).width(Length::Fixed(pane_w(app))),
         ]
         .into(),
         None => page,

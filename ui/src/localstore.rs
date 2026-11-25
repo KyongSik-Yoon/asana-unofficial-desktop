@@ -18,6 +18,11 @@ pub struct Local {
     /// 사이드바 Work 프로젝트 순서(웹은 사용자가 끌어 정한 배치 — 읽고 쓰는 API 가 없다)
     #[serde(default)]
     pub sidebar_order: Vec<String>,
+    /// 경계 핸들로 정한 사이드바·작업 패널 폭(None = 기본 폭)
+    #[serde(default)]
+    pub sidebar_w: Option<f32>,
+    #[serde(default)]
+    pub pane_w: Option<f32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

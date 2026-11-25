@@ -68,7 +68,7 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
         shadow: Shadow { color: Color::from_rgba8(0, 0, 0, 0.2), offset: iced::Vector::new(0.0, 4.0), blur_radius: 16.0 },
         ..Default::default()
     });
-    let side = if app.sidebar_open { crate::shell::RAIL_W + crate::shell::PANEL_W + 1.0 } else { crate::shell::RAIL_W + 1.0 };
+    let side = if app.sidebar_open { crate::shell::RAIL_W + crate::shell::panel_w(app) + 1.0 } else { crate::shell::RAIL_W + 1.0 };
     row![
         space().width(Length::Fixed(side)),
         container(bar).center_x(Length::Fill).height(Length::Fill).align_y(Alignment::End).padding(Padding { bottom: 48.0, ..Padding::ZERO }),
