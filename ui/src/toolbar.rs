@@ -465,7 +465,7 @@ pub fn add_task_menu(app: &App) -> Option<Element<'_, Message>> {
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
     let keycap = |k: &'static str| -> Element<'_, Message> {
-        container(t(k, ty::SMALL, pal.text_weak, iced::Font::MONOSPACE))
+        container(t(k, ty::SMALL, pal.text_weak, crate::theme::mono()))
             .padding([1, 5])
             .style(move |_| container::Style { background: Some(Background::Color(pal.bg_medium)), border: Border { radius: 4.0.into(), ..Border::default() }, ..Default::default() })
             .into()

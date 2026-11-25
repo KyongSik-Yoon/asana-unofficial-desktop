@@ -5,7 +5,14 @@
 use iced::font::{Family, Weight};
 use iced::{Color, Font};
 
-pub const FONT_FAMILY: &str = "Liberation Sans";
+/// 화면 글꼴: IBM Plex Sans KR(라틴·한글 한 벌, agent-world 와 같음), 고정폭: JetBrains Mono.
+/// 저장소에 글꼴 파일을 싣지 않는다 — 시스템 글꼴(Arch: ttf-ibm-plex, ttf-jetbrains-mono)을 쓴다.
+pub const FONT_FAMILY: &str = "IBM Plex Sans KR";
+pub const MONO_FAMILY: &str = "JetBrains Mono";
+
+pub fn mono() -> Font {
+    Font { family: Family::Name(MONO_FAMILY), ..Font::DEFAULT }
+}
 
 pub fn font(weight: Weight) -> Font {
     Font {

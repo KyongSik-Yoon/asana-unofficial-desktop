@@ -257,7 +257,7 @@ fn spans<'a>(app: &'a App, inlines: &'a [Inline], size: f32, base_bold: bool) ->
                 font.style = FontStyle::Italic;
             }
             if i.code {
-                font = Font::MONOSPACE;
+                font = crate::theme::mono();
             }
             let label = match &i.link {
                 Some(Link::User(_)) if !i.text.starts_with('@') => format!("@{}", i.text),
@@ -314,7 +314,7 @@ pub fn view<'a>(app: &'a App, blocks: &'a [Block]) -> Element<'a, Message> {
                 .into()
             }
             Block::Quote(i) => row![crate::widgets::vline(pal.border_strong, 22.0), container(para(app, i, 14.0, 22.0, false)).padding(Padding { left: 12.0, ..Padding::ZERO })].into(),
-            Block::Pre(text) => container(crate::widgets::t(text.as_str(), (13.0, 20.0), pal.text, Font::MONOSPACE).wrapping(iced::widget::text::Wrapping::Word))
+            Block::Pre(text) => container(crate::widgets::t(text.as_str(), (13.0, 20.0), pal.text, crate::theme::mono()).wrapping(iced::widget::text::Wrapping::Word))
                 .padding(12)
                 .width(Length::Fill)
                 .style(move |_| container::Style {

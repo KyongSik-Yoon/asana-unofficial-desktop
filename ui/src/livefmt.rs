@@ -238,7 +238,7 @@ fn format(v: u16, s: &Settings, latin: bool) -> Format<Font> {
         font.style = FontStyle::Italic;
     }
     if v & CODE != 0 {
-        font = Font::MONOSPACE;
+        font = crate::theme::mono();
         color = Some(s.code);
     }
     if v & (STRIKE | QUOTE) != 0 {
@@ -304,7 +304,7 @@ mod tests {
         let mut h = Live::new(&s);
         let lines = ["보통", "```", "**굵게 아님**", "```", "**굵게**"];
         let out: Vec<Vec<(Range<usize>, Format<Font>)>> = lines.iter().map(|l| h.highlight_line(l).collect()).collect();
-        assert_eq!(out[2][0].1.font, Some(Font::MONOSPACE), "inside code block");
+        assert_eq!(out[2][0].1.font, Some(crate::theme::mono()), "inside code block");
         assert!(out[4].iter().any(|(_, f)| f.font.is_some_and(|x| x.weight == Weight::Bold)), "after block");
         // 줄이 바뀌면 그 줄부터 다시
         h.change_line(3);

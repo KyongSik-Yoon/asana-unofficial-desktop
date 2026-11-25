@@ -214,7 +214,7 @@ fn task_menu<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     let g = d.row.gid.clone();
     let web = Message::OpenUrl(d.permalink_url.clone());
     let keycap = |k: &'static str| -> Element<'a, Message> {
-        container(t(k, ty::SMALL, pal.text_weak, iced::Font::MONOSPACE))
+        container(t(k, ty::SMALL, pal.text_weak, crate::theme::mono()))
             .padding([1, 5])
             .style(move |_| container::Style { background: Some(Background::Color(pal.bg_medium)), border: Border { radius: 4.0.into(), ..Border::default() }, ..Default::default() })
             .into()
@@ -1404,7 +1404,7 @@ fn fmt_style_menu(app: &App, cur: crate::Fmt) -> Element<'_, Message> {
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
     let chip = |k: &'static str| -> Element<'_, Message> {
-        container(t(k, ty::SMALL, pal.text_weak, iced::Font::MONOSPACE))
+        container(t(k, ty::SMALL, pal.text_weak, crate::theme::mono()))
             .padding([1, 5])
             .style(move |_| container::Style {
                 background: Some(Background::Color(pal.bg_medium)),

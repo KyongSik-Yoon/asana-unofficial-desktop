@@ -48,7 +48,7 @@ DOM 실측(getBoundingClientRect·getComputedStyle)과 스크린샷을 asana-ui 
 | 사이드바 폭·항목 높이 | 240px, 32px, radius 6 | 추정 | |
 | 사이드바 그룹 머리글 | chevron + 14px medium + "+" | 추정 | |
 | 본문 카드 | 흰 배경, radius 8, 1px nav-border, 우·하 8px 여백 | 추정 | |
-| 폰트 | Liberation Sans + Noto Sans CJK KR | 추정 (Chrome 이 Helvetica→Nimbus Sans 로 고를 수 있음. 검수 때 DevTools Computed 의 렌더 폰트 확인) | |
+| 폰트 | IBM Plex Sans KR(라틴·한글), 고정폭 JetBrains Mono | 의도적으로 웹과 다름 — 사용자가 agent-world 와 같은 글꼴을 골랐다(2026-11-25). 이전: Liberation Sans + Noto Sans CJK KR | |
 | 색 | 맥 앱 CSS 토큰(라이트 :root, 다크 theme--darkMode) | 확정 | |
 
 ## 3. 맥 앱 단축키 (번들 main/index.js 메뉴 템플릿에서 추출, CmdOrCtrl → Ctrl)
