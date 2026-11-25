@@ -11,6 +11,8 @@ use iced::widget::{button, column, container, row, scrollable, space, text_edito
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow};
 
 pub const COMMENT_ID: &str = "comment-editor";
+pub const STORY_EDIT_ID: &str = "story-edit-editor";
+pub const PANE_SCROLL_ID: &str = "pane-scroll";
 pub const NOTES_ID: &str = "notes-editor";
 pub const ASSIGNEE_ID: &str = "assignee-input";
 pub const SUBTASK_INPUT_ID: &str = "subtask-input";
@@ -957,29 +959,15 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     if app.activity_oldest && let Some(c) = created.take() {
         activity = activity.push(c);
     }
+    // 웹: 고정한 댓글은 맨 위에 노란 사본으로도 보인다
+    for st in d.stories.iter().filter(|st| st.kind == "comment" && st.is_pinned) {
+        activity = activity.push(comment(app, d, st, true));
+    }
     for st in shown {
         let who = st.created_by.as_ref();
         let name = who.map(|u| u.name.as_str()).unwrap_or("");
         if st.kind == "comment" {
-            activity = activity.push(
-                row![
-                    match who {
-                        Some(u) => app.avatar(&u.gid, &u.name, u.photo.as_deref(), 32.0),
-                        None => app.empty_avatar(32.0),
-                    },
-                    column![
-                        row![t(name, ty::BODY, pal.text, theme::semibold()), t(dates::relative_time(&st.created_at, app.lang), ty::SMALL, pal.text_weak, theme::regular())]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
-                        match app.rich.get(&format!("story:{}", st.gid)) {
-                            Some(blocks) => crate::html::view(app, blocks),
-                            None => t(st.text.as_str(), ty::BODY_LOOSE, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word).into(),
-                        },
-                    ]
-                    .spacing(4),
-                ]
-                .spacing(12),
-            );
+            activity = activity.push(comment(app, d, st, false));
         } else {
             activity = activity.push(system_line(app, name, &st.text, &st.created_at));
         }
@@ -1013,7 +1001,176 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     .spacing(4)
     .padding(Padding { top: 16.0, left: 24.0, right: 24.0, bottom: 32.0 });
 
-    scrollable(content).height(Length::Fill).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)).into()
+    scrollable(content).id(PANE_SCROLL_ID).height(Length::Fill).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)).into()
+}
+
+/// 댓글 한 개(웹 실측): 이름 · 시간 (edited), 본문, 반응 알약. 마우스를 올리면 오른쪽 위에
+/// [👍 👀 🙌 😀+ | Reply | ⋯] 도구 줄. 👍(좋아요)·고정·수정·삭제·링크 복사는 앱에서, 다른 이모지 반응·답글(스레드)·
+/// 알림 끄기는 공개 API 가 없어 브라우저로 연다. pinned_copy 는 맨 위 고정 사본(노란 배경).
+fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinned_copy: bool) -> Element<'a, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let task = d.row.gid.clone();
+    let sg = st.gid.clone();
+    let key = if pinned_copy { format!("pin:{sg}") } else { sg.clone() };
+    let web = Message::OpenUrl(st.permalink_url.clone());
+    let editing = !pinned_copy && app.story_edit.as_ref().is_some_and(|e| e.gid == st.gid);
+    let menu_open = app.story_menu.as_deref() == Some(key.as_str());
+    let show_tools = !editing && (menu_open || app.story_hover.as_deref() == Some(key.as_str()));
+    let who = st.created_by.as_ref();
+    let name = who.map(|u| u.name.as_str()).unwrap_or("");
+
+    let mut when = format!("· {}", dates::relative_time(&st.created_at, app.lang));
+    if st.is_edited {
+        when.push_str(if ko { " (수정됨)" } else { " (edited)" });
+    }
+    let mut head = row![t(name, ty::BODY, pal.text, theme::semibold()), t(when, ty::SMALL, pal.text_weak, theme::regular())].spacing(6).align_y(Alignment::Center).height(Length::Fixed(28.0));
+    if show_tools {
+        let tool = |content: Element<'a, Message>, msg: Message| -> Element<'a, Message> {
+            button(container(content).center_y(Length::Fill)).on_press(msg).height(Length::Fixed(28.0)).padding([0, 6]).style(widgets::ghost_style(pal, 6.0, pal.icon)).into()
+        };
+        let emoji = |e: &'a str| -> Element<'a, Message> { t(e, (16.0, 20.0), pal.text, theme::regular()).into() };
+        let sep = || widgets::vline(pal.border, 20.0);
+        let more = crate::popover::popover(
+            tool(Icon::More.view(16.0, pal.icon).into(), Message::StoryMenu(if menu_open { None } else { Some(key.clone()) })),
+            menu_open.then(|| story_menu(app, &task, st)),
+            Message::StoryMenu(None),
+        );
+        let bar = row![
+            tool(emoji("👍"), Message::StoryLike(task.clone(), sg.clone())),
+            tool(emoji("👀"), web.clone()),
+            tool(emoji("🙌"), web.clone()),
+            tool(Icon::Emoji.view(16.0, pal.icon).into(), web.clone()),
+            sep(),
+            tool(row![Icon::Comment.view(14.0, pal.icon), t(if ko { "답글" } else { "Reply" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center).into(), web.clone()),
+            sep(),
+            more,
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center);
+        head = head.push(space::horizontal()).push(container(bar).padding([0, 4]).style(move |_| container::Style {
+            background: Some(Background::Color(pal.card_bg)),
+            border: Border { radius: 8.0.into(), width: 1.0, color: pal.border },
+            shadow: Shadow { color: Color { a: 0.08, ..Color::BLACK }, offset: iced::Vector::new(0.0, 1.0), blur_radius: 4.0 },
+            ..Default::default()
+        }));
+    }
+
+    let body: Element<'a, Message> = match app.story_edit.as_ref().filter(|_| editing) {
+        Some(e) => {
+            let editor = text_editor(&e.content)
+                .id(STORY_EDIT_ID)
+                .highlight_with::<crate::livefmt::Live>(crate::livefmt::Settings::new(&pal, e.mentions.iter().map(|m| m.0.clone()).collect(), &e.content), crate::livefmt::to_format)
+                .on_action(Message::StoryEditAction)
+                .key_binding(|kp| {
+                    if kp.modifiers.control() && matches!(kp.key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)) {
+                        return Some(text_editor::Binding::Custom(Message::StoryEditSave));
+                    }
+                    text_editor::Binding::from_key_press(kp)
+                })
+                .size(14)
+                .font(theme::regular())
+                .padding([8, 12])
+                .height(Length::Shrink)
+                .min_height(36)
+                .style(move |_, _| text_editor::Style { background: Background::Color(pal.card_bg), border: Border { radius: 6.0.into(), width: 1.0, color: pal.primary_bg }, placeholder: pal.text_weak, value: pal.text, selection: pal.selected_bg });
+            let cancel = button(t(if ko { "취소" } else { "Cancel" }, ty::SMALL, pal.text, theme::regular())).on_press(Message::StoryEditCancel).padding([4, 10]).style(widgets::ghost_style(pal, 6.0, pal.text));
+            let save = button(t(if ko { "변경 사항 저장" } else { "Save changes" }, ty::SMALL, Color::WHITE, theme::medium())).on_press(Message::StoryEditSave).padding([4, 10]).style(move |_, st| button::Style {
+                background: Some(Background::Color(if matches!(st, button::Status::Hovered) { pal.primary_bg_hover } else { pal.primary_bg })),
+                text_color: Color::WHITE,
+                border: Border { radius: 6.0.into(), ..Border::default() },
+                ..Default::default()
+            });
+            column![editor, row![space::horizontal(), cancel, save].spacing(8)].spacing(8).into()
+        }
+        None => match app.rich.get(&format!("story:{}", st.gid)) {
+            Some(blocks) => crate::html::view(app, blocks),
+            None => t(st.text.as_str(), ty::BODY_LOOSE, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word).into(),
+        },
+    };
+
+    // 반응 알약: 👍 는 좋아요 수(누르면 토글), 다른 이모지는 보기만(누르면 웹), 끝에 반응 추가(웹)
+    let mut col = column![head, body].spacing(2);
+    let others: Vec<&crate::ipc::Reaction> = st.reaction_summary.iter().filter(|r| r.emoji_base != "👍" && r.count > 0).collect();
+    if st.num_likes > 0 || !others.is_empty() {
+        let chip = |emoji: String, count: u32, mine: bool, msg: Message| -> Element<'a, Message> {
+            button(row![t(emoji, (14.0, 18.0), pal.text, theme::regular()), t(count.to_string(), ty::SMALL, if mine { pal.primary_text } else { pal.text_weak }, theme::regular())].spacing(4).align_y(Alignment::Center))
+                .on_press(msg)
+                .padding([2, 8])
+                .style(move |_, s| button::Style {
+                    background: Some(Background::Color(if mine { pal.selected_bg } else if matches!(s, button::Status::Hovered) { pal.bg_hover } else { Color::TRANSPARENT })),
+                    text_color: pal.text,
+                    border: Border { radius: 6.0.into(), width: 1.0, color: if mine { pal.primary_bg } else { pal.border } },
+                    ..Default::default()
+                })
+                .into()
+        };
+        let mut chips = row![].spacing(6).align_y(Alignment::Center);
+        if st.num_likes > 0 {
+            chips = chips.push(chip("👍".into(), st.num_likes, st.liked, Message::StoryLike(task.clone(), sg.clone())));
+        }
+        for r in others {
+            chips = chips.push(chip(r.emoji_base.clone(), r.count, r.reacted, web.clone()));
+        }
+        chips = chips.push(button(Icon::Emoji.view(16.0, pal.icon)).on_press(web.clone()).padding(4).style(widgets::ghost_style(pal, 6.0, pal.icon)));
+        col = col.push(container(chips).padding(Padding { top: 6.0, ..Padding::ZERO }));
+    }
+
+    let inner = row![
+        match who {
+            Some(u) => app.avatar(&u.gid, &u.name, u.photo.as_deref(), 32.0),
+            None => app.empty_avatar(32.0),
+        },
+        col.width(Length::Fill),
+    ]
+    .spacing(12);
+    // 고정: 왼쪽 노란 막대(원래 자리도), 맨 위 사본은 노란 배경까지
+    let framed: Element<'a, Message> = if st.is_pinned {
+        row![
+            container(space()).width(Length::Fixed(3.0)).height(Length::Fill).style(move |_| container::Style { background: Some(Background::Color(pal.pinned_bar)), ..Default::default() }),
+            container(inner).padding([8, 12]).width(Length::Fill),
+        ]
+        .height(Length::Shrink)
+        .into()
+    } else {
+        inner.into()
+    };
+    let framed = container(framed).width(Length::Fill).style(move |_| container::Style {
+        background: (pinned_copy && st.is_pinned).then_some(Background::Color(pal.pinned_bg)),
+        ..Default::default()
+    });
+    iced::widget::mouse_area(framed).on_enter(Message::StoryHover(key.clone(), true)).on_exit(Message::StoryHover(key, false)).into()
+}
+
+/// 댓글 ⋯ 메뉴(웹 실측 순서). 수정·삭제는 내 댓글(is_editable)만.
+fn story_menu<'a>(app: &'a App, task: &str, st: &'a crate::ipc::Story) -> Element<'a, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let item = |label: &'static str, msg: Message, danger: bool| -> Element<'a, Message> {
+        let fg = if danger { pal.danger_text } else { pal.text };
+        button(container(t(label, ty::BODY, fg, theme::regular())).center_y(Length::Fill)).on_press(msg).width(Length::Fill).height(Length::Fixed(32.0)).padding([0, 10]).style(widgets::ghost_style(pal, 6.0, fg)).into()
+    };
+    let (task, sg) = (task.to_string(), st.gid.clone());
+    let mut col = column![item(
+        match (st.is_pinned, ko) {
+            (false, false) => "Pin to top",
+            (false, true) => "맨 위에 고정",
+            (true, false) => "Unpin from top",
+            (true, true) => "고정 해제",
+        },
+        Message::StoryPin(task.clone(), sg.clone(), !st.is_pinned),
+        false
+    )];
+    if st.is_editable {
+        col = col.push(item(if ko { "댓글 수정" } else { "Edit comment" }, Message::StoryEditStart(task.clone(), sg.clone()), false));
+    }
+    col = col
+        .push(item(if ko { "댓글 링크 복사" } else { "Copy comment link" }, Message::StoryCopyLink(st.permalink_url.clone()), false))
+        .push(item(if ko { "알림 끄기" } else { "Stop notifications" }, Message::OpenUrl(st.permalink_url.clone()), false));
+    if st.is_editable {
+        col = col.push(item(if ko { "댓글 삭제" } else { "Delete comment" }, Message::StoryDelete(task, sg), true));
+    }
+    container(col.padding(4)).width(Length::Fixed(200.0)).style(widgets::menu_style(pal)).into()
 }
 
 fn system_line<'a>(app: &'a App, who: &str, what: &str, at: &str) -> Element<'a, Message> {

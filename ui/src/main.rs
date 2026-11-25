@@ -126,6 +126,15 @@ pub enum Conn {
 }
 
 /// 열린 태스크 패널의 편집 상태(현재 탭의 pane 과 같은 gid 일 때만 유효).
+/// 댓글 수정 중(웹 "Edit comment"): 표시 문법으로 편집하고 저장할 때 html_text 로 되돌린다
+#[derive(Debug)]
+pub struct StoryEdit {
+    pub task: String,
+    pub gid: String,
+    pub content: text_editor::Content,
+    pub mentions: Vec<(String, String)>,
+}
+
 pub struct Draft {
     pub gid: String,
     /// 서버에서 받은 원본(변경이 없으면 저장하지 않는다)
@@ -377,6 +386,10 @@ pub struct App {
     pub renaming_section: Option<(String, String)>,
     /// 태스크 패널 ⋯ 메뉴, 패널 안 하위 작업 입력
     pub pane_menu: bool,
+    /// 마우스가 올라간 댓글(도구 줄을 보인다), ⋯ 메뉴가 열린 댓글, 수정 중인 댓글
+    pub story_hover: Option<String>,
+    pub story_menu: Option<String>,
+    pub story_edit: Option<StoryEdit>,
     /// 페이지 제목 ▾ 메뉴: 0 메뉴, 1 색 고르기, 2 삭제 확인
     pub header_menu: Option<u8>,
     /// 프로젝트 대화상자(설정·공유·상태·복제·템플릿·포트폴리오, 새 포트폴리오·목표)
@@ -562,6 +575,20 @@ pub enum Message {
     StartAddSection(SecPos),
     StartAddTop(String),
     PaneMenu(bool),
+    /// 댓글 hover 도구 줄·⋯ 메뉴: (작업 gid, 댓글 gid)
+    /// (댓글 키, 들어옴): 나갈 때는 지금 그 키일 때만 지운다(아래→위로 옮길 때 들어옴이 먼저 온다)
+    StoryHover(String, bool),
+    StoryMenu(Option<String>),
+    StoryLike(String, String),
+    StoryPin(String, String, bool),
+    StoryCopyLink(String),
+    StoryEditStart(String, String),
+    StoryEditAction(text_editor::Action),
+    StoryEditSave,
+    StoryEditCancel,
+    StoryDelete(String, String),
+    StoryUpdated(String, Result<ipc::Story, String>),
+    StoryDeleted(String, Result<(), String>),
     HeaderMenu(bool),
     /// 지금 목록을 CSV 로 저장(포털 저장 창) / 인쇄용 화면으로 열기, 작업 인쇄
     ExportCsv,
@@ -748,6 +775,9 @@ impl App {
             renaming_section: None,
             header_hover: None,
             pane_menu: false,
+            story_hover: None,
+            story_menu: None,
+            story_edit: None,
             header_menu: None,
             dialog: None,
             shell_menu: None,
@@ -968,6 +998,10 @@ impl App {
                 self.rich.entry(format!("story:{}", s.gid)).or_insert_with(|| html::parse(&s.html_text));
             }
         }
+    }
+
+    fn story_mut(&mut self, task: &str, story: &str) -> Option<&mut ipc::Story> {
+        self.details.get_mut(task)?.stories.iter_mut().find(|s| s.gid == story)
     }
 
     pub fn find_row(&self, gid: &str) -> Option<&ipc::TaskRow> {
@@ -1318,6 +1352,8 @@ impl App {
                 }
                 let flush = self.flush_draft();
                 self.pane_menu = false;
+                self.story_menu = None;
+                self.story_edit = None;
                 self.subtask_input = None;
                 self.pane_picker = None;
                 self.pane_section_menu = None;
@@ -1901,6 +1937,128 @@ impl App {
                 }
                 Task::none()
             }
+            Message::StoryHover(key, on) => {
+                if on {
+                    self.story_hover = Some(key);
+                } else if self.story_hover.as_deref() == Some(key.as_str()) {
+                    self.story_hover = None;
+                }
+                Task::none()
+            }
+            Message::StoryMenu(g) => {
+                self.story_menu = g;
+                Task::none()
+            }
+            Message::StoryLike(task, sg) => {
+                let Some(st) = self.story_mut(&task, &sg) else { return Task::none() };
+                let liked = !st.liked;
+                st.liked = liked;
+                st.num_likes = if liked { st.num_likes + 1 } else { st.num_likes.saturating_sub(1) };
+                let t = task.clone();
+                Task::perform(ipc::patch_story(sg, task, serde_json::json!({ "liked": liked })), move |r| Message::StoryUpdated(t.clone(), r))
+            }
+            Message::StoryPin(task, sg, pin) => {
+                self.story_menu = None;
+                let Some(st) = self.story_mut(&task, &sg) else { return Task::none() };
+                st.is_pinned = pin;
+                let t = task.clone();
+                Task::perform(ipc::patch_story(sg, task, serde_json::json!({ "is_pinned": pin })), move |r| Message::StoryUpdated(t.clone(), r))
+            }
+            Message::StoryCopyLink(url) => {
+                self.story_menu = None;
+                self.toast = Some(url.clone());
+                Task::batch([iced::clipboard::write(url), Task::perform(async { tokio::time::sleep(Duration::from_secs(3)).await }, |_| Message::DismissToast)])
+            }
+            Message::StoryEditStart(task, sg) => {
+                self.story_menu = None;
+                let Some(st) = self.details.get(&task).and_then(|d| d.stories.iter().find(|s| s.gid == sg)) else { return Task::none() };
+                let (text, mentions, ok) = match self.rich.get(&format!("story:{sg}")) {
+                    Some(blocks) => html::to_markup(&st.html_text, blocks),
+                    None => (st.text.clone(), Vec::new(), true),
+                };
+                // 표·이미지처럼 표시 문법으로 되돌릴 수 없는 댓글은 잃지 않게 웹에서 고친다
+                if !ok {
+                    return self.update(Message::OpenUrl(st.permalink_url.clone()));
+                }
+                self.story_edit = Some(StoryEdit { task, gid: sg, content: text_editor::Content::with_text(&text), mentions });
+                iced::widget::operation::focus(pane::STORY_EDIT_ID)
+            }
+            Message::StoryEditAction(a) => {
+                if let Some(e) = self.story_edit.as_mut() {
+                    e.content.perform(a);
+                }
+                Task::none()
+            }
+            Message::StoryEditCancel => {
+                self.story_edit = None;
+                Task::none()
+            }
+            Message::StoryEditSave => {
+                let Some(e) = self.story_edit.take() else { return Task::none() };
+                let text = e.content.text().trim().to_string();
+                if text.is_empty() {
+                    self.story_edit = Some(e);
+                    return Task::none();
+                }
+                let html = fmt::to_html_with(&text, &e.mentions);
+                match &html {
+                    Some(h) => {
+                        self.rich.insert(format!("story:{}", e.gid), html::parse(h));
+                    }
+                    None => {
+                        self.rich.remove(&format!("story:{}", e.gid));
+                    }
+                }
+                if let Some(st) = self.story_mut(&e.task, &e.gid) {
+                    st.text = text.clone();
+                    st.is_edited = true;
+                }
+                let body = match html {
+                    Some(h) => serde_json::json!({ "html_text": h }),
+                    None => serde_json::json!({ "text": text }),
+                };
+                let t = e.task.clone();
+                Task::perform(ipc::patch_story(e.gid, e.task, body), move |r| Message::StoryUpdated(t.clone(), r))
+            }
+            Message::StoryDelete(task, sg) => {
+                self.story_menu = None;
+                if let Some(d) = self.details.get_mut(&task) {
+                    d.stories.retain(|s| s.gid != sg);
+                }
+                self.rich.remove(&format!("story:{sg}"));
+                let ko = self.lang == i18n::Lang::Ko;
+                self.toast = Some(if ko { "댓글을 삭제했습니다" } else { "Comment deleted" }.to_string());
+                let t = task.clone();
+                Task::batch([
+                    Task::perform(ipc::delete_story(sg, task), move |r| Message::StoryDeleted(t.clone(), r)),
+                    Task::perform(async { tokio::time::sleep(Duration::from_secs(3)).await }, |_| Message::DismissToast),
+                ])
+            }
+            Message::StoryUpdated(task, r) => match r {
+                Ok(st) => {
+                    let inner = st.html_text.trim().trim_start_matches("<body>").trim_end_matches("</body>");
+                    if inner.contains('<') {
+                        self.rich.insert(format!("story:{}", st.gid), html::parse(&st.html_text));
+                    } else {
+                        self.rich.remove(&format!("story:{}", st.gid));
+                    }
+                    if let Some(old) = self.story_mut(&task, &st.gid) {
+                        *old = st;
+                    }
+                    Task::none()
+                }
+                Err(e) => {
+                    self.toast = Some(e);
+                    self.load_task(task)
+                }
+            },
+            Message::StoryDeleted(task, r) => match r {
+                Ok(()) => Task::none(),
+                Err(e) => {
+                    self.toast = Some(e);
+                    self.load_task(task)
+                }
+            },
             Message::DeleteAttachment(task, att) => {
                 if let Some(d) = self.details.get_mut(&task) {
                     d.attachments.retain(|a| a.gid != att);
@@ -3233,6 +3391,22 @@ impl App {
                         self.pane_picker = None;
                         self.update(Message::AttachFiles)
                     }
+                    // 첫 댓글은 화면에서만 고정(서버에 쓰지 않음), 마지막 댓글에 마우스를 올린 상태, 패널 맨 아래로
+                    "p6-comment-tools" => {
+                        self.pane_picker = None;
+                        let Some(g) = self.tab().pane.clone() else { return Task::none() };
+                        let Some(d) = self.details.get_mut(&g) else { return Task::none() };
+                        let comments: Vec<usize> = d.stories.iter().enumerate().filter(|(_, s)| s.kind == "comment").map(|(i, _)| i).collect();
+                        if let Some(&i) = comments.first() {
+                            d.stories[i].is_pinned = true;
+                        }
+                        self.story_hover = comments.last().map(|&i| d.stories[i].gid.clone());
+                        iced::widget::operation::snap_to_end(pane::PANE_SCROLL_ID)
+                    }
+                    "p7-comment-menu" => {
+                        self.story_menu = self.story_hover.clone();
+                        iced::widget::operation::snap_to_end(pane::PANE_SCROLL_ID)
+                    }
                     "r1-edited" => {
                         use iced::widget::text_editor::{Action, Edit, Motion};
                         let _ = self.update(Message::NotesAction(Action::Move(Motion::DocumentEnd)));
@@ -3591,6 +3765,12 @@ impl App {
             keyboard::Key::Named(Named::Escape) => {
                 if self.fmt_menu.is_some() {
                     self.fmt_menu = None;
+                    Task::none()
+                } else if self.story_menu.is_some() {
+                    self.story_menu = None;
+                    Task::none()
+                } else if self.story_edit.is_some() {
+                    self.story_edit = None;
                     Task::none()
                 } else if let Some(m) = self.view_menu {
                     // 안쪽 드롭다운이면 패널로, 패널이면 닫기

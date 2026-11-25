@@ -1402,3 +1402,104 @@ fn column_borders_have_resize_grips() {
     let msgs: Vec<Message> = ui.into_messages().collect();
     assert!(msgs.iter().any(|m| matches!(m, Message::ResizeStart(Divider::Pane))), "got {msgs:?}");
 }
+
+fn story(gid: &str, who: &str, text: &str, mine: bool) -> crate::ipc::Story {
+    crate::ipc::Story {
+        gid: gid.into(),
+        kind: "comment".into(),
+        resource_subtype: "comment_added".into(),
+        text: text.into(),
+        html_text: format!("<body>{text}</body>"),
+        created_at: "2026-11-20T00:00:00Z".into(),
+        created_by: Some(crate::ipc::UserRef { gid: if mine { "me".into() } else { "u2".into() }, name: who.into(), ..Default::default() }),
+        is_editable: mine,
+        permalink_url: format!("https://app.asana.com/0/t1/t1/{gid}"),
+        ..Default::default()
+    }
+}
+
+fn comments_app() -> App {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let mut other = story("s2", "Ryan", "Looks good", false);
+    other.num_likes = 2;
+    other.reaction_summary = vec![crate::ipc::Reaction { emoji_base: "👀".into(), count: 1, reacted: false }];
+    let detail = TaskDetail { row: row("t1", "Write spec"), stories: vec![story("s1", "Sam", "My note", true), other], ..Default::default() };
+    let _ = app.update(Message::TaskLoaded("t1".into(), Ok(detail)));
+    app.activity_oldest = true; // s1(내 댓글)이 먼저
+    app
+}
+
+/// 댓글은 패널 맨 아래라 키 큰 화면에서 본다
+fn tall(app: &App) -> Simulator<'_, Message> {
+    Simulator::with_size(iced::Settings::default(), (1600.0, 2400.0), shell::view(app))
+}
+
+fn clicks(app: &App, target: &str) -> Vec<Message> {
+    let mut ui = tall(app);
+    ui.click(target).unwrap_or_else(|_| panic!("{target} visible"));
+    ui.into_messages().collect()
+}
+
+#[test]
+fn comment_hover_toolbar_and_menu() {
+    let mut app = comments_app();
+    // 마우스를 올리기 전에는 도구 줄이 없다
+    assert!(tall(&app).find("Reply").is_err());
+    // 아래 → 위로 옮기면 '들어옴'이 '나감'보다 먼저 와도 올라간 댓글이 남는다
+    apply(&mut app, vec![Message::StoryHover("s2".into(), true), Message::StoryHover("s1".into(), true), Message::StoryHover("s2".into(), false)]);
+    assert_eq!(app.story_hover.as_deref(), Some("s1"));
+
+    // 👍 = 좋아요(앱에서 토글), Reply 는 스레드 API 가 없어 웹으로
+    let msgs = clicks(&app, "👍");
+    assert!(msgs.iter().any(|m| matches!(m, Message::StoryLike(t, s) if t == "t1" && s == "s1")), "got {msgs:?}");
+    apply(&mut app, msgs);
+    let s1 = &app.details["t1"].stories[0];
+    assert!(s1.liked && s1.num_likes == 1);
+    let msgs = clicks(&app, "Reply");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenUrl(u) if u.ends_with("/s1"))), "got {msgs:?}");
+
+    // 내 댓글 ⋯: 고정·수정·링크·알림 끄기·삭제
+    apply(&mut app, vec![Message::StoryMenu(Some("s1".into()))]);
+    for label in ["Pin to top", "Edit comment", "Copy comment link", "Stop notifications", "Delete comment"] {
+        assert!(tall(&app).find(label).is_ok(), "{label} missing");
+    }
+    // 남의 댓글에는 수정·삭제가 없다
+    apply(&mut app, vec![Message::StoryHover("s2".into(), true), Message::StoryMenu(Some("s2".into()))]);
+    assert!(tall(&app).find("Edit comment").is_err() && tall(&app).find("Delete comment").is_err());
+    assert!(tall(&app).find("Pin to top").is_ok());
+
+    // 고정: 맨 위 사본이 생기고 메뉴는 '고정 해제'로
+    let msgs = clicks(&app, "Pin to top");
+    assert!(msgs.iter().any(|m| matches!(m, Message::StoryPin(_, s, true) if s == "s2")), "got {msgs:?}");
+    apply(&mut app, msgs);
+    assert!(app.details["t1"].stories[1].is_pinned && app.story_menu.is_none());
+    apply(&mut app, vec![Message::StoryHover("pin:s2".into(), true), Message::StoryMenu(Some("pin:s2".into()))]);
+    assert!(tall(&app).find("Unpin from top").is_ok());
+}
+
+#[test]
+fn comment_edit_and_delete() {
+    let mut app = comments_app();
+    apply(&mut app, vec![Message::StoryHover("s1".into(), true), Message::StoryMenu(Some("s1".into()))]);
+    let m = clicks(&app, "Edit comment");
+    apply(&mut app, m);
+    let e = app.story_edit.as_ref().expect("editing");
+    assert_eq!(e.content.text().trim_end(), "My note");
+    // 편집 중에는 도구 줄을 숨기고 저장·취소 버튼을 보인다
+    assert!(tall(&app).find("Reply").is_err() && tall(&app).find("Save changes").is_ok());
+    app.story_edit.as_mut().unwrap().content = iced::widget::text_editor::Content::with_text("My note **v2**");
+    let m = clicks(&app, "Save changes");
+    apply(&mut app, m);
+    let s1 = &app.details["t1"].stories[0];
+    assert!(app.story_edit.is_none() && s1.is_edited && s1.text == "My note **v2**");
+    assert!(app.rich.contains_key("story:s1"), "markup saved as rich html");
+    let when = format!("· {} (edited)", crate::dates::relative_time("2026-11-20T00:00:00Z", app.lang));
+    assert!(tall(&app).find(when.as_str()).is_ok(), "{when} not shown");
+
+    apply(&mut app, vec![Message::StoryMenu(Some("s1".into()))]);
+    let m = clicks(&app, "Delete comment");
+    apply(&mut app, m);
+    assert!(app.details["t1"].stories.iter().all(|s| s.gid != "s1"));
+    assert!(tall(&app).find("My note").is_err());
+}

@@ -90,6 +90,9 @@ pub struct Palette {
     pub success_bg: Color,     // --color-success-background
     pub danger_text: Color,    // --color-danger-text
     pub warning_text: Color,   // --color-warning-text
+    /// 고정한 댓글: 맨 위 사본 배경과 왼쪽 막대(웹 실측 근사 — 프로젝트 색 표 yellow 의 연한 배경·기본색)
+    pub pinned_bg: Color,
+    pub pinned_bar: Color,
     pub btn2_bg: Color,        // --color-button-background-secondary
     pub btn2_hover: Color,     // --color-button-background-secondary-hover
     pub btn2_border: Color,    // --color-button-border-secondary
@@ -142,6 +145,8 @@ impl Palette {
         success_bg: rgb(0xe6ffe6),
         danger_text: rgb(0xbe241e),
         warning_text: rgb(0x756100),
+        pinned_bg: rgb(0xfff4cc),
+        pinned_bar: rgb(0xffd721),
         btn2_bg: rgb(0xffffff),
         btn2_hover: rgb(0xf3f3f3),
         btn2_border: rgb(0xe1e1e1),
@@ -193,6 +198,8 @@ impl Palette {
         success_bg: rgb(0x0b3315),
         danger_text: rgb(0xff7263),
         warning_text: rgb(0xe9c300),
+        pinned_bg: rgb(0x2f2600),
+        pinned_bar: rgb(0xaf9300),
         btn2_bg: rgb(0x1e1e1e),
         btn2_hover: rgb(0x262626),
         btn2_border: rgb(0x424242),

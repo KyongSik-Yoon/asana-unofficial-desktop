@@ -115,6 +115,29 @@ pub struct Story {
     pub created_by: Option<UserRef>,
     #[serde(default)]
     pub num_likes: u32,
+    #[serde(default)]
+    pub liked: bool,
+    #[serde(default)]
+    pub is_pinned: bool,
+    #[serde(default)]
+    pub is_editable: bool,
+    #[serde(default)]
+    pub is_edited: bool,
+    #[serde(default)]
+    pub permalink_url: String,
+    /// 이모지 반응 묶음. 👍 는 num_likes·liked 로 그린다(Asana 가 묶음을 늦게 채운다)
+    #[serde(default)]
+    pub reaction_summary: Vec<Reaction>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct Reaction {
+    #[serde(default)]
+    pub emoji_base: String,
+    #[serde(default)]
+    pub count: u32,
+    #[serde(default)]
+    pub reacted: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -660,6 +683,16 @@ pub async fn task_rel_remove(gid: String, rel: &'static str, other: String) -> R
 pub async fn upload(gid: String, path: String) -> Result<Attachment, String> {
     let bytes = serde_json::to_vec(&serde_json::json!({ "path": path })).map_err(|e| e.to_string())?;
     json("POST", &format!("/v1/tasks/{}/attachments", enc(&gid)), Some(&bytes)).await
+}
+
+/// 댓글 바꾸기: body 는 {text|html_text, is_pinned, liked} 중 일부
+pub async fn patch_story(gid: String, task: String, body: serde_json::Value) -> Result<Story, String> {
+    let body = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
+    json("PATCH", &format!("/v1/stories/{}?task={}", enc(&gid), enc(&task)), Some(&body)).await
+}
+
+pub async fn delete_story(gid: String, task: String) -> Result<(), String> {
+    request("DELETE", &format!("/v1/stories/{}?task={}", enc(&gid), enc(&task)), None).await.map(|_| ())
 }
 
 pub async fn delete_attachment(gid: String, task: String) -> Result<(), String> {
