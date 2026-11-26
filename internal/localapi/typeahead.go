@@ -16,7 +16,9 @@ const (
 
 	typeaheadUserFields    = "name,photo.image_60x60,email"
 	typeaheadProjectFields = "name,color,icon"
-	typeaheadTaskFields    = "name,completed,projects.name,projects.color,assignee.name,assignee.photo.image_60x60"
+	typeaheadTaskFields    = "name,completed,projects.name,projects.color,projects.icon,assignee.name,assignee.photo.image_60x60," +
+		"custom_type.gid,custom_type_status_option.gid,custom_type_status_option.name,custom_type_status_option.color," +
+		"custom_fields.gid,custom_fields.name,custom_fields.type,custom_fields.display_value"
 )
 
 // TypeaheadUser is a UserRef plus the optional email (omitted when Asana did not return one).
@@ -26,11 +28,13 @@ type TypeaheadUser struct {
 }
 
 type TypeaheadTask struct {
-	GID       string       `json:"gid"`
-	Name      string       `json:"name"`
-	Completed bool         `json:"completed"`
-	Projects  []ProjectRef `json:"projects"`
-	Assignee  *UserRef     `json:"assignee"`
+	GID          string        `json:"gid"`
+	Name         string        `json:"name"`
+	Completed    bool          `json:"completed"`
+	Projects     []ProjectRef  `json:"projects"`
+	Assignee     *UserRef      `json:"assignee"`
+	CustomStatus *CustomStatus `json:"custom_status,omitempty"`
+	CustomID     string        `json:"custom_id,omitempty"`
 }
 
 // Typeahead always carries all keys; types that were not requested stay empty.
@@ -38,17 +42,32 @@ type Typeahead struct {
 	Users    []TypeaheadUser `json:"users"`
 	Projects []ProjectRef    `json:"projects"`
 	Tasks    []TypeaheadTask `json:"tasks"`
-	Tags     []Ref           `json:"tags"`
+	Tags     []TagRef        `json:"tags"`
 }
 
 func newTypeahead() *Typeahead {
-	return &Typeahead{Users: []TypeaheadUser{}, Projects: []ProjectRef{}, Tasks: []TypeaheadTask{}, Tags: []Ref{}}
+	return &Typeahead{Users: []TypeaheadUser{}, Projects: []ProjectRef{}, Tasks: []TypeaheadTask{}, Tags: []TagRef{}}
+}
+
+func taskCustomID(t aTask) string {
+	for _, cf := range t.CustomFields {
+		if cf.DisplayValue == nil || *cf.DisplayValue == "" {
+			continue
+		}
+		if cf.Type == "custom_id" {
+			return *cf.DisplayValue
+		}
+	}
+	return ""
 }
 
 // typeaheadGet fetches (ws, typ, query, count) through a 20s TTL cache + singleflight.
-// typ is "user", "project", "task" or "all" (the three upstream calls run in parallel).
-func (s *Server) typeaheadGet(ctx context.Context, ws, typ, query string, count int) (*Typeahead, error) {
+// typ is "user", "project", "task", "tag" or "all" (the three upstream calls run in parallel).
+func (s *Server) typeaheadGet(ctx context.Context, ws, typ, query string, count int, refresh bool) (*Typeahead, error) {
 	key := ws + "|" + typ + "|" + strconv.Itoa(count) + "|" + query
+	if refresh {
+		s.typeahead.Invalidate(key)
+	}
 	return s.typeahead.Get(ctx, key, func(ctx context.Context) (*Typeahead, error) {
 		out := newTypeahead()
 		var fns []func() error
@@ -82,9 +101,17 @@ func (s *Server) typeaheadGet(ctx context.Context, ws, typ, query string, count 
 				if err := s.typeaheadFetch(ctx, ws, "task", typeaheadTaskFields, query, count, &raw); err != nil {
 					return err
 				}
+				ab := s.customTypeOptions(ctx, raw)
 				for _, t := range raw {
-					out.Tasks = append(out.Tasks, TypeaheadTask{GID: t.GID, Name: t.Name, Completed: t.Completed,
-						Projects: projectRefs(t.Projects), Assignee: t.Assignee.ref()})
+					var cs *CustomStatus
+					if t.CustomStatus != nil && t.CustomStatus.Name != "" {
+						cs = &CustomStatus{GID: t.CustomStatus.GID, Name: t.CustomStatus.Name, Color: t.CustomStatus.Color, Abbr: ab.abbr(t)}
+					}
+					out.Tasks = append(out.Tasks, TypeaheadTask{
+						GID: t.GID, Name: t.Name, Completed: t.Completed,
+						Projects: projectRefs(t.Projects), Assignee: t.Assignee.ref(),
+						CustomStatus: cs, CustomID: taskCustomID(t),
+					})
 				}
 				return nil
 			})
@@ -92,12 +119,12 @@ func (s *Server) typeaheadGet(ctx context.Context, ws, typ, query string, count 
 		// 태그는 "all" 에 넣지 않는다(검색 화면은 태그를 보이지 않음)
 		if typ == "tag" {
 			fns = append(fns, func() error {
-				var raw []aRef
-				if err := s.typeaheadFetch(ctx, ws, "tag", "name", query, count, &raw); err != nil {
+				var raw []aTag
+				if err := s.typeaheadFetch(ctx, ws, "tag", "name,color", query, count, &raw); err != nil {
 					return err
 				}
 				for _, t := range raw {
-					out.Tags = append(out.Tags, Ref{GID: t.GID, Name: t.Name})
+					out.Tags = append(out.Tags, TagRef{GID: t.GID, Name: t.Name, Color: t.Color})
 				}
 				return nil
 			})
@@ -140,7 +167,7 @@ func (s *Server) handleTypeahead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	v, err := s.typeaheadGet(r.Context(), ws, typ, q.Get("query"), count)
+	v, err := s.typeaheadGet(r.Context(), ws, typ, q.Get("query"), count, isRefresh(r))
 	if err != nil {
 		writeErr(w, err)
 		return

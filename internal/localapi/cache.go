@@ -3,6 +3,7 @@ package localapi
 import (
 	"container/list"
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,9 @@ func (g *singleflightGroup[T]) Do(ctx context.Context, key string, fn func(conte
 		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		defer func() {
+			if r := recover(); r != nil {
+				c.err = fmt.Errorf("singleflight panic: %v", r)
+			}
 			g.mu.Lock()
 			delete(g.calls, key)
 			g.mu.Unlock()
@@ -114,11 +118,29 @@ func (c *ttlMap[T]) Peek(key string) (T, bool) {
 	return zero, false
 }
 
+// Gen returns the current invalidation generation counter.
+func (c *ttlMap[T]) Gen() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen
+}
+
 // Put stores a value fetched elsewhere (batch requests).
 func (c *ttlMap[T]) Put(key string, v T) {
 	c.mu.Lock()
 	c.m[key] = ttlEntry[T]{val: v, at: time.Now()}
 	c.mu.Unlock()
+}
+
+// PutIfGen stores v only if no invalidation happened since gen was captured.
+func (c *ttlMap[T]) PutIfGen(key string, gen uint64, v T) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gen != gen {
+		return false
+	}
+	c.m[key] = ttlEntry[T]{val: v, at: time.Now()}
+	return true
 }
 
 // Invalidate drops one key; keys with a "|" suffix scope (e.g. "gid|ws") are matched by prefix "gid|".

@@ -12,11 +12,47 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shado
 
 pub const COMMENT_ID: &str = "comment-editor";
 pub const STORY_EDIT_ID: &str = "story-edit-editor";
+pub const STORY_REPLY_ID: &str = "story-reply-editor";
 pub const PANE_SCROLL_ID: &str = "pane-scroll";
 pub const NOTES_ID: &str = "notes-editor";
 pub const ASSIGNEE_ID: &str = "assignee-input";
 pub const SUBTASK_INPUT_ID: &str = "subtask-input";
 pub const PICKER_ID: &str = "pane-picker-input";
+
+/// 패널 피커에서 현재 선택 가능한 결과 메시지 목록(렌더링·방향키·Enter 가 같은 순서를 공유한다).
+pub fn pane_picker_messages(d: &TaskDetail, p: &crate::PanePicker) -> Vec<Message> {
+    use crate::PickKind;
+    let Some(r) = &p.results else { return Vec::new() };
+    let mut out = Vec::new();
+    match p.kind {
+        PickKind::Projects => {
+            for x in r.projects.iter().filter(|x| !d.memberships.iter().any(|m| m.project.gid == x.gid)) {
+                out.push(Message::PanePick(PickKind::Projects, x.gid.clone()));
+            }
+        }
+        PickKind::Tags => {
+            for x in r.tags.iter().filter(|x| !d.tags.iter().any(|g| g.gid == x.gid)) {
+                out.push(Message::PanePick(PickKind::Tags, x.gid.clone()));
+            }
+            let q = p.query.trim();
+            if !q.is_empty() && !r.tags.iter().any(|x| x.name.eq_ignore_ascii_case(q)) && !d.tags.iter().any(|x| x.name.eq_ignore_ascii_case(q)) {
+                out.push(Message::CreateTagAndAttach(q.to_string()));
+            }
+        }
+        PickKind::Deps | PickKind::Dependents => {
+            let existing: &[crate::ipc::TaskLinkRef] = if p.kind == PickKind::Deps { &d.dependencies } else { &d.dependents };
+            for x in r.tasks.iter().filter(|x| x.gid != d.row.gid && !existing.iter().any(|g| g.gid == x.gid)) {
+                out.push(Message::PanePick(p.kind, x.gid.clone()));
+            }
+        }
+        PickKind::Followers => {
+            for x in r.users.iter().filter(|x| !d.row.followers.iter().any(|f| f.gid == x.gid)) {
+                out.push(Message::PanePick(PickKind::Followers, x.gid.clone()));
+            }
+        }
+    }
+    out
+}
 
 /// 패널에서 붙일 것을 찾는 팝업(입력 + 결과). 이미 붙은 것은 결과에서 뺀다.
 fn picker_popup<'a>(app: &'a App, d: &'a TaskDetail) -> Option<Element<'a, Message>> {
@@ -27,16 +63,19 @@ fn picker_popup<'a>(app: &'a App, d: &'a TaskDetail) -> Option<Element<'a, Messa
     let ph = match (p.kind, ko) {
         (PickKind::Projects, false) => "Add task to a project",
         (PickKind::Projects, true) => "프로젝트에 작업 추가",
-        (PickKind::Tags, false) => "Add a tag",
-        (PickKind::Tags, true) => "태그 추가",
-        (PickKind::Deps, false) => "Search for a task",
-        (PickKind::Deps, true) => "작업 찾기",
+        (PickKind::Tags, false) => "Add or create a tag",
+        (PickKind::Tags, true) => "태그 찾기 또는 새 태그 만들기",
+        (PickKind::Deps, false) => "Search for a blocking task",
+        (PickKind::Deps, true) => "선행 작업 찾기",
+        (PickKind::Dependents, false) => "Search for a dependent task",
+        (PickKind::Dependents, true) => "후행 작업 찾기",
         (PickKind::Followers, false) => "Add a collaborator by name or email",
         (PickKind::Followers, true) => "이름이나 이메일로 협업자 추가",
     };
     let input = iced::widget::text_input(ph, &p.query)
         .id(PICKER_ID)
         .on_input(Message::PanePickerQuery)
+        .on_submit(Message::PanePickerSubmit)
         .size(14)
         .padding([6, 10])
         .font(theme::regular())
@@ -48,8 +87,30 @@ fn picker_popup<'a>(app: &'a App, d: &'a TaskDetail) -> Option<Element<'a, Messa
             value: pal.text,
             selection: pal.selected_bg,
         });
-    let row_btn = |content: Element<'a, Message>, msg: Message| -> Element<'a, Message> {
-        button(content).on_press(msg).width(Length::Fill).height(Length::Fixed(36.0)).padding([0, 8]).style(widgets::ghost_style(pal, 6.0, pal.text)).into()
+    let total = pane_picker_messages(d, p).len();
+    let sel = if total > 0 { Some(p.selected.min(total - 1)) } else { None };
+    let mut item_idx = 0usize;
+    let mut row_btn = |content: Element<'a, Message>, msg: Message| -> Element<'a, Message> {
+        let active = sel == Some(item_idx);
+        item_idx += 1;
+        button(content)
+            .on_press(msg)
+            .width(Length::Fill)
+            .height(Length::Fixed(36.0))
+            .padding([0, 8])
+            .style(move |_, st| button::Style {
+                background: if active {
+                    Some(Background::Color(pal.selected_bg))
+                } else if matches!(st, button::Status::Hovered | button::Status::Pressed) {
+                    Some(Background::Color(pal.bg_hover))
+                } else {
+                    None
+                },
+                text_color: pal.text,
+                border: Border { radius: 6.0.into(), ..Border::default() },
+                ..Default::default()
+            })
+            .into()
     };
     let mut list = column![].spacing(0);
     // 협업자: 지금 협업자(×로 빼기)를 먼저(웹 "Collaborators" 상자)
@@ -75,15 +136,29 @@ fn picker_popup<'a>(app: &'a App, d: &'a TaskDetail) -> Option<Element<'a, Messa
             }
             PickKind::Tags => {
                 for x in r.tags.iter().filter(|x| !d.tags.iter().any(|g| g.gid == x.gid)) {
-                    list = list.push(row_btn(row![Icon::Customize.view(14.0, pal.icon), t(ellipsize(&x.name, 34), ty::BODY, pal.text, theme::regular())].spacing(8).align_y(Alignment::Center).height(Length::Fill).into(), Message::PanePick(PickKind::Tags, x.gid.clone())));
+                    list = list.push(row_btn(row![list::tag_pill(pal, &x.name, x.color.as_deref())].spacing(8).align_y(Alignment::Center).height(Length::Fill).into(), Message::PanePick(PickKind::Tags, x.gid.clone())));
+                }
+                let q = p.query.trim();
+                if !q.is_empty() && !r.tags.iter().any(|x| x.name.eq_ignore_ascii_case(q)) && !d.tags.iter().any(|x| x.name.eq_ignore_ascii_case(q)) {
+                    let lbl = if ko { format!("새 태그 만들기 \"{q}\"") } else { format!("Create tag \"{q}\"") };
+                    list = list.push(widgets::divider(pal.border));
+                    list = list.push(row_btn(
+                        row![Icon::Plus.view(14.0, pal.primary_text), t(ellipsize(&lbl, 34), ty::BODY, pal.primary_text, theme::medium())]
+                            .spacing(8)
+                            .align_y(Alignment::Center)
+                            .height(Length::Fill)
+                            .into(),
+                        Message::CreateTagAndAttach(q.to_string()),
+                    ));
                 }
             }
-            PickKind::Deps => {
-                for x in r.tasks.iter().filter(|x| x.gid != d.row.gid && !d.dependencies.iter().any(|g| g.gid == x.gid)) {
+            PickKind::Deps | PickKind::Dependents => {
+                let existing: &[crate::ipc::TaskLinkRef] = if p.kind == PickKind::Deps { &d.dependencies } else { &d.dependents };
+                for x in r.tasks.iter().filter(|x| x.gid != d.row.gid && !existing.iter().any(|g| g.gid == x.gid)) {
                     let proj = x.projects.first().map(|p| p.name.clone()).unwrap_or_default();
                     list = list.push(row_btn(
                         row![
-                            (if x.completed { Icon::CheckCircleFilled } else { Icon::CheckCircle }).view(14.0, pal.icon),
+                            (if x.completed { Icon::CheckCircleFilled } else { Icon::CheckCircle }).view(14.0, if x.completed { pal.success_icon } else { pal.icon }),
                             t(ellipsize(&x.name, 30), ty::BODY, pal.text, theme::regular()),
                             space::horizontal(),
                             t(ellipsize(&proj, 14), ty::SMALL, pal.text_weak, theme::regular())
@@ -92,7 +167,7 @@ fn picker_popup<'a>(app: &'a App, d: &'a TaskDetail) -> Option<Element<'a, Messa
                         .align_y(Alignment::Center)
                         .height(Length::Fill)
                         .into(),
-                        Message::PanePick(PickKind::Deps, x.gid.clone()),
+                        Message::PanePick(p.kind, x.gid.clone()),
                     ));
                 }
             }
@@ -154,7 +229,11 @@ fn attachments_section<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Messa
             .spacing(10)
             .align_y(Alignment::Center),
         )
-        .on_press(Message::OpenUrl(a.view_url.clone()))
+        .on_press(if a.host == "asana" {
+            Message::OpenAttachment(a.gid.clone(), a.name.clone(), a.view_url.clone())
+        } else {
+            Message::OpenUrl(a.view_url.clone())
+        })
         .width(Length::Fixed(240.0))
         .padding(10)
         .style(move |_, st| button::Style {
@@ -204,6 +283,35 @@ fn section_dropdown<'a>(app: &'a App, task: &str, project: &str, current: Option
         }
     }
     container(col).width(Length::Fixed(260.0)).style(widgets::menu_style(pal)).into()
+}
+
+/// 커스텀 상태 드롭다운 메뉴
+fn custom_status_dropdown<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
+    let pal = app.pal;
+    let cur = d.row.custom_status.as_ref().map(|s| s.gid.as_str()).unwrap_or("");
+    let mut col = column![].padding(4).spacing(2);
+    for opt in &d.custom_status_options {
+        let on = !cur.is_empty() && cur == opt.gid;
+        let st = crate::ipc::CustomStatus { gid: opt.gid.clone(), name: opt.name.clone(), color: opt.color.clone(), abbr: opt.abbr.clone() };
+        col = col.push(
+            button(
+                row![
+                    container(if on { Element::from(Icon::Check.view(12.0, pal.text)) } else { space().width(12).into() }).width(Length::Fixed(14.0)),
+                    list::status_badge(pal, &st, false, 16.0),
+                    t(ellipsize(&opt.name, 26), ty::BODY, pal.text, theme::regular()),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .height(Length::Fill),
+            )
+            .on_press(Message::SetCustomStatus(d.row.gid.clone(), opt.gid.clone()))
+            .width(Length::Fill)
+            .height(Length::Fixed(34.0))
+            .padding([0, 8])
+            .style(widgets::ghost_style(pal, 6.0, pal.text)),
+        );
+    }
+    container(col).width(Length::Fixed(240.0)).style(widgets::menu_style(pal)).into()
 }
 
 /// 웹 태스크 ⋯ 메뉴(2026-11-24 실측). 공개 API 가 없는 항목(중복 병합·AI·공개 전환)은
@@ -277,13 +385,16 @@ pub fn assignee_dropdown<'a>(app: &'a App, p: &'a crate::AssigneePicker, permali
     match &p.results {
         None => list = list.push(container(t(s.loading, ty::SMALL, pal.text_weak, theme::regular())).padding([6, 12])),
         Some(users) => {
-            for u in users.iter().take(8) {
+            let count = users.len().min(8);
+            let sel = if count > 0 { Some(p.selected.min(count - 1)) } else { None };
+            for (idx, u) in users.iter().take(8).enumerate() {
+                let active = sel == Some(idx);
                 let pick = crate::ipc::UserRef { gid: u.gid.clone(), name: u.name.clone(), photo: u.photo.clone() };
                 list = list.push(
                     button(
                         row![
                             app.avatar(&u.gid, &u.name, u.photo.as_deref(), 24.0),
-                            t(u.name.as_str(), ty::BODY, pal.text, theme::regular()),
+                            t(u.name.as_str(), ty::BODY, pal.text, if active { theme::medium() } else { theme::regular() }),
                             t(u.email.clone().unwrap_or_default(), ty::SMALL, pal.text_weak, theme::regular()),
                         ]
                         .spacing(10)
@@ -292,7 +403,17 @@ pub fn assignee_dropdown<'a>(app: &'a App, p: &'a crate::AssigneePicker, permali
                     .on_press(Message::PickAssignee(gid.clone(), Some(pick)))
                     .width(Length::Fill)
                     .padding([8, 12])
-                    .style(row_style(pal.bg_hover, None)),
+                    .style(move |_, st| button::Style {
+                        background: if active {
+                            Some(Background::Color(pal.selected_bg))
+                        } else if matches!(st, button::Status::Hovered | button::Status::Pressed) {
+                            Some(Background::Color(pal.bg_hover))
+                        } else {
+                            None
+                        },
+                        text_color: pal.text,
+                        ..Default::default()
+                    }),
                 );
             }
         }
@@ -321,7 +442,9 @@ fn assignee_field<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     let ko = app.lang == crate::i18n::Lang::Ko;
     let gid = d.row.gid.clone();
     let current = d.row.assignee.as_ref();
-    let section = d.row.section_gid.as_ref().and_then(|g| app.my_tasks.as_ref()?.sections.iter().find(|x| &x.gid == g));
+    // my_section_gid 우선 사용: 프로젝트 작업이라도 내 작업 섹션 칩이 항상 표시된다
+    let my_sec_gid = d.row.my_section_gid.as_deref().or(d.row.section_gid.as_deref());
+    let section = my_sec_gid.and_then(|g| app.my_tasks.as_ref()?.sections.iter().find(|x| x.gid == g));
     let avatar: Element<Message> = match current {
         Some(a) => app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0),
         None => app.empty_avatar(24.0),
@@ -335,6 +458,7 @@ fn assignee_field<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
                     text_input(current.map(|a| a.name.as_str()).unwrap_or(if ko { "이름 또는 이메일" } else { "Name or email" }), &p.query)
                         .id(ASSIGNEE_ID)
                         .on_input(Message::AssigneeQuery)
+                        .on_submit(Message::AssigneeSubmit)
                         .size(14)
                         .padding(0)
                         .font(theme::regular())
@@ -360,7 +484,7 @@ fn assignee_field<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
                 ..Default::default()
             });
             let dropdown = assignee_dropdown(app, p, d.permalink_url.clone());
-            crate::popover::popover(input, Some(dropdown), Message::CloseAssigneePicker).into()
+            crate::popover::popover(input, Some(dropdown), Message::CloseAssigneePicker).keep_open_on_anchor().into()
         }
         None => button(
             row![
@@ -402,6 +526,88 @@ fn assignee_field<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     r.into()
 }
 
+/// 설명·댓글 수정용 컴팩트 서식 도구줄
+fn mini_fmt_bar<'a>(app: &'a App, on_fmt: fn(crate::Fmt) -> Message) -> Element<'a, Message> {
+    let pal = app.pal;
+    let ib = |icon: Icon, f: crate::Fmt| -> Element<'a, Message> { widgets::icon_button(pal, icon, 14.0, 24.0, on_fmt(f)) };
+    row![
+        ib(Icon::Bold, crate::Fmt::Bold),
+        ib(Icon::Italic, crate::Fmt::Italic),
+        ib(Icon::Strike, crate::Fmt::Strike),
+        ib(Icon::Underline, crate::Fmt::Underline),
+        ib(Icon::Link, crate::Fmt::Link),
+        ib(Icon::Code, crate::Fmt::Code),
+        ib(Icon::Quote, crate::Fmt::Quote),
+        ib(Icon::List, crate::Fmt::Bullet),
+        ib(Icon::NumList, crate::Fmt::Numbered),
+    ]
+    .spacing(2)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn selected_mention(app: &App, target: crate::MentionTarget) -> Option<(String, String)> {
+    let m = app.mention.as_ref().filter(|m| m.target == target)?;
+    let r = m.results.as_ref()?;
+    let len = r.len().min(6);
+    if len == 0 {
+        return None;
+    }
+    let u = r.get(m.selected.min(len - 1))?;
+    Some((u.gid.clone(), u.name.clone()))
+}
+
+fn mention_key_binding(kp: &text_editor::KeyPress, pick: Option<(String, String)>) -> Option<text_editor::Binding<Message>> {
+    let u = pick?;
+    match kp.key.as_ref() {
+        iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) => Some(text_editor::Binding::Custom(Message::MentionMove(1))),
+        iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) => Some(text_editor::Binding::Custom(Message::MentionMove(-1))),
+        iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter | iced::keyboard::key::Named::Tab) => Some(text_editor::Binding::Custom(Message::PickMention(u.0, u.1))),
+        _ => None,
+    }
+}
+
+fn mention_popup<'a>(app: &'a App, target: crate::MentionTarget) -> Option<Element<'a, Message>> {
+    let pal = app.pal;
+    let m = app.mention.as_ref().filter(|m| m.target == target)?;
+    let r = m.results.as_ref().filter(|r| !r.is_empty())?;
+    let len = r.len().min(6);
+    let sel = m.selected.min(len - 1);
+    let mut col = column![].padding(4).spacing(2);
+    for (idx, u) in r.iter().take(6).enumerate() {
+        let active = idx == sel;
+        col = col.push(
+            button(
+                row![
+                    app.avatar(&u.gid, &u.name, u.photo.as_deref(), 24.0),
+                    t(ellipsize(&u.name, 22), ty::BODY, pal.text, if active { theme::medium() } else { theme::regular() }),
+                    t(u.email.clone().unwrap_or_default(), ty::SMALL, pal.text_weak, theme::regular()),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .height(Length::Fill),
+            )
+            .on_press(Message::PickMention(u.gid.clone(), u.name.clone()))
+            .width(Length::Fill)
+            .height(Length::Fixed(36.0))
+            .padding([0, 8])
+            .style(move |_, st| button::Style {
+                background: if active {
+                    Some(Background::Color(pal.selected_bg))
+                } else if matches!(st, button::Status::Hovered | button::Status::Pressed) {
+                    Some(Background::Color(pal.bg_hover))
+                } else {
+                    None
+                },
+                text_color: pal.text,
+                border: Border { radius: 6.0.into(), ..Border::default() },
+                ..Default::default()
+            }),
+        );
+    }
+    Some(container(col).width(Length::Fixed(360.0)).style(widgets::menu_style(pal)).into())
+}
+
 pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
     let pal = app.pal;
     let s = app.s;
@@ -409,7 +615,7 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
     let completed = detail.map(|d| d.row.completed).unwrap_or(false);
     let permalink = detail.map(|d| d.permalink_url.clone()).unwrap_or_default();
 
-    // 왼쪽: 커스텀 유형이면 상태 칩(배지+이름+▾), 아니면 "Mark complete"
+    // 왼쪽: 커스텀 유형이면 상태 칩(배지+이름+▾ → 인앱 드롭다운), 승인 작업이면 3버튼, 아니면 "Mark complete"
     let chip_style = move |active_bg: Option<iced::Color>, border: iced::Color| {
         move |_: &iced::Theme, status: button::Status| button::Style {
             background: Some(Background::Color(match (active_bg, status) {
@@ -425,10 +631,8 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
     };
     let approval = detail.filter(|d| d.row.resource_subtype == "approval");
     let left: Element<Message> = if let Some(d) = approval {
-        // 웹 승인 작업: Approve · Request changes · Reject (누른 것은 색으로 채워짐)
         let ko = app.lang == crate::i18n::Lang::Ko;
         let st = d.approval_status.as_str();
-        // 고른 상태는 이름이 과거형으로 바뀌고 옅은 색 바탕(웹 실측: "Changes requested" 노란 바탕)
         let b = |icon: Icon, label: (&'static str, &'static str, &'static str, &'static str), status: &'static str, color: iced::Color| -> Element<'a, Message> {
             let on = st == status;
             let (en, kr) = if on { (label.2, label.3) } else { (label.0, label.1) };
@@ -449,36 +653,54 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
         .into()
     } else {
         match detail.and_then(|d| d.row.custom_status.as_ref().map(|st| (d, st))) {
-        Some((d, st)) => button(
-            row![list::status_mark(app, &d.row, 16.0), t(st.name.as_str(), ty::SMALL, pal.text, theme::regular()), Icon::ChevronDown.view(12.0, pal.icon)]
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .height(Length::Fill),
-        )
-        .on_press(Message::OpenUrl(permalink.clone()))
-        .height(Length::Fixed(28.0))
-        .padding([0, 8])
-        .style(chip_style(None, pal.border_strong))
-        .into(),
-        None => {
-            let (icon, color, label, bg, border) = if completed {
-                (Icon::CheckCircleFilled, pal.success_text, s.completed, Some(pal.success_bg), pal.success_icon)
-            } else {
-                (Icon::CheckCircle, pal.text_weak, s.mark_complete, None, pal.border_strong)
-            };
-            button(row![icon.view(14.0, color), t(label, ty::SMALL, color, theme::regular())].spacing(6).align_y(Alignment::Center).height(Length::Fill))
-                .on_press(Message::ToggleComplete(gid.to_string(), !completed))
+            Some((d, st)) => {
+                let has_opts = !d.custom_status_options.is_empty();
+                let btn = button(
+                    row![list::status_mark(app, &d.row, 16.0), t(st.name.as_str(), ty::SMALL, pal.text, theme::regular()), Icon::ChevronDown.view(12.0, pal.icon)]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .height(Length::Fill),
+                )
+                .on_press(if has_opts {
+                    Message::CustomStatusMenu(!app.custom_status_menu)
+                } else {
+                    Message::OpenUrl(permalink.clone())
+                })
                 .height(Length::Fixed(28.0))
                 .padding([0, 8])
-                .style(chip_style(bg, border))
-                .into()
+                .style(chip_style(None, pal.border_strong));
+                crate::popover::popover(btn, (has_opts && app.custom_status_menu).then(|| custom_status_dropdown(app, d)), Message::CustomStatusMenu(false)).into()
+            }
+            None => {
+                let (icon, color, label, bg, border) = if completed {
+                    (Icon::CheckCircleFilled, pal.success_text, s.completed, Some(pal.success_bg), pal.success_icon)
+                } else {
+                    (Icon::CheckCircle, pal.text_weak, s.mark_complete, None, pal.border_strong)
+                };
+                button(row![icon.view(14.0, color), t(label, ty::SMALL, color, theme::regular())].spacing(6).align_y(Alignment::Center).height(Length::Fill))
+                    .on_press(Message::ToggleComplete(gid.to_string(), !completed))
+                    .height(Length::Fixed(28.0))
+                    .padding([0, 8])
+                    .style(chip_style(bg, border))
+                    .into()
+            }
         }
-    }
     };
     let mut avatars = row![].spacing(-4.0).align_y(Alignment::Center);
     if let Some(d) = detail {
         for f in d.row.followers.iter().take(4) {
             avatars = avatars.push(app.avatar(&f.gid, &f.name, f.photo.as_deref(), 24.0));
+        }
+        if d.row.followers.len() > 4 {
+            avatars = avatars.push(
+                container(t(format!("+{}", d.row.followers.len() - 4), (10.0, 14.0), pal.text_weak, theme::medium()))
+                    .center(Length::Fixed(24.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(pal.bg_medium)),
+                        border: Border { radius: 12.0.into(), width: 1.0, color: pal.border },
+                        ..Default::default()
+                    }),
+            );
         }
     }
     // 웹: 협업자 아바타 옆 "+" → 협업자 추가·빼기
@@ -500,7 +722,7 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
         .padding([0, 8])
         .style(chip_style(None, pal.border_strong));
     let open = Message::OpenUrl(permalink.clone());
-    // 웹: 좋아요(누르면 파란 꽉 찬 엄지), ⋯ 작업 메뉴
+    // 웹: 좋아요, 첨부(📎), 하위작업(⧉), 링크 복사, 전체화면, ⋯, 닫기
     let liked = detail.is_some_and(|d| d.row.liked);
     let like: Element<Message> = button(container(if liked { Icon::LikeFilled.view(16.0, pal.primary_text) } else { Icon::Like.view(16.0, pal.icon) }).center(Length::Fill))
         .on_press(Message::ToggleLike)
@@ -519,17 +741,19 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
         left,
         space::horizontal(),
         avatars,
-        space().width(12),
+        space().width(8),
         share,
-        space().width(12),
+        space().width(8),
         like,
+        icon_button(pal, Icon::Attach, 16.0, 28.0, Message::AttachFiles),
+        icon_button(pal, Icon::Subtask, 16.0, 28.0, Message::StartSubtask),
         icon_button(pal, Icon::Link, 16.0, 28.0, Message::CopyLink),
-        icon_button(pal, Icon::Expand, 16.0, 28.0, open.clone()),
+        icon_button(pal, Icon::Expand, 16.0, 28.0, open),
         more,
         icon_button(pal, Icon::ClosePane, 16.0, 28.0, Message::ClosePane),
     ]
-    .spacing(8)
-    .padding([0, 24])
+    .spacing(4)
+    .padding([0, 20])
     .height(Length::Fixed(56.0))
     .align_y(Alignment::Center);
 
@@ -538,8 +762,7 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
         None => container(t(s.loading, ty::BODY, pal.text_weak, theme::regular())).center(Length::Fill).into(),
     };
 
-    // 웹: 프로젝트가 없는 작업은 "This task is private to you." 띠 + Make public
-    // 웹: 비공개 프로젝트에만 있는 작업은 "This task is private to members of this project."(프로젝트를 받아 둔 경우)
+    // 웹: 프로젝트가 없는 작업 / 비공개 프로젝트에만 있는 작업 배너
     let private_project = detail.is_some_and(|d| {
         !d.memberships.is_empty() && d.memberships.iter().all(|m| app.projects.get(&m.project.gid).is_some_and(|p| p.privacy_setting == "private"))
     });
@@ -578,7 +801,8 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
             .style(move |_| container::Style { background: Some(Background::Color(pal.bg_medium)), ..Default::default() })
             .into()
         }
-        None => space().height(0).into(),
+        // space().height(0) 은 Size::is_void() 로 column! 에서 빠져 뒤의 body·composer 트리 인덱스를 민다
+        None => space().into(),
     };
     column![toolbar, widgets::divider(pal.border), banner, body, composer(app)]
         .height(Length::Fill)
@@ -599,15 +823,30 @@ fn weak<'a>(app: &'a App, s: &'a str) -> Element<'a, Message> {
     t(s, ty::BODY, app.pal.text_weak, theme::regular()).into()
 }
 
+fn cf_type_icon(kind: &str) -> Icon {
+    match kind {
+        "enum" | "multi_enum" => Icon::ChevronDown,
+        "date" => Icon::Calendar,
+        "people" => Icon::Users,
+        "number" => Icon::Sort,
+        "text" => Icon::TextStyle,
+        _ => Icon::Customize,
+    }
+}
+
 fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     let pal = app.pal;
     let s = app.s;
+    let ko = app.lang == crate::i18n::Lang::Ko;
     let draft = app.draft.as_ref().filter(|x| x.gid == d.row.gid);
 
     let title: Element<Message> = match draft {
         Some(dr) => text_editor(&dr.title_editor)
             .on_action(Message::TitleAction)
             .key_binding(|kp| {
+                if !matches!(kp.status, text_editor::Status::Focused { .. }) {
+                    return None;
+                }
                 if matches!(kp.key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)) {
                     Some(text_editor::Binding::Custom(Message::FlushDraft))
                 } else {
@@ -647,13 +886,20 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
 
     let assignee = assignee_field(app, d);
 
-    // 웹: Due date 를 누르면 날짜 선택 팝오버
+    // 웹: Due date(시작일~마감일·시각 포함) 누르면 날짜·시각 선택 팝오버
     let circle = container(Icon::Calendar.view(14.0, pal.icon)).center(Length::Fixed(24.0)).style(move |_| container::Style {
         border: Border { radius: 12.0.into(), width: 1.0, color: pal.border_hover },
         ..Default::default()
     });
-    let due_label: Element<Message> = match d.row.due_on.as_deref().or(d.row.due_at.as_deref()) {
-        Some(due) => list::due_text(app, Some(due)),
+    let due_label: Element<Message> = match dates::range_label(d.row.start_on.as_deref(), d.row.due_on.as_deref(), d.row.due_at.as_deref(), app.s, app.lang, dates::today()) {
+        Some((lbl, tone)) => {
+            let color = match tone {
+                dates::DueTone::Overdue => pal.danger_text,
+                dates::DueTone::Soon => pal.success_text,
+                dates::DueTone::Normal => pal.text,
+            };
+            t(lbl, ty::BODY, color, theme::regular()).into()
+        }
         None => weak(app, s.no_due),
     };
     let open = app.due_picker.as_ref().filter(|p| p.gid == d.row.gid && p.anchor == crate::picker::Anchor::Pane);
@@ -662,7 +908,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
             .on_press(Message::OpenDuePicker(d.row.gid.clone(), crate::picker::Anchor::Pane))
             .padding([2, 4])
             .style(widgets::ghost_style(pal, 8.0, pal.text)),
-        open.map(|p| crate::picker::view(app, p, d.row.due_on.as_deref())),
+        open.map(|p| crate::picker::view_full(app, p, d.row.start_on.as_deref(), d.row.due_on.as_deref(), d.row.due_at.as_deref())),
         Message::CloseDuePicker,
     )
     .into();
@@ -680,9 +926,8 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        // 웹: 섹션 이름 ▾ → 그 프로젝트의 섹션으로 옮기기
         let open = app.pane_section_menu.as_deref() == Some(m.project.gid.as_str());
-        let sec_name = m.section.as_ref().map(|x| x.name.clone()).unwrap_or_else(|| if app.lang == crate::i18n::Lang::Ko { "섹션 없음".into() } else { "Untitled section".into() });
+        let sec_name = m.section.as_ref().map(|x| x.name.clone()).unwrap_or_else(|| if ko { "섹션 없음".into() } else { "Untitled section".into() });
         let chip = button(row![t(ellipsize(&sec_name, 24), ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronDown.view(12.0, pal.icon)].spacing(2).align_y(Alignment::Center))
             .on_press(Message::PaneSectionMenu(if open { None } else { Some(m.project.gid.clone()) }))
             .padding([2, 6])
@@ -698,14 +943,15 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     );
     let projects_label = row![t(s.col_projects, ty::SMALL, pal.text_weak, theme::regular()), add_project].spacing(2).align_y(Alignment::Center);
 
-    // 태그: 있거나 고르는 중이면 줄을 보인다(웹 Tab+T)
+    // 태그: 색상 알약 + × 빼기 + 새 태그 생성 지원
     let tags: Option<Element<Message>> = (!d.tags.is_empty() || picking(PickKind::Tags)).then(|| {
         let mut r = row![].spacing(6).align_y(Alignment::Center);
         for g in &d.tags {
+            let (bg, fg) = theme::project_chip(g.color.as_deref(), pal.dark);
             r = r.push(
-                container(row![t(ellipsize(&g.name, 20), ty::SMALL, pal.text, theme::regular()), icon_button(pal, Icon::Close, 10.0, 18.0, Message::RemoveRel(PickKind::Tags, g.gid.clone()))].spacing(2).align_y(Alignment::Center))
+                container(row![t(ellipsize(&g.name, 20), ty::SMALL, fg, theme::regular()), icon_button(pal, Icon::Close, 10.0, 18.0, Message::RemoveRel(PickKind::Tags, g.gid.clone()))].spacing(2).align_y(Alignment::Center))
                     .padding(Padding { left: 8.0, right: 2.0, top: 2.0, bottom: 2.0 })
-                    .style(move |_| container::Style { background: Some(Background::Color(pal.bg_medium)), border: Border { radius: 12.0.into(), ..Border::default() }, ..Default::default() }),
+                    .style(move |_| container::Style { background: Some(Background::Color(bg)), border: Border { radius: 12.0.into(), ..Border::default() }, ..Default::default() }),
             );
         }
         r = r.push(crate::popover::popover(
@@ -713,30 +959,54 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
             if picking(PickKind::Tags) { picker_popup(app, d) } else { None },
             Message::ClosePanePicker,
         ));
-        field(app, if app.lang == crate::i18n::Lang::Ko { "태그" } else { "Tags" }, r.into())
+        field(app, if ko { "태그" } else { "Tags" }, r.wrap().into())
     });
 
-    // 의존 관계: 목록(× 빼기) + "Add dependencies"
-    let mut deps = column![].spacing(2);
+    // 의존 관계: 선행(Blocked by) + 후행(Blocking) 모두 표시
+    let mut deps = column![].spacing(4);
     for x in &d.dependencies {
+        let (ic, col_ic) = if x.completed { (Icon::CheckCircleFilled, pal.success_icon) } else { (Icon::CheckCircle, pal.icon) };
         deps = deps.push(
             row![
-                // 웹: "⧖ Blocked by · ◯ 작업"
                 Icon::Clock.view(12.0, pal.text_weak),
-                t(if app.lang == crate::i18n::Lang::Ko { "선행 작업" } else { "Blocked by" }, ty::SMALL, pal.text_weak, theme::regular()),
-                Icon::CheckCircle.view(14.0, pal.icon),
-                button(t(ellipsize(&x.name, 40), ty::BODY, pal.text, theme::regular())).on_press(Message::OpenTask(x.gid.clone())).padding(0).style(row_style(Color::TRANSPARENT, None)),
+                t(if ko { "선행 작업" } else { "Blocked by" }, ty::SMALL, pal.text_weak, theme::regular()),
+                ic.view(14.0, col_ic),
+                button(t(ellipsize(&x.name, 38), ty::BODY, if x.completed { pal.text_weak } else { pal.text }, theme::regular())).on_press(Message::OpenTask(x.gid.clone())).padding(0).style(row_style(Color::TRANSPARENT, None)),
                 icon_button(pal, Icon::Close, 12.0, 22.0, Message::RemoveRel(PickKind::Deps, x.gid.clone())),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
         );
     }
-    deps = deps.push(crate::popover::popover(
-        button(t(s.add_dependencies, ty::BODY, pal.text_weak, theme::regular())).on_press(Message::OpenPanePicker(PickKind::Deps)).padding([2, 4]).style(widgets::ghost_style(pal, 4.0, pal.text_weak)),
-        if picking(PickKind::Deps) { picker_popup(app, d) } else { None },
-        Message::ClosePanePicker,
-    ));
+    for x in &d.dependents {
+        let (ic, col_ic) = if x.completed { (Icon::CheckCircleFilled, pal.success_icon) } else { (Icon::CheckCircle, pal.icon) };
+        deps = deps.push(
+            row![
+                Icon::ChevronRight.view(12.0, pal.text_weak),
+                t(if ko { "후행 작업" } else { "Blocking" }, ty::SMALL, pal.text_weak, theme::regular()),
+                ic.view(14.0, col_ic),
+                button(t(ellipsize(&x.name, 38), ty::BODY, if x.completed { pal.text_weak } else { pal.text }, theme::regular())).on_press(Message::OpenTask(x.gid.clone())).padding(0).style(row_style(Color::TRANSPARENT, None)),
+                icon_button(pal, Icon::Close, 12.0, 22.0, Message::RemoveRel(PickKind::Dependents, x.gid.clone())),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+    }
+    let dep_btns = row![
+        crate::popover::popover(
+            button(t(s.add_dependencies, ty::BODY, pal.text_weak, theme::regular())).on_press(Message::OpenPanePicker(PickKind::Deps)).padding([2, 4]).style(widgets::ghost_style(pal, 4.0, pal.text_weak)),
+            if picking(PickKind::Deps) { picker_popup(app, d) } else { None },
+            Message::ClosePanePicker,
+        ),
+        crate::popover::popover(
+            button(t(if ko { "+ 후행 작업" } else { "+ Blocking" }, ty::SMALL, pal.text_weak, theme::regular())).on_press(Message::OpenPanePicker(PickKind::Dependents)).padding([2, 6]).style(widgets::ghost_style(pal, 4.0, pal.text_weak)),
+            if picking(PickKind::Dependents) { picker_popup(app, d) } else { None },
+            Message::ClosePanePicker,
+        ),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    deps = deps.push(dep_btns);
 
     let mut fields = column![
         field(app, s.assignee, assignee),
@@ -747,27 +1017,30 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     if let Some(tg) = tags {
         fields = fields.push(tg);
     }
-    let visible_fields: Vec<_> = d.custom_fields.iter().collect();
-    if !visible_fields.is_empty() {
+    if !d.custom_fields.is_empty() {
         let mut box_ = column![].spacing(0);
-        for f in visible_fields {
-            let val = f.display_value.clone().unwrap_or_default();
-            let value: Element<Message> = match (&f.enum_color, val.is_empty()) {
-                (_, true) => weak(app, "—"),
-                (Some(c), false) => widgets::project_chip(pal, &val, Some(c.as_str())),
-                (None, false) => t(ellipsize(&val, 40), ty::BODY, pal.text, theme::regular()).into(),
-            };
+        for (idx, f) in d.custom_fields.iter().enumerate() {
             box_ = box_.push(
-                row![container(t(ellipsize(&f.name, 18), ty::SMALL, pal.text_weak, theme::regular())).width(Length::Fixed(160.0)), value]
-                    .align_y(Alignment::Center)
-                    .height(Length::Fixed(36.0))
-                    .padding([0, 12]),
+                row![
+                    container(
+                        row![cf_type_icon(&f.kind).view(12.0, pal.icon), t(ellipsize(&f.name, 16), ty::SMALL, pal.text_weak, theme::regular())]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fixed(164.0)),
+                    container(list::cf_cell(app, &d.row.gid, f, Some(f))).width(Length::Fill),
+                ]
+                .align_y(Alignment::Center)
+                .height(Length::Fixed(36.0))
+                .padding([0, 12]),
             );
-            box_ = box_.push(widgets::divider(pal.border));
+            if idx + 1 < d.custom_fields.len() {
+                box_ = box_.push(widgets::divider(pal.border));
+            }
         }
         fields = fields.push(
             row![
-                container(t(s.fields, ty::SMALL, pal.text_weak, theme::regular())).width(Length::Fixed(120.0)).padding(Padding { top: 10.0, ..Padding::ZERO }),
+                container(t(s.fields, ty::SMALL, pal.text_weak, theme::regular())).width(Length::Fixed(128.0)).padding(Padding { top: 10.0, ..Padding::ZERO }),
                 container(box_).width(Length::Fill).style(move |_| container::Style {
                     border: Border { radius: 6.0.into(), width: 1.0, color: pal.border },
                     ..Default::default()
@@ -780,7 +1053,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     let notes: Element<Message> = match draft {
         Some(dr) if dr.notes_locked => column![
             match app.rich.get(&format!("notes:{}", d.row.gid)) {
-                Some(blocks) => crate::html::view(app, blocks),
+                Some(blocks) => crate::html::view_with_images(app, blocks, Some(&d.inline_images)),
                 None => t(d.notes.as_str(), ty::BODY_LOOSE, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word).into(),
             },
             button(row![Icon::Open.view(12.0, pal.primary_text), t(s.rich_notes_hint, ty::SMALL, pal.primary_text, theme::regular())].spacing(4).align_y(Alignment::Center))
@@ -791,7 +1064,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         .spacing(8)
         .into(),
         Some(dr) if dr.notes_rich && !dr.notes_editing => button(match app.rich.get(&format!("notes:{}", d.row.gid)) {
-            Some(blocks) => crate::html::view(app, blocks),
+            Some(blocks) => crate::html::view_with_images(app, blocks, Some(&d.inline_images)),
             None => t(d.notes.as_str(), ty::BODY_LOOSE, pal.text, theme::regular()).into(),
         })
         .on_press(Message::EditNotes)
@@ -803,59 +1076,90 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         })
         .into(),
         Some(dr) => {
+            let notes_mention = selected_mention(app, crate::MentionTarget::Notes);
             let ed: Element<Message> = text_editor(&dr.notes)
-            .id(NOTES_ID)
-            // 입력하는 동안 표시 문법을 서식대로(굵게·기울임·코드·제목·링크), 기호는 흐리게
-            .highlight_with::<crate::livefmt::Live>(crate::livefmt::Settings::new(&pal, dr.notes_mentions.iter().map(|m| m.0.clone()).collect(), &dr.notes), crate::livefmt::to_format)
-            .placeholder(match (d.row.resource_subtype.as_str(), app.lang == crate::i18n::Lang::Ko) {
-                ("approval", false) => "What is this approval about?",
-                ("milestone", false) => "What is this milestone about?",
-                _ => s.description_ph,
-            })
-            .on_action(Message::NotesAction)
-            .size(14)
-            .font(theme::regular())
-            .padding(8)
-            .height(Length::Shrink)
-            .min_height(80)
-            .style(move |_, status| text_editor::Style {
-                background: Background::Color(Color::TRANSPARENT),
-                border: Border {
-                    radius: 6.0.into(),
-                    width: 1.0,
-                    color: match status {
-                        text_editor::Status::Hovered | text_editor::Status::Focused { .. } => pal.border_hover,
-                        _ => Color::TRANSPARENT,
+                .id(NOTES_ID)
+                .highlight_with::<crate::livefmt::Live>(crate::livefmt::Settings::new(&pal, dr.notes_mentions.iter().map(|m| m.0.clone()).collect(), &dr.notes), crate::livefmt::to_format)
+                .placeholder(match (d.row.resource_subtype.as_str(), ko) {
+                    ("approval", false) => "What is this approval about?",
+                    ("milestone", false) => "What is this milestone about?",
+                    _ => s.description_ph,
+                })
+                .on_action(Message::NotesAction)
+                .key_binding(move |kp| {
+                    if !matches!(kp.status, text_editor::Status::Focused { .. }) {
+                        return None;
+                    }
+                    if let Some(b) = mention_key_binding(&kp, notes_mention.clone()) {
+                        return Some(b);
+                    }
+                    if let Some(f) = fmt_shortcut(&kp) {
+                        return Some(text_editor::Binding::Custom(Message::NotesFormat(f)));
+                    }
+                    text_editor::Binding::from_key_press(kp)
+                })
+                .size(14)
+                .font(theme::regular())
+                .padding(8)
+                .height(Length::Shrink)
+                .min_height(80)
+                .style(move |_, status| text_editor::Style {
+                    background: Background::Color(Color::TRANSPARENT),
+                    border: Border {
+                        radius: 6.0.into(),
+                        width: 1.0,
+                        color: match status {
+                            text_editor::Status::Hovered | text_editor::Status::Focused { .. } => pal.border_hover,
+                            _ => Color::TRANSPARENT,
+                        },
                     },
-                },
-                placeholder: pal.text_disabled,
-                value: pal.text,
-                selection: pal.selected_bg,
-            })
-            .into();
-            if dr.notes_rich {
-                // 서식 있는 설명: 표시 문법(**굵게**, # 제목, - 목록, [글](주소), @이름)으로 편집, 브라우저 편집은 고를 때만
-                let ko = app.lang == crate::i18n::Lang::Ko;
-                column![
-                    ed,
-                    button(row![Icon::Open.view(12.0, pal.text_weak), t(if ko { "브라우저에서 서식 편집" } else { "Edit formatting in browser" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center))
-                        .on_press(Message::OpenUrl(d.permalink_url.clone()))
-                        .padding([2, 8])
-                        .style(widgets::ghost_style(pal, 4.0, pal.text_weak)),
-                ]
-                .spacing(4)
-                .into()
-            } else {
-                ed
+                    placeholder: pal.text_disabled,
+                    value: pal.text,
+                    selection: pal.selected_bg,
+                })
+                .into();
+            let ed: Element<Message> = crate::popover::popover(ed, mention_popup(app, crate::MentionTarget::Notes), Message::CloseMention).keep_open_on_anchor().into();
+            let mut box_ = column![ed].spacing(4);
+            if dr.notes_editing || dr.notes_dirty {
+                let web_btn = || {
+                    button(
+                        row![
+                            Icon::Open.view(12.0, pal.text_weak),
+                            t(if ko { "브라우저에서 서식 편집" } else { "Edit formatting in browser" }, ty::SMALL, pal.text_weak, theme::regular()).wrapping(iced::widget::text::Wrapping::None),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::OpenUrl(d.permalink_url.clone()))
+                    .padding([2, 8])
+                    .style(widgets::ghost_style(pal, 4.0, pal.text_weak))
+                };
+                let done_btn = button(t(if ko { "완료" } else { "Done" }, ty::SMALL, pal.text, theme::medium()).wrapping(iced::widget::text::Wrapping::None))
+                    .on_press(Message::FinishNotesEdit)
+                    .padding([3, 12])
+                    .style(widgets::secondary_style(pal));
+                let narrow = crate::shell::pane_w(app) < 560.0;
+                if dr.notes_rich && narrow {
+                    box_ = box_
+                        .push(row![mini_fmt_bar(app, Message::NotesFormat), space::horizontal(), done_btn].spacing(8).align_y(Alignment::Center))
+                        .push(row![space::horizontal(), web_btn()].align_y(Alignment::Center));
+                } else {
+                    let mut foot = row![mini_fmt_bar(app, Message::NotesFormat), space::horizontal()].spacing(8).align_y(Alignment::Center);
+                    if dr.notes_rich {
+                        foot = foot.push(web_btn());
+                    }
+                    foot = foot.push(done_btn);
+                    box_ = box_.push(foot);
+                }
             }
+            box_.into()
         }
         None => t(d.notes.as_str(), ty::BODY_LOOSE, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word).into(),
     };
 
-    // 웹: "Subtasks +" 머리글, 목록, 맨 끝 "Add subtask" 입력 줄(Enter 로 만들고 다음 줄로)
+    // 웹: "Subtasks +" 머리글, 목록(상태 배지·담당자 아바타·인라인 마감일), 맨 끝 "Add subtask" 입력 줄
     let mut sub_head = row![t(s.subtasks, (14.0, 20.0), pal.text, theme::medium())].spacing(4).align_y(Alignment::Center);
     if !d.subtasks.is_empty() {
-        // 웹: "Subtasks 0 / 1"(완료 / 전체) 회색 칩
         let done = d.subtasks.iter().filter(|x| x.completed).count();
         sub_head = sub_head.push(
             container(t(format!("{done} / {}", d.subtasks.len()), ty::SMALL, pal.text_weak, theme::regular()))
@@ -867,17 +1171,19 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     let mut subtasks = column![sub_head].spacing(4);
     for st in &d.subtasks {
         let done = st.completed;
+        let st_avatar: Element<Message> = match &st.assignee {
+            Some(a) => app.avatar(&a.gid, &a.name, a.photo.as_deref(), 22.0),
+            None => app.empty_avatar(22.0),
+        };
         subtasks = subtasks.push(
             column![
                 button(
                     row![
-                        button((if done { Icon::CheckCircleFilled } else { Icon::CheckCircle }).view(16.0, if done { pal.success_icon } else { pal.icon }))
-                            .on_press(Message::ToggleComplete(st.gid.clone(), !done))
-                            .padding(0)
-                            .style(row_style(Color::TRANSPARENT, None)),
-                        t(ellipsize(&st.name, 70), ty::BODY, if done { pal.text_weak } else { pal.text }, theme::regular()),
+                        list::status_mark(app, st, 16.0),
+                        t(ellipsize(&st.name, 58), ty::BODY, if done { pal.text_weak } else { pal.text }, theme::regular()),
                         space::horizontal(),
-                        list::due_text(app, st.due_on.as_deref()),
+                        list::due_cell(app, st, crate::picker::Anchor::Subtask),
+                        button(st_avatar).on_press(Message::OpenAssigneePicker(st.gid.clone())).padding(0).style(row_style(Color::TRANSPARENT, None)),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center)
@@ -919,12 +1225,23 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         ]
         .into(),
         None => Element::from(
-            button(t(s.add_subtask, ty::BODY, pal.text_disabled, theme::regular()))
-                .on_press(Message::StartSubtask)
-                .width(Length::Fill)
-                .height(Length::Fixed(36.0))
-                .padding([8, 4])
-                .style(row_style(pal.bg_hover, None)),
+            button(
+                row![
+                    Icon::CheckCircle.view(16.0, pal.text_disabled),
+                    t(s.add_subtask, ty::BODY, pal.text_disabled, theme::regular()),
+                    space::horizontal(),
+                    Icon::Calendar.view(14.0, pal.text_disabled),
+                    Icon::Person.view(14.0, pal.text_disabled),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .height(Length::Fixed(36.0)),
+            )
+            .on_press(Message::StartSubtask)
+            .width(Length::Fill)
+            .height(Length::Fixed(36.0))
+            .padding([0, 4])
+            .style(row_style(pal.bg_hover, None)),
         ),
     });
 
@@ -940,7 +1257,6 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
             })
             .into()
     };
-    let ko = app.lang == crate::i18n::Lang::Ko;
     let order = button(row![Icon::Sort.view(12.0, pal.text_weak), t(if app.activity_oldest { if ko { "오래된 순" } else { "Oldest" } } else if ko { "최신순" } else { "Newest" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center))
         .on_press(Message::ActivityOrder(!app.activity_oldest))
         .padding([4, 8])
@@ -951,23 +1267,88 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
             .align_y(Alignment::Center),
     ]
     .spacing(16);
+    let comment_gids: std::collections::HashSet<&str> = d.stories.iter().filter(|st| st.kind == "comment").filter_map(|st| st.comment_gid.as_deref().filter(|s| !s.is_empty())).collect();
+    // 최상위 댓글의 comment_gid(다른 댓글에 앵커되지 않은 댓글)만 부모로 인정해 1단계 중첩 유지
+    let top_comment_gids: std::collections::HashSet<&str> = d
+        .stories
+        .iter()
+        .filter(|st| st.kind == "comment")
+        .filter(|st| st.anchor_gid.as_deref().is_none_or(|a| !comment_gids.contains(a) || st.comment_gid.as_deref() == Some(a)))
+        .filter_map(|st| st.comment_gid.as_deref().filter(|s| !s.is_empty()))
+        .collect();
+    let mut replies_by_parent: std::collections::HashMap<&str, Vec<&crate::ipc::Story>> = std::collections::HashMap::new();
+    let mut reply_story_gids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for st in &d.stories {
+        if st.kind == "comment"
+            && let Some(anchor) = st.anchor_gid.as_deref().filter(|a| top_comment_gids.contains(a) && st.comment_gid.as_deref() != Some(*a))
+        {
+            replies_by_parent.entry(anchor).or_default().push(st);
+            reply_story_gids.insert(st.gid.as_str());
+        }
+    }
     let key_event = |st: &crate::ipc::Story| st.kind == "comment" || matches!(st.resource_subtype.as_str(), "marked_complete" | "marked_incomplete") || st.resource_subtype.contains("approv") || st.resource_subtype == "attachment_added";
-    let shown: Vec<&crate::ipc::Story> = d.stories.iter().filter(|st| app.activity_all || key_event(st)).collect();
+    let shown: Vec<&crate::ipc::Story> = d.stories.iter().filter(|st| !reply_story_gids.contains(st.gid.as_str()) && (app.activity_all || key_event(st))).collect();
     let shown: Vec<&crate::ipc::Story> = if app.activity_oldest { shown } else { shown.into_iter().rev().collect() };
-    let created = d.row.created_by.as_ref().map(|c| system_line(app, &c.name, if ko { "님이 이 작업을 생성했습니다" } else { "created this task" }, &d.row.created_at));
-    let mut created = created;
+    // 웹과 동일: "created this task" 시스템 줄은 All activity 탭에서만 표시
+    let mut created = if app.activity_all {
+        d.row.created_by.as_ref().map(|c| system_line(app, &c.name, if ko { "님이 이 작업을 생성했습니다" } else { "created this task" }, &d.row.created_at))
+    } else {
+        None
+    };
     if app.activity_oldest && let Some(c) = created.take() {
         activity = activity.push(c);
     }
     // 웹: 고정한 댓글은 맨 위에 노란 사본으로도 보인다
     for st in d.stories.iter().filter(|st| st.kind == "comment" && st.is_pinned) {
-        activity = activity.push(comment(app, d, st, true));
+        activity = activity.push(comment(app, d, st, true, false));
     }
     for st in shown {
         let who = st.created_by.as_ref();
         let name = who.map(|u| u.name.as_str()).unwrap_or("");
         if st.kind == "comment" {
-            activity = activity.push(comment(app, d, st, false));
+            let parent_view = comment(app, d, st, false, false);
+            let replies = st.comment_gid.as_deref().and_then(|cg| replies_by_parent.get(cg));
+            let reply_draft = app.story_reply.as_ref().filter(|r| r.task == d.row.gid && r.parent_story_gid == st.gid);
+            if replies.is_some() || reply_draft.is_some() {
+                let mut thread_col = column![].spacing(12).width(Length::Fill);
+                if let Some(list) = replies {
+                    for rep in list {
+                        thread_col = thread_col.push(comment(app, d, rep, false, true));
+                    }
+                }
+                if let Some(r) = reply_draft {
+                    thread_col = thread_col.push(reply_editor(app, r));
+                } else if st.comment_gid.as_deref().is_some_and(|s| !s.is_empty()) {
+                    let trigger = button(
+                        row![
+                            Icon::Comment.view(13.0, pal.text_weak),
+                            t(if ko { "답글 달기..." } else { "Reply..." }, ty::SMALL, pal.text_weak, theme::regular()),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::StoryReplyStart(d.row.gid.clone(), st.gid.clone()))
+                    .padding([4, 8])
+                    .style(widgets::ghost_style(pal, 6.0, pal.text_weak));
+                    thread_col = thread_col.push(trigger);
+                }
+                let thread = container(
+                    row![
+                        container(space())
+                            .width(Length::Fixed(2.0))
+                            .height(Length::Fill)
+                            .style(move |_| container::Style { background: Some(Background::Color(pal.border)), ..Default::default() }),
+                        thread_col,
+                    ]
+                    .spacing(14)
+                    .height(Length::Shrink),
+                )
+                .padding(Padding { left: 15.0, top: 8.0, ..Padding::ZERO })
+                .width(Length::Fill);
+                activity = activity.push(column![parent_view, thread].spacing(0));
+            } else {
+                activity = activity.push(parent_view);
+            }
         } else {
             activity = activity.push(system_line(app, name, &st.text, &st.created_at));
         }
@@ -980,10 +1361,9 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     if let Some(p) = parent {
         content = content.push(p);
     }
-    // 웹: 마일스톤은 제목 위에 "◇ Milestone"
     if d.row.resource_subtype == "milestone" {
         content = content.push(
-            row![Icon::Milestone.view(14.0, pal.success_icon), t(if app.lang == crate::i18n::Lang::Ko { "마일스톤" } else { "Milestone" }, ty::SMALL, pal.text_weak, theme::regular())]
+            row![Icon::Milestone.view(14.0, pal.success_icon), t(if ko { "마일스톤" } else { "Milestone" }, ty::SMALL, pal.text_weak, theme::regular())]
                 .spacing(6)
                 .align_y(Alignment::Center),
         );
@@ -1004,17 +1384,17 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     scrollable(content).id(PANE_SCROLL_ID).height(Length::Fill).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)).into()
 }
 
-/// 댓글 한 개(웹 실측): 이름 · 시간 (edited), 본문, 반응 알약. 마우스를 올리면 오른쪽 위에
-/// [👍 👀 🙌 😀+ | Reply | ⋯] 도구 줄. 👍(좋아요)·고정·수정·삭제·링크 복사는 앱에서, 다른 이모지 반응·답글(스레드)·
-/// 알림 끄기는 공개 API 가 없어 브라우저로 연다. pinned_copy 는 맨 위 고정 사본(노란 배경).
-fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinned_copy: bool) -> Element<'a, Message> {
+/// 댓글 한 개(웹 실측): 이름 · 시간 (edited), 본문(인라인 이미지·표·알약 포함), 반응 알약.
+fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinned_copy: bool, is_reply: bool) -> Element<'a, Message> {
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
     let task = d.row.gid.clone();
     let sg = st.gid.clone();
     let key = if pinned_copy { format!("pin:{sg}") } else { sg.clone() };
     let web = Message::OpenUrl(st.permalink_url.clone());
-    let editing = !pinned_copy && app.story_edit.as_ref().is_some_and(|e| e.gid == st.gid);
+    let can_reply = is_reply || st.comment_gid.as_deref().is_some_and(|s| !s.is_empty());
+    let reply_msg = if can_reply { Message::StoryReplyStart(task.clone(), sg.clone()) } else { web.clone() };
+    let editing = app.story_edit.as_ref().is_some_and(|e| e.gid == st.gid && e.pinned_copy == pinned_copy);
     let menu_open = app.story_menu.as_deref() == Some(key.as_str());
     let show_tools = !editing && (menu_open || app.story_hover.as_deref() == Some(key.as_str()));
     let who = st.created_by.as_ref();
@@ -1042,7 +1422,7 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
             tool(emoji("🙌"), web.clone()),
             tool(Icon::Emoji.view(16.0, pal.icon).into(), web.clone()),
             sep(),
-            tool(row![Icon::Comment.view(14.0, pal.icon), t(if ko { "답글" } else { "Reply" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center).into(), web.clone()),
+            tool(row![Icon::Comment.view(14.0, pal.icon), t(if ko { "답글" } else { "Reply" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center).into(), reply_msg),
             sep(),
             more,
         ]
@@ -1058,13 +1438,22 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
 
     let body: Element<'a, Message> = match app.story_edit.as_ref().filter(|_| editing) {
         Some(e) => {
-            let editor = text_editor(&e.content)
+            let edit_mention = selected_mention(app, crate::MentionTarget::StoryEdit);
+            let base = text_editor(&e.content)
                 .id(STORY_EDIT_ID)
-                .highlight_with::<crate::livefmt::Live>(crate::livefmt::Settings::new(&pal, e.mentions.iter().map(|m| m.0.clone()).collect(), &e.content), crate::livefmt::to_format)
                 .on_action(Message::StoryEditAction)
-                .key_binding(|kp| {
+                .key_binding(move |kp| {
+                    if !matches!(kp.status, text_editor::Status::Focused { .. }) {
+                        return None;
+                    }
                     if kp.modifiers.control() && matches!(kp.key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)) {
                         return Some(text_editor::Binding::Custom(Message::StoryEditSave));
+                    }
+                    if let Some(b) = mention_key_binding(&kp, edit_mention.clone()) {
+                        return Some(b);
+                    }
+                    if let Some(f) = fmt_shortcut(&kp) {
+                        return Some(text_editor::Binding::Custom(Message::StoryEditFormat(f)));
                     }
                     text_editor::Binding::from_key_press(kp)
                 })
@@ -1074,17 +1463,27 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
                 .height(Length::Shrink)
                 .min_height(36)
                 .style(move |_, _| text_editor::Style { background: Background::Color(pal.card_bg), border: Border { radius: 6.0.into(), width: 1.0, color: pal.primary_bg }, placeholder: pal.text_weak, value: pal.text, selection: pal.selected_bg });
-            let cancel = button(t(if ko { "취소" } else { "Cancel" }, ty::SMALL, pal.text, theme::regular())).on_press(Message::StoryEditCancel).padding([4, 10]).style(widgets::ghost_style(pal, 6.0, pal.text));
-            let save = button(t(if ko { "변경 사항 저장" } else { "Save changes" }, ty::SMALL, Color::WHITE, theme::medium())).on_press(Message::StoryEditSave).padding([4, 10]).style(move |_, st| button::Style {
+            let editor: Element<'a, Message> = if e.plain_only {
+                base.into()
+            } else {
+                base.highlight_with::<crate::livefmt::Live>(crate::livefmt::Settings::new(&pal, e.mentions.iter().map(|m| m.0.clone()).collect(), &e.content), crate::livefmt::to_format).into()
+            };
+            let editor: Element<'a, Message> = crate::popover::popover(editor, mention_popup(app, crate::MentionTarget::StoryEdit), Message::CloseMention).keep_open_on_anchor().into();
+            let cancel = button(t(if ko { "취소" } else { "Cancel" }, ty::SMALL, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::None)).on_press(Message::StoryEditCancel).padding([4, 10]).style(widgets::ghost_style(pal, 6.0, pal.text));
+            let save = button(t(if ko { "변경 사항 저장" } else { "Save changes" }, ty::SMALL, Color::WHITE, theme::medium()).wrapping(iced::widget::text::Wrapping::None)).on_press(Message::StoryEditSave).padding([4, 10]).style(move |_, st| button::Style {
                 background: Some(Background::Color(if matches!(st, button::Status::Hovered) { pal.primary_bg_hover } else { pal.primary_bg })),
                 text_color: Color::WHITE,
                 border: Border { radius: 6.0.into(), ..Border::default() },
                 ..Default::default()
             });
-            column![editor, row![space::horizontal(), cancel, save].spacing(8)].spacing(8).into()
+            if crate::shell::pane_w(app) < 520.0 {
+                column![editor, mini_fmt_bar(app, Message::StoryEditFormat), row![space::horizontal(), cancel, save].spacing(8).align_y(Alignment::Center)].spacing(6).into()
+            } else {
+                column![editor, row![mini_fmt_bar(app, Message::StoryEditFormat), space::horizontal(), cancel, save].spacing(8).align_y(Alignment::Center)].spacing(6).into()
+            }
         }
         None => match app.rich.get(&format!("story:{}", st.gid)) {
-            Some(blocks) => crate::html::view(app, blocks),
+            Some(blocks) => crate::html::view_with_images(app, blocks, Some(&d.inline_images)),
             None => t(st.text.as_str(), ty::BODY_LOOSE, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word).into(),
         },
     };
@@ -1116,14 +1515,15 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
         col = col.push(container(chips).padding(Padding { top: 6.0, ..Padding::ZERO }));
     }
 
+    let av_sz = if is_reply { 24.0 } else { 32.0 };
     let inner = row![
         match who {
-            Some(u) => app.avatar(&u.gid, &u.name, u.photo.as_deref(), 32.0),
-            None => app.empty_avatar(32.0),
+            Some(u) => app.avatar(&u.gid, &u.name, u.photo.as_deref(), av_sz),
+            None => app.empty_avatar(av_sz),
         },
         col.width(Length::Fill),
     ]
-    .spacing(12);
+    .spacing(if is_reply { 10 } else { 12 });
     // 고정: 왼쪽 노란 막대(원래 자리도), 맨 위 사본은 노란 배경까지
     let framed: Element<'a, Message> = if st.is_pinned {
         row![
@@ -1140,6 +1540,77 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
         ..Default::default()
     });
     iced::widget::mouse_area(framed).on_enter(Message::StoryHover(key.clone(), true)).on_exit(Message::StoryHover(key, false)).into()
+}
+
+/// 인라인 대댓글 입력기: 표시 문법 라이브 서식·@멘션·미니 서식 바, Ctrl+Enter 전송, Esc 취소
+fn reply_editor<'a>(app: &'a App, r: &'a crate::StoryReply) -> Element<'a, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let can_send = !r.content.text().trim().is_empty();
+    let reply_mention = selected_mention(app, crate::MentionTarget::StoryReply);
+    let editor: Element<'a, Message> = text_editor(&r.content)
+        .id(STORY_REPLY_ID)
+        .placeholder(if ko { "답글을 입력하세요..." } else { "Write a reply..." })
+        .on_action(Message::StoryReplyAction)
+        .key_binding(move |kp| {
+            if !matches!(kp.status, text_editor::Status::Focused { .. }) {
+                return None;
+            }
+            if kp.modifiers.control() && matches!(kp.key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)) {
+                return Some(text_editor::Binding::Custom(Message::StoryReplySubmit));
+            }
+            if let Some(b) = mention_key_binding(&kp, reply_mention.clone()) {
+                return Some(b);
+            }
+            if let Some(f) = fmt_shortcut(&kp) {
+                return Some(text_editor::Binding::Custom(Message::StoryReplyFormat(f)));
+            }
+            text_editor::Binding::from_key_press(kp)
+        })
+        .highlight_with::<crate::livefmt::Live>(crate::livefmt::Settings::new(&pal, r.mentions.iter().map(|m| m.0.clone()).collect(), &r.content), crate::livefmt::to_format)
+        .size(14)
+        .font(theme::regular())
+        .padding([8, 12])
+        .height(Length::Shrink)
+        .min_height(36)
+        .style(move |_, _| text_editor::Style {
+            background: Background::Color(pal.card_bg),
+            border: Border { radius: 6.0.into(), width: 1.0, color: pal.primary_bg },
+            placeholder: pal.text_weak,
+            value: pal.text,
+            selection: pal.selected_bg,
+        })
+        .into();
+    let editor: Element<'a, Message> = crate::popover::popover(editor, mention_popup(app, crate::MentionTarget::StoryReply), Message::CloseMention).keep_open_on_anchor().into();
+    let cancel = button(t(if ko { "취소" } else { "Cancel" }, ty::SMALL, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::None))
+        .on_press(Message::StoryReplyCancel)
+        .padding([4, 10])
+        .style(widgets::ghost_style(pal, 6.0, pal.text));
+    let send = button(t(if ko { "답글 등록" } else { "Send reply" }, ty::SMALL, if can_send { Color::WHITE } else { pal.text_weak }, theme::medium()).wrapping(iced::widget::text::Wrapping::None))
+        .on_press_maybe(can_send.then_some(Message::StoryReplySubmit))
+        .padding([4, 10])
+        .style(move |_, st| button::Style {
+            background: Some(Background::Color(if !can_send {
+                pal.bg_medium
+            } else if matches!(st, button::Status::Hovered) {
+                pal.primary_bg_hover
+            } else {
+                pal.primary_bg
+            })),
+            text_color: if can_send { Color::WHITE } else { pal.text_weak },
+            border: Border { radius: 6.0.into(), ..Border::default() },
+            ..Default::default()
+        });
+    let box_col: Element<'a, Message> = if crate::shell::pane_w(app) < 520.0 {
+        column![editor, mini_fmt_bar(app, Message::StoryReplyFormat), row![space::horizontal(), cancel, send].spacing(8).align_y(Alignment::Center)].spacing(6).into()
+    } else {
+        column![editor, row![mini_fmt_bar(app, Message::StoryReplyFormat), space::horizontal(), cancel, send].spacing(8).align_y(Alignment::Center)].spacing(6).into()
+    };
+    let me_av = match app.me.as_ref() {
+        Some(m) => app.avatar(&m.gid, &m.name, m.photo.as_deref(), 24.0),
+        None => app.empty_avatar(24.0),
+    };
+    row![me_av, container(box_col).width(Length::Fill)].spacing(10).width(Length::Fill).into()
 }
 
 /// 댓글 ⋯ 메뉴(웹 실측 순서). 수정·삭제는 내 댓글(is_editable)만.
@@ -1164,9 +1635,14 @@ fn story_menu<'a>(app: &'a App, task: &str, st: &'a crate::ipc::Story) -> Elemen
     if st.is_editable {
         col = col.push(item(if ko { "댓글 수정" } else { "Edit comment" }, Message::StoryEditStart(task.clone(), sg.clone()), false));
     }
+    let stop_notif = if app.me.as_ref().is_some_and(|m| !m.gid.is_empty()) {
+        Message::StopNotifications(task.clone())
+    } else {
+        Message::OpenUrl(st.permalink_url.clone())
+    };
     col = col
         .push(item(if ko { "댓글 링크 복사" } else { "Copy comment link" }, Message::StoryCopyLink(st.permalink_url.clone()), false))
-        .push(item(if ko { "알림 끄기" } else { "Stop notifications" }, Message::OpenUrl(st.permalink_url.clone()), false));
+        .push(item(if ko { "알림 끄기" } else { "Stop notifications" }, stop_notif, false));
     if st.is_editable {
         col = col.push(item(if ko { "댓글 삭제" } else { "Delete comment" }, Message::StoryDelete(task, sg), true));
     }
@@ -1175,8 +1651,6 @@ fn story_menu<'a>(app: &'a App, task: &str, st: &'a crate::ipc::Story) -> Elemen
 
 fn system_line<'a>(app: &'a App, who: &str, what: &str, at: &str) -> Element<'a, Message> {
     let pal = app.pal;
-    // 시스템 스토리 text 는 행위자 이름으로 시작하는 경우가 있다("Sam changed ...").
-    // 한국어 화면이면 영어 활동 문구를 옮긴다(i18n::activity)
     let what_owned;
     let what = if app.lang == crate::i18n::Lang::Ko {
         let rest = if !who.is_empty() { what.strip_prefix(who).unwrap_or(what).trim() } else { what };
@@ -1200,16 +1674,68 @@ fn system_line<'a>(app: &'a App, who: &str, what: &str, at: &str) -> Element<'a,
     .into()
 }
 
-/// 웹: 패널 아래 고정, r6 상자(자리표시 14px) + 아래 도구 줄(+, 이모지, @, 별) + 전송 버튼
+fn emoji_popup(app: &App) -> Element<'_, Message> {
+    let pal = app.pal;
+    let emojis = ["👍", "❤️", "🎉", "🚀", "🙌", "👀", "✅", "🔥", "💡", "🙏", "😊", "🤔", "👏", "💯", "📌", "⚡"];
+    let mut grid = column![].spacing(4).padding(8);
+    for chunk in emojis.chunks(8) {
+        let mut r = row![].spacing(4);
+        for e in chunk {
+            r = r.push(
+                button(container(t(*e, (16.0, 20.0), pal.text, theme::regular())).center(Length::Fill))
+                    .on_press(Message::InsertTextInComment((*e).to_string()))
+                    .width(Length::Fixed(30.0))
+                    .height(Length::Fixed(30.0))
+                    .padding(0)
+                    .style(widgets::ghost_style(pal, 6.0, pal.text)),
+            );
+        }
+        grid = grid.push(r);
+    }
+    container(grid).style(widgets::menu_style(pal)).into()
+}
+
+fn appreciate_popup(app: &App) -> Element<'_, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let items: [(&str, &str); 5] = if ko {
+        [
+            ("🙌 감사해요!", "🙌 감사합니다!"),
+            ("🎉 축하해요!", "🎉 축하합니다!"),
+            ("🚀 멋져요!", "🚀 훌륭합니다!"),
+            ("🌟 최고예요!", "🌟 정말 잘하셨어요!"),
+            ("💡 좋은 아이디어!", "💡 멋진 아이디어입니다!"),
+        ]
+    } else {
+        [
+            ("🙌 Thank you!", "🙌 Thank you!"),
+            ("🎉 Celebrate!", "🎉 Way to go!"),
+            ("🚀 Great work!", "🚀 Awesome job!"),
+            ("🌟 Superstar!", "🌟 You're a star!"),
+            ("💡 Great idea!", "💡 Brilliant idea!"),
+        ]
+    };
+    let mut col = column![].padding(4).spacing(2);
+    for (lbl, txt) in items {
+        col = col.push(
+            button(t(lbl, ty::BODY, pal.text, theme::regular()))
+                .on_press(Message::InsertTextInComment(txt.to_string()))
+                .width(Length::Fill)
+                .padding([6, 10])
+                .style(widgets::ghost_style(pal, 6.0, pal.text)),
+        );
+    }
+    container(col).width(Length::Fixed(200.0)).style(widgets::menu_style(pal)).into()
+}
+
+/// 웹: 패널 아래 고정, r6 상자(자리표시 14px) + 아래 도구 줄(+, 이모지, @, 감사) + 전송 버튼
 fn composer<'a>(app: &'a App) -> Element<'a, Message> {
     let pal = app.pal;
-    let s = app.s;
     let draft = app.draft.as_ref();
     let can_send = draft.is_some_and(|d| !d.comment.text().trim().is_empty());
     let ko = app.lang == crate::i18n::Lang::Ko;
     let placeholder = if ko { "댓글을 추가하거나 팀원을 @멘션하세요" } else { "Add a comment or @mention a teammate" };
-    let _ = s;
-    let first_mention: Option<(String, String)> = app.mention.as_ref().and_then(|m| m.results.as_ref()?.first().map(|u| (u.gid.clone(), u.name.clone())));
+    let comment_mention = selected_mention(app, crate::MentionTarget::Comment);
     // 웹: Enter 는 줄바꿈, Ctrl+Enter 가 전송
     let input: Element<Message> = match draft {
         Some(d) => text_editor(&d.comment)
@@ -1218,14 +1744,14 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
             .placeholder(placeholder)
             .on_action(Message::CommentAction)
             .key_binding(move |kp| {
+                if !matches!(kp.status, text_editor::Status::Focused { .. }) {
+                    return None;
+                }
                 if kp.modifiers.control() && matches!(kp.key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)) {
                     return Some(text_editor::Binding::Custom(Message::CommentSubmit));
                 }
-                // 멘션 목록이 열려 있으면 Enter·Tab 은 첫 사람 고르기(웹과 같음)
-                if let Some(u) = first_mention.clone()
-                    && matches!(kp.key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter | iced::keyboard::key::Named::Tab))
-                {
-                    return Some(text_editor::Binding::Custom(Message::PickMention(u.0, u.1)));
+                if let Some(b) = mention_key_binding(&kp, comment_mention.clone()) {
+                    return Some(b);
                 }
                 if let Some(f) = fmt_shortcut(&kp) {
                     return Some(text_editor::Binding::Custom(Message::CommentFormat(f)));
@@ -1259,7 +1785,6 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
             shadow: Shadow::default(),
             snap: true,
         });
-    // 웹: 입력 중이면 "N people will be notified"(나를 뺀 팔로워)
     let notify: Element<Message> = match (active_early(app), app.details.get(draft.map(|d| d.gid.as_str()).unwrap_or(""))) {
         (true, Some(d)) => {
             let me = app.me.as_ref().map(|m| m.gid.as_str());
@@ -1269,23 +1794,32 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
         }
         _ => space().width(0).into(),
     };
+    let emoji_btn = crate::popover::popover(
+        icon_button(pal, Icon::Emoji, 16.0, 24.0, Message::ComposerPopup(if app.composer_popup == Some(0) { None } else { Some(0) })),
+        (app.composer_popup == Some(0)).then(|| emoji_popup(app)),
+        Message::ComposerPopup(None),
+    );
+    let app_btn = crate::popover::popover(
+        icon_button(pal, Icon::Appreciate, 16.0, 24.0, Message::ComposerPopup(if app.composer_popup == Some(1) { None } else { Some(1) })),
+        (app.composer_popup == Some(1)).then(|| appreciate_popup(app)),
+        Message::ComposerPopup(None),
+    );
     let tools = row![
         icon_button(pal, Icon::Plus, 16.0, 24.0, Message::AttachFiles),
-        Icon::Emoji.view(16.0, pal.icon),
+        emoji_btn,
         icon_button(pal, Icon::At, 16.0, 24.0, Message::InsertAt),
-        Icon::Appreciate.view(16.0, pal.icon),
+        app_btn,
         space::horizontal(),
         notify,
         send,
     ]
-    .spacing(16)
+    .spacing(12)
     .align_y(Alignment::Center)
     .padding(Padding { left: 16.0, right: 12.0, bottom: 10.0, top: 4.0 });
     // 웹: 입력 중이면 위에 서식 도구 줄이 펼쳐진다
     let active = draft.is_some_and(|d| !d.comment.text().trim().is_empty());
     let ib = |icon: Icon, f: crate::Fmt| -> Element<'a, Message> { widgets::icon_button(pal, icon, 16.0, 28.0, Message::CommentFormat(f)) };
     let toolbar: Element<Message> = if active {
-        // 웹: [A≡ Normal text ▾] | B I S U 링크 강조 코드 인용 ⋯ — 버튼은 커서 줄의 스타일 이름을 보인다
         let cur = draft.map(|d| crate::line_style(&d.comment.text(), d.comment.cursor().position.line)).unwrap_or(crate::Fmt::Normal);
         let (cur_icon, cur_label) = style_label(cur, ko);
         let style_btn = button(
@@ -1325,24 +1859,10 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
         .padding(Padding { left: 12.0, right: 12.0, top: 8.0, bottom: 0.0 })
         .into()
     } else {
-        space().height(0).into()
+        // space().height(0) 은 Size::is_void() 로 column! 에서 빠져 active 전환마다 input 인덱스가 0↔1 로 밀리며 포커스가 풀린다
+        row![].into()
     };
-    // 멘션 목록: 입력 칸 아래(공간이 없으면 위)에 사람 목록
-    let mention_list = app.mention.as_ref().and_then(|m| m.results.as_ref()).filter(|r| !r.is_empty()).map(|r| -> Element<'a, Message> {
-        let mut col = column![].padding(4);
-        for u in r.iter().take(6) {
-            col = col.push(
-                button(row![app.avatar(&u.gid, &u.name, u.photo.as_deref(), 24.0), t(ellipsize(&u.name, 22), ty::BODY, pal.text, theme::regular()), t(u.email.clone().unwrap_or_default(), ty::SMALL, pal.text_weak, theme::regular())].spacing(8).align_y(Alignment::Center).height(Length::Fill))
-                    .on_press(Message::PickMention(u.gid.clone(), u.name.clone()))
-                    .width(Length::Fill)
-                    .height(Length::Fixed(36.0))
-                    .padding([0, 8])
-                    .style(widgets::ghost_style(pal, 6.0, pal.text)),
-            );
-        }
-        container(col).width(Length::Fixed(360.0)).style(widgets::menu_style(pal)).into()
-    });
-    let input: Element<Message> = crate::popover::popover(input, mention_list, Message::CloseMention).into();
+    let input: Element<Message> = crate::popover::popover(input, mention_popup(app, crate::MentionTarget::Comment), Message::CloseMention).keep_open_on_anchor().into();
     let boxed = container(column![toolbar, input, space().height(16), tools])
         .width(Length::Fill)
         .style(move |_| container::Style {
@@ -1364,13 +1884,11 @@ pub fn fmt_shortcut(kp: &text_editor::KeyPress) -> Option<crate::Fmt> {
     if !m.control() {
         return None;
     }
-    // Shift 가 눌리면 글자가 바뀌므로(8→*) 물리 키로 본다
     let latin = kp.key.to_latin(kp.physical_key).map(|c| c.to_ascii_lowercase());
     match (m.shift(), m.alt(), latin) {
         (false, false, Some('b')) => Some(Fmt::Bold),
         (false, false, Some('i')) => Some(Fmt::Italic),
         (false, false, Some('u')) => Some(Fmt::Underline),
-        // 웹: 댓글 칸의 Ctrl+K 는 링크 넣기(전역 Ctrl+K 검색보다 먼저)
         (false, false, Some('k')) => Some(Fmt::Link),
         (false, true, Some('0')) => Some(Fmt::Normal),
         (false, true, Some('1')) => Some(Fmt::H1),

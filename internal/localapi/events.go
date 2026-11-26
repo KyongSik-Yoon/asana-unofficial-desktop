@@ -22,13 +22,15 @@ type sseClient struct {
 	watch []watchRef
 }
 
-// hub tracks SSE clients. The background poller exists only while at least one client is connected:
-// the first client starts it and the last one's departure cancels it, so idle cost is zero.
+// hub tracks SSE clients. The background poller exists only while at least one client is connected
+// (plus a short grace window so rapid watch_key reconnects reuse syncTokens and signatures without
+// hammering upstream). After the grace window with zero clients, the poller is cancelled (idle cost 0).
 type hub struct {
-	s       *Server
-	mu      sync.Mutex
-	clients map[*sseClient]struct{}
-	cancel  context.CancelFunc
+	s          *Server
+	mu         sync.Mutex
+	clients    map[*sseClient]struct{}
+	cancel     context.CancelFunc
+	graceTimer *time.Timer
 }
 
 func newHub(s *Server) *hub { return &hub{s: s, clients: map[*sseClient]struct{}{}} }
@@ -37,7 +39,11 @@ func (h *hub) add(c *sseClient) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.clients[c] = struct{}{}
-	if len(h.clients) == 1 {
+	if h.graceTimer != nil {
+		h.graceTimer.Stop()
+		h.graceTimer = nil
+	}
+	if h.cancel == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		h.cancel = cancel
 		go h.s.poll(ctx)
@@ -48,7 +54,37 @@ func (h *hub) remove(c *sseClient) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.clients, c)
-	if len(h.clients) == 0 && h.cancel != nil {
+	if len(h.clients) != 0 || h.cancel == nil {
+		return
+	}
+	grace := h.s.pollGrace
+	if grace <= 0 {
+		h.cancel()
+		h.cancel = nil
+		return
+	}
+	if h.graceTimer != nil {
+		h.graceTimer.Stop()
+	}
+	h.graceTimer = time.AfterFunc(grace, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.graceTimer = nil
+		if len(h.clients) == 0 && h.cancel != nil {
+			h.cancel()
+			h.cancel = nil
+		}
+	})
+}
+
+func (h *hub) stop() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.graceTimer != nil {
+		h.graceTimer.Stop()
+		h.graceTimer = nil
+	}
+	if h.cancel != nil {
 		h.cancel()
 		h.cancel = nil
 	}
@@ -139,6 +175,11 @@ func (s *Server) change(resource, gid string) {
 		s.invalidateMutation(gid)
 	case "project":
 		s.project.Invalidate(gid)
+		s.projectOverview.Invalidate(gid)
+		s.projects.InvalidateAll()
+		s.sidebar.InvalidateAll()
+		s.teamDetail.InvalidateAll()
+		s.portfolioDetail.InvalidateAll()
 		s.myTasks.InvalidateAll()
 	case "my-tasks":
 		s.myTasks.InvalidateAll()
@@ -148,15 +189,20 @@ func (s *Server) change(resource, gid string) {
 	s.hub.broadcast(resource, gid)
 }
 
-// poll runs while at least one SSE client is connected (ctx is cancelled when the last one leaves).
+func safeCall(fn func()) {
+	defer func() { _ = recover() }()
+	fn()
+}
+
+// poll runs while at least one SSE client is connected (ctx is cancelled after pollGrace with 0 clients).
 func (s *Server) poll(ctx context.Context) {
 	syncTokens := map[string]string{}
 	var sigs struct {
 		inbox, myTasks string
 		have           bool
 	}
-	s.pollEvents(ctx, syncTokens)
-	s.pollSignatures(ctx, &sigs.inbox, &sigs.myTasks, &sigs.have)
+	safeCall(func() { s.pollEvents(ctx, syncTokens) })
+	safeCall(func() { s.pollSignatures(ctx, &sigs.inbox, &sigs.myTasks, &sigs.have) })
 
 	evT := time.NewTicker(s.eventsEvery)
 	defer evT.Stop()
@@ -166,10 +212,12 @@ func (s *Server) poll(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.quit:
+			return
 		case <-evT.C:
-			s.pollEvents(ctx, syncTokens)
+			safeCall(func() { s.pollEvents(ctx, syncTokens) })
 		case <-sigT.C:
-			s.pollSignatures(ctx, &sigs.inbox, &sigs.myTasks, &sigs.have)
+			safeCall(func() { s.pollSignatures(ctx, &sigs.inbox, &sigs.myTasks, &sigs.have) })
 		}
 	}
 }
@@ -181,40 +229,51 @@ func (s *Server) pollEvents(ctx context.Context, tokens map[string]string) {
 		key := w.kind + ":" + w.gid
 		live[key] = true
 		tok, had := tokens[key]
-		q := url.Values{"resource": {w.gid}}
-		if had {
-			q.Set("sync", tok)
-		}
-		env, err := s.ac.Do(ctx, http.MethodGet, "/events", q, nil)
-		var ae *asana.Error
-		switch {
-		case err == nil:
-			tokens[key] = env.Sync
-			var evs []struct {
-				Resource struct {
-					GID          string `json:"gid"`
-					ResourceType string `json:"resource_type"`
-				} `json:"resource"`
+		touched := map[string]bool{}
+		changed := false
+		for page := 0; page < 5; page++ {
+			q := url.Values{"resource": {w.gid}}
+			if had {
+				q.Set("sync", tok)
 			}
-			_ = json.Unmarshal(env.Data, &evs)
-			if len(evs) == 0 {
-				continue
-			}
-			touched := map[string]bool{}
-			for _, e := range evs {
-				if e.Resource.ResourceType == "task" && e.Resource.GID != "" && e.Resource.GID != w.gid && !touched[e.Resource.GID] {
-					touched[e.Resource.GID] = true
-					s.change("task", e.Resource.GID)
+			env, err := s.ac.Do(ctx, http.MethodGet, "/events", q, nil)
+			var ae *asana.Error
+			switch {
+			case err == nil:
+				tok, had = env.Sync, true
+				tokens[key] = env.Sync
+				var evs []struct {
+					Resource struct {
+						GID          string `json:"gid"`
+						ResourceType string `json:"resource_type"`
+					} `json:"resource"`
 				}
+				_ = json.Unmarshal(env.Data, &evs)
+				if len(evs) > 0 {
+					changed = true
+					for _, e := range evs {
+						if e.Resource.ResourceType == "task" && e.Resource.GID != "" && e.Resource.GID != w.gid && !touched[e.Resource.GID] {
+							touched[e.Resource.GID] = true
+							s.change("task", e.Resource.GID)
+						}
+					}
+				}
+				if !env.HasMore {
+					page = 5
+				}
+			case errors.As(err, &ae) && ae.Status == http.StatusPreconditionFailed:
+				tokens[key] = ae.Sync
+				if had { // token expired: we may have missed changes
+					changed = true
+				}
+				page = 5
+			default:
+				// transient failure (network, 429, 404): keep the token, try again next tick
+				page = 5
 			}
+		}
+		if changed {
 			s.change(w.kind, w.gid)
-		case errors.As(err, &ae) && ae.Status == http.StatusPreconditionFailed:
-			tokens[key] = ae.Sync
-			if had { // token expired: we may have missed changes
-				s.change(w.kind, w.gid)
-			}
-		default:
-			// transient failure (network, 429, 404): keep the token, try again next tick
 		}
 	}
 	for k := range tokens {

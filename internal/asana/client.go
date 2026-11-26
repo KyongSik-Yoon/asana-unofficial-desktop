@@ -85,31 +85,91 @@ func (c *Client) Do(ctx context.Context, method, path string, q url.Values, body
 
 // Upload posts a multipart/form-data request (POST /attachments: parent + file) and decodes data into out.
 func (c *Client) Upload(ctx context.Context, path string, fields map[string]string, fileName string, file []byte, out any) error {
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	for k, v := range fields {
-		if err := mw.WriteField(k, v); err != nil {
+	return c.UploadStream(ctx, path, fields, fileName, func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(file)), nil
+	}, out)
+}
+
+// UploadStream streams a multipart/form-data upload through io.Pipe without buffering the whole file in memory.
+// open is called once per attempt (so 429 retries can re-read the file).
+func (c *Client) UploadStream(ctx context.Context, path string, fields map[string]string, fileName string, open func() (io.ReadCloser, error), out any) error {
+	u := c.base + path
+	uploadHC := &http.Client{Transport: c.hc.Transport, Timeout: 5 * time.Minute}
+	for attempt := 0; ; attempt++ {
+		f, err := open()
+		if err != nil {
 			return err
 		}
+		pr, pw := io.Pipe()
+		mw := multipart.NewWriter(pw)
+		ctype := mw.FormDataContentType()
+		go func() {
+			defer f.Close()
+			for k, v := range fields {
+				if err := mw.WriteField(k, v); err != nil {
+					_ = pw.CloseWithError(err)
+					return
+				}
+			}
+			fw, err := mw.CreateFormFile("file", fileName)
+			if err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			if _, err := io.Copy(fw, f); err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			_ = pw.CloseWithError(mw.Close())
+		}()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, pr)
+		if err != nil {
+			_ = pr.Close()
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+c.token)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", "asanad")
+		req.Header.Set("Content-Type", ctype)
+		resp, err := uploadHC.Do(req)
+		_ = pr.Close()
+		if err != nil {
+			return redact(err)
+		}
+		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+		resp.Body.Close()
+		if rerr != nil {
+			return rerr
+		}
+		if resp.StatusCode == http.StatusTooManyRequests && attempt < maxRetries {
+			wait := time.Second
+			if s, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && s >= 0 {
+				wait = time.Duration(s) * time.Second
+			}
+			if wait > maxWait {
+				wait = maxWait
+			}
+			select {
+			case <-time.After(wait):
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if resp.StatusCode < 200 || resp.StatusCode > 299 {
+			return parseError(resp.StatusCode, raw)
+		}
+		if out != nil && len(bytes.TrimSpace(raw)) > 0 {
+			var env Envelope
+			if err := json.Unmarshal(raw, &env); err != nil {
+				return fmt.Errorf("asana: decode response: %w", err)
+			}
+			if len(env.Data) > 0 {
+				return json.Unmarshal(env.Data, out)
+			}
+		}
+		return nil
 	}
-	fw, err := mw.CreateFormFile("file", fileName)
-	if err != nil {
-		return err
-	}
-	if _, err := fw.Write(file); err != nil {
-		return err
-	}
-	if err := mw.Close(); err != nil {
-		return err
-	}
-	env, err := c.do(ctx, http.MethodPost, c.base+path, buf.Bytes(), mw.FormDataContentType())
-	if err != nil {
-		return err
-	}
-	if out != nil && len(env.Data) > 0 {
-		return json.Unmarshal(env.Data, out)
-	}
-	return nil
 }
 
 func (c *Client) do(ctx context.Context, method, u string, payload []byte, ctype string) (*Envelope, error) {

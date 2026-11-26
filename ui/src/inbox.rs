@@ -1,5 +1,4 @@
-//! 수신함 보기(웹 실측 2026-11-24): Filter(빠른 필터) · Sort · Density · ⋯, @Mentioned 탭, 작업별로 한 카드.
-//! 받아 둔 알림 위에서만 계산한다(Asana 추가 호출 없음).
+//! 수신함 보기(웹 실측): Filter(빠른 필터) · Sort · Density · ⋯, @Mentioned 탭, 작업별 그룹화 + 멀티 태스크 묶음 + 좁은 창 반응형 툴바.
 
 use crate::icons::Icon;
 use crate::ipc::Notification;
@@ -41,8 +40,23 @@ pub struct View {
     pub menu: Option<Menu>,
 }
 
-fn is_mention(n: &Notification) -> bool {
-    n.story_resource_subtype.contains("mention")
+/// 화면 카드 한 장: 같은 작업의 알림 여러 개(혹은 같은 프로젝트 added_to_project 연속 알림)를 하나로 묶는다.
+pub struct InboxCard<'a> {
+    pub head: &'a Notification,
+    pub count: usize,
+    pub unread_count: usize,
+    /// 같은 프로젝트에 여러 작업이 연속 추가된 경우("added_to_project") 묶인 알림들
+    pub bundle: Vec<&'a Notification>,
+}
+
+pub fn is_mention(n: &Notification, me: &str) -> bool {
+    if n.story_resource_subtype.contains("mention") {
+        return true;
+    }
+    if !me.is_empty() && n.story_html_text.contains(&format!("data-asana-gid=\"{me}\"")) {
+        return true;
+    }
+    false
 }
 
 fn is_assign(n: &Notification) -> bool {
@@ -52,42 +66,82 @@ fn is_assign(n: &Notification) -> bool {
 fn passes(f: &Filter, n: &Notification, me: &str) -> bool {
     let by = n.created_by.as_ref().map(|u| u.gid.as_str()).unwrap_or("");
     match f {
-        Filter::Mentioned => is_mention(n),
+        Filter::Mentioned => is_mention(n, me),
         Filter::AssignedToMe => is_assign(n) && by != me,
         Filter::AssignedByMe => is_assign(n) && by == me,
         Filter::Unread => !n.is_read,
-        Filter::ForMe => is_mention(n) || is_assign(n),
+        Filter::ForMe => is_mention(n, me) || is_assign(n),
         Filter::From(g) => by == g,
     }
 }
 
-/// 보일 알림: 필터 → 작업별 최신 하나(웹은 같은 작업의 알림을 한 카드로) → 정렬
+/// 보일 알림(테스트용 단순 목록)
 #[cfg(test)]
 pub fn visible<'a>(v: &View, items: &'a [Notification], me: &str) -> Vec<&'a Notification> {
     visible_local(v, items, me, &crate::localstore::Local::default())
 }
 
 /// 보관한 알림은 Activity 에서 빼고 Archive 탭에, 북마크는 Bookmarks 탭에(이 PC 에만 저장)
+#[cfg(test)]
 pub fn visible_local<'a>(v: &View, items: &'a [Notification], me: &str, local: &crate::localstore::Local) -> Vec<&'a Notification> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out: Vec<&Notification> = items
+    visible_cards(v, items, me, local).into_iter().map(|c| c.head).collect()
+}
+
+/// 웹과 같은 카드 그룹화:
+/// 1) 같은 작업(work_objects[0].gid)의 알림은 대표 1장에 count/unread_count 를 누적
+/// 2) 같은 날짜·같은 프로젝트의 `added_to_project` 연속 알림은 멀티 태스크 번들 카드로 묶음
+pub fn visible_cards<'a>(v: &View, items: &'a [Notification], me: &str, local: &crate::localstore::Local) -> Vec<InboxCard<'a>> {
+    let filtered: Vec<&Notification> = items
         .iter()
         .filter(|n| match v.local_tab {
             Some(1) => local.bookmarks.contains(&n.gid),
             Some(2) => local.archived.contains(&n.gid),
             _ => !local.archived.contains(&n.gid),
         })
-        .filter(|n| !v.mentioned_tab || is_mention(n))
+        .filter(|n| !v.mentioned_tab || is_mention(n, me))
         .filter(|n| v.filters.iter().all(|f| passes(f, n, me)))
-        .filter(|n| match n.work_objects.first() {
-            Some(o) => seen.insert(o.gid.clone()),
-            None => true,
-        })
         .collect();
-    if v.oldest {
-        out.reverse();
+
+    let mut by_task: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut cards: Vec<InboxCard<'a>> = Vec::new();
+    for n in filtered {
+        if let Some(o) = n.work_objects.first() {
+            if let Some(&idx) = by_task.get(&o.gid) {
+                cards[idx].count += 1;
+                if !n.is_read {
+                    cards[idx].unread_count += 1;
+                }
+                continue;
+            }
+            // 같은 날짜·같은 프로젝트의 added_to_project 연속 알림 묶기
+            if n.story_resource_subtype == "added_to_project"
+                && let Some(proj) = n.project.as_ref()
+                && let Some(last) = cards.last_mut()
+                && last.head.story_resource_subtype == "added_to_project"
+                && last.head.project.as_ref().map(|p| p.gid.as_str()) == Some(proj.gid.as_str())
+                && last.head.created_at.get(..10) == n.created_at.get(..10)
+            {
+                last.bundle.push(n);
+                last.count += 1;
+                if !n.is_read {
+                    last.unread_count += 1;
+                }
+                by_task.insert(o.gid.clone(), cards.len() - 1);
+                continue;
+            }
+            by_task.insert(o.gid.clone(), cards.len());
+        }
+        cards.push(InboxCard {
+            head: n,
+            count: 1,
+            unread_count: usize::from(!n.is_read),
+            bundle: vec![n],
+        });
     }
-    out
+    if v.oldest {
+        cards.reverse();
+    }
+    cards
 }
 
 /// 자주 보낸 사람 셋(웹 "From …" 칩)
@@ -188,7 +242,7 @@ fn filter_panel<'a>(app: &'a App, items: &'a [Notification]) -> Element<'a, Mess
             .spacing(10)
             .padding(Padding { top: 16.0, bottom: 16.0, left: 20.0, right: 16.0 })
             .into(),
-        560.0,
+        460.0,
     )
 }
 
@@ -198,27 +252,36 @@ pub fn toolbar(app: &App) -> Element<'_, Message> {
     let v = &app.inbox_view;
     let items: &[Notification] = app.inbox.as_deref().unwrap_or(&[]);
     let open = |m: Menu| Message::InboxMenu(if v.menu == Some(m) { None } else { Some(m) });
-    let tool = |icon: Icon, label: String, active: bool, msg: Message| -> Element<'_, Message> {
+    // 좁은 수신함 열(태스크 패널이 열려 있고 남은 폭이 좁을 때)에서는 웹처럼 Sort/Density 를 아이콘으로 축약
+    let side = if app.sidebar_open { crate::shell::panel_w(app) } else { 0.0 };
+    let pane = if app.tab().pane.is_some() { crate::shell::pane_w(app) } else { 0.0 };
+    let narrow = (app.width - side - pane) < 560.0;
+
+    let tool = |icon: Icon, label: Option<String>, active: bool, msg: Message| -> Element<'_, Message> {
         let fg = if active { pal.primary_text } else { pal.text_weak };
-        button(row![icon.view(12.0, fg), t(label, ty::SMALL, fg, theme::regular())].spacing(4).align_y(Alignment::Center).height(Length::Fill))
+        let mut r = row![icon.view(12.0, fg)].spacing(4).align_y(Alignment::Center).height(Length::Fill);
+        if let Some(lbl) = label {
+            r = r.push(t(lbl, ty::SMALL, fg, theme::regular()));
+        }
+        button(r)
             .on_press(msg)
             .height(Length::Fixed(28.0))
-            .padding([0, 8])
+            .padding([0, if narrow { 6 } else { 8 }])
             .style(widgets::ghost_style(pal, 6.0, fg))
             .into()
     };
     let n = v.filters.len();
     let filter_label = if n > 0 { if ko { format!("필터: {n}") } else { format!("Filters: {n}") } } else { l(ko, "Filter", "필터").to_string() };
-    let filter = crate::popover::popover(tool(Icon::Filter, filter_label, n > 0, open(Menu::Filter)), (v.menu == Some(Menu::Filter)).then(|| filter_panel(app, items)), Message::InboxMenu(None));
-    let sort_label = if v.oldest { l(ko, "Sort: Oldest", "정렬: 오래된 순") } else { l(ko, "Sort: Newest", "정렬: 최신순") };
+    let filter = crate::popover::popover(tool(Icon::Filter, Some(filter_label), n > 0, open(Menu::Filter)), (v.menu == Some(Menu::Filter)).then(|| filter_panel(app, items)), Message::InboxMenu(None));
+    let sort_label = (!narrow).then(|| (if v.oldest { l(ko, "Sort: Oldest", "정렬: 오래된 순") } else { l(ko, "Sort: Newest", "정렬: 최신순") }).to_string());
     let sort = crate::popover::popover(
-        tool(Icon::Sort, sort_label.to_string(), false, open(Menu::Sort)),
+        tool(Icon::Sort, sort_label, v.oldest, open(Menu::Sort)),
         (v.menu == Some(Menu::Sort)).then(|| card(app, column![item(app, l(ko, "Newest", "최신순"), !v.oldest, Message::InboxSort(false)), item(app, l(ko, "Oldest", "오래된 순"), v.oldest, Message::InboxSort(true))].padding(4).into(), 200.0)),
         Message::InboxMenu(None),
     );
-    let density_label = if v.compact { l(ko, "Density: Compact", "밀도: 간단히") } else { l(ko, "Density: Detailed", "밀도: 자세히") };
+    let density_label = (!narrow).then(|| (if v.compact { l(ko, "Density: Compact", "밀도: 간단히") } else { l(ko, "Density: Detailed", "밀도: 자세히") }).to_string());
     let density = crate::popover::popover(
-        tool(Icon::List, density_label.to_string(), false, open(Menu::Density)),
+        tool(Icon::List, density_label, v.compact, open(Menu::Density)),
         (v.menu == Some(Menu::Density)).then(|| card(app, column![item(app, l(ko, "Detailed", "자세히"), !v.compact, Message::InboxDensity(false)), item(app, l(ko, "Compact", "간단히"), v.compact, Message::InboxDensity(true))].padding(4).into(), 200.0)),
         Message::InboxMenu(None),
     );
@@ -236,8 +299,9 @@ pub fn toolbar(app: &App) -> Element<'_, Message> {
         )
     });
     let more = crate::popover::popover(widgets::icon_button(pal, Icon::More, 16.0, 28.0, open(Menu::More)), more_menu, Message::InboxMenu(None));
+    let hpad = if narrow { 12.0 } else { 24.0 };
     column![
-        row![filter, sort, density, space::horizontal(), more].spacing(4).align_y(Alignment::Center).padding(Padding { top: 14.0, bottom: 14.0, left: 24.0, right: 24.0 }),
+        row![filter, sort, density, space::horizontal(), more].spacing(4).align_y(Alignment::Center).padding(Padding { top: 10.0, bottom: 10.0, left: hpad, right: hpad }),
         widgets::divider(pal.border),
     ]
     .into()
@@ -269,5 +333,12 @@ mod tests {
         assert_eq!(ids(&View { filters: vec![Filter::From("u2".into())], ..Default::default() }), ["2"]);
         assert_eq!(ids(&View { oldest: true, ..Default::default() }), ["3", "1"]);
         assert_eq!(top_senders(&items, "me")[0].0, "u1");
+    }
+
+    #[test]
+    fn detects_html_mention_inside_comment() {
+        let mut x = n("1", "A", "comment_added", "u1", false);
+        x.story_html_text = r#"<body><a data-asana-gid="me" data-asana-type="user">@Me</a> hi</body>"#.into();
+        assert!(is_mention(&x, "me"));
     }
 }

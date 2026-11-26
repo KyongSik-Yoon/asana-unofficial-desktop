@@ -1,17 +1,19 @@
-//! Asana html_notes / html_text(작은 HTML 하위 집합)를 서식 있는 화면으로 그린다.
-//! 웹 실측 스타일: 본문 14/22, 굵게 700, 인라인 코드 #8c7500 + 회색 배경 r4, 작업 링크는 회색 알약, URL 은 파랑.
+//! Asana html_notes / html_text(HTML 하위 집합)를 서식 있는 화면으로 그린다.
+//! 웹 실측 스타일: 본문 14/22, 굵게 700, 인라인 코드 #8c7500 + 회색 배경 r4, 작업·멘션·댓글 링크 알약, 인라인 이미지, 표.
 
 use crate::theme::{self, Palette};
 use crate::{App, Message};
 use iced::font::{Style as FontStyle, Weight};
 use iced::widget::text::{LineHeight, Span};
-use iced::widget::{column, container, rich_text, row, space, span};
-use iced::{Border, Element, Font, Length, Padding, Pixels};
+use iced::widget::{button, column, container, rich_text, row, space, span};
+use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding, Pixels};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Link {
     Task(String),
     User(String),
+    Project(String),
+    Story(String, String), // (gid, url)
     Url(String),
 }
 
@@ -34,6 +36,8 @@ pub enum Block {
     Item { ordered: bool, index: usize, level: usize, content: Vec<Inline> },
     Quote(Vec<Inline>),
     Pre(String),
+    Image { gid: Option<String>, src: String, alt: String },
+    Table { rows: Vec<Vec<Vec<Inline>>> },
     Rule,
 }
 
@@ -75,11 +79,31 @@ fn decode_entities(s: &str) -> String {
     out
 }
 
+/// 속성 이름 앞 경계를 확인하고 큰따옴표/작은따옴표 모두 파싱한다(data-href 가 href 로 오매칭되지 않게).
 fn attr(tag: &str, name: &str) -> Option<String> {
-    let key = format!("{name}=\"");
-    let i = tag.find(&key)? + key.len();
-    let j = tag[i..].find('"')? + i;
-    Some(decode_entities(&tag[i..j]))
+    let bytes = tag.as_bytes();
+    let nb = name.as_bytes();
+    let mut i = 0;
+    while i + nb.len() + 2 <= bytes.len() {
+        if let Some(pos) = tag[i..].find(name) {
+            let at = i + pos;
+            let boundary = at > 0 && bytes[at - 1].is_ascii_whitespace();
+            let after = at + nb.len();
+            if boundary && after + 1 < bytes.len() && bytes[after] == b'=' {
+                let q = bytes[after + 1];
+                if q == b'"' || q == b'\'' {
+                    let val_start = after + 2;
+                    if let Some(end) = tag[val_start..].find(q as char) {
+                        return Some(decode_entities(&tag[val_start..val_start + end]));
+                    }
+                }
+            }
+            i = at + 1;
+        } else {
+            break;
+        }
+    }
+    None
 }
 
 #[derive(Default, Clone)]
@@ -106,6 +130,8 @@ pub fn parse(html: &str) -> Vec<Block> {
     let mut heading: Option<u8> = None;
     let mut quote = false;
     let mut pre: Option<String> = None;
+    let mut table_rows: Option<Vec<Vec<Vec<Inline>>>> = None;
+    let mut in_cell = false;
 
     let flush = |blocks: &mut Vec<Block>, cur: &mut Vec<Inline>, in_item: &Option<(bool, usize, usize)>, heading: Option<u8>, quote: bool, force: bool| {
         if cur.is_empty() && !force {
@@ -130,6 +156,7 @@ pub fn parse(html: &str) -> Vec<Block> {
             let tag = &stripped[..end];
             rest = &stripped[end + 1..];
             let closing = tag.starts_with('/');
+            let self_closing = tag.trim_end().ends_with('/');
             let name = tag.trim_start_matches('/').split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("").to_ascii_lowercase();
             if let Some(p) = pre.as_mut() {
                 if closing && name == "pre" {
@@ -147,16 +174,81 @@ pub fn parse(html: &str) -> Vec<Block> {
                 ("code", false) => stack.push(Style { code: true, ..top }),
                 ("mark", false) => stack.push(Style { mark: true, ..top }),
                 ("a", false) => {
+                    let href = attr(tag, "href");
                     let link = match (attr(tag, "data-asana-type").as_deref(), attr(tag, "data-asana-gid")) {
                         (Some("task"), Some(g)) => Some(Link::Task(g)),
                         (Some("user"), Some(g)) => Some(Link::User(g)),
-                        _ => attr(tag, "href").map(Link::Url),
+                        (Some("project"), Some(g)) => Some(Link::Project(g)),
+                        (Some("comment_envelope") | Some("story"), Some(g)) => Some(Link::Story(g, href.unwrap_or_default())),
+                        _ => href.map(Link::Url),
                     };
-                    stack.push(Style { link, ..top });
+                    if !self_closing {
+                        stack.push(Style { link, ..top });
+                    }
                 }
                 ("strong" | "b" | "em" | "i" | "u" | "s" | "strike" | "del" | "code" | "mark" | "a", true) => {
                     if stack.len() > 1 {
                         stack.pop();
+                    }
+                }
+                ("img", false) => {
+                    let src = attr(tag, "data-thumbnail-url").or_else(|| attr(tag, "src")).unwrap_or_default();
+                    let gid = attr(tag, "data-asana-gid");
+                    let alt = attr(tag, "alt").unwrap_or_else(|| "image".into());
+                    if !src.is_empty() || gid.is_some() {
+                        if !in_cell {
+                            flush(&mut blocks, &mut cur, &in_item, heading, quote, false);
+                            blocks.push(Block::Image { gid, src, alt });
+                        } else {
+                            cur.push(Inline { text: format!("[{alt}]"), link: (!src.is_empty()).then_some(Link::Url(src)), ..Default::default() });
+                        }
+                    }
+                }
+                ("table", false) => {
+                    flush(&mut blocks, &mut cur, &in_item, heading, quote, false);
+                    table_rows = Some(Vec::new());
+                }
+                ("table", true) => {
+                    if let Some(rows) = table_rows.take()
+                        && !rows.is_empty()
+                    {
+                        blocks.push(Block::Table { rows });
+                    }
+                    in_cell = false;
+                }
+                ("tr", false) => {
+                    if let Some(rows) = table_rows.as_mut() {
+                        rows.push(Vec::new());
+                    }
+                }
+                ("td" | "th", false) => {
+                    if table_rows.is_some() {
+                        in_cell = true;
+                        cur.clear();
+                        if name == "th" {
+                            stack.push(Style { bold: true, ..top });
+                        }
+                    }
+                }
+                ("td" | "th", true) => {
+                    if in_cell {
+                        if name == "th" && stack.len() > 1 {
+                            stack.pop();
+                        }
+                        if let Some(row_cells) = table_rows.as_mut().and_then(|r| r.last_mut()) {
+                            row_cells.push(std::mem::take(&mut cur));
+                        }
+                        in_cell = false;
+                    }
+                }
+                ("p" | "div", false) => {
+                    if !in_cell {
+                        flush(&mut blocks, &mut cur, &in_item, heading, quote, false);
+                    }
+                }
+                ("p" | "div", true) => {
+                    if !in_cell {
+                        flush(&mut blocks, &mut cur, &in_item, heading, quote, false);
                     }
                 }
                 ("ul" | "ol", false) => {
@@ -207,7 +299,13 @@ pub fn parse(html: &str) -> Vec<Block> {
                     flush(&mut blocks, &mut cur, &in_item, heading, quote, false);
                     blocks.push(Block::Rule);
                 }
-                ("br", _) => flush(&mut blocks, &mut cur, &in_item, heading, quote, true),
+                ("br", _) => {
+                    if in_cell {
+                        cur.push(Inline { text: " ".into(), ..Default::default() });
+                    } else {
+                        flush(&mut blocks, &mut cur, &in_item, heading, quote, true);
+                    }
+                }
                 _ => {}
             }
         } else {
@@ -216,6 +314,9 @@ pub fn parse(html: &str) -> Vec<Block> {
             rest = &rest[end..];
             if let Some(p) = pre.as_mut() {
                 p.push_str(&raw);
+                continue;
+            }
+            if table_rows.is_some() && !in_cell {
                 continue;
             }
             let style = stack.last().cloned().unwrap_or_default();
@@ -234,8 +335,10 @@ pub fn parse(html: &str) -> Vec<Block> {
                     });
                 }
                 if parts.peek().is_some() {
-                    // 목록 사이의 줄바꿈은 무시(웹과 같이 빈 줄을 만들지 않음)
-                    if in_item.is_none() && lists.is_empty() {
+                    if in_cell {
+                        cur.push(Inline { text: " ".into(), ..Default::default() });
+                    } else if in_item.is_none() && lists.is_empty() {
+                        // 목록 사이의 줄바꿈은 무시(웹과 같이 빈 줄을 만들지 않음)
                         flush(&mut blocks, &mut cur, &in_item, heading, quote, true);
                     }
                 }
@@ -246,43 +349,79 @@ pub fn parse(html: &str) -> Vec<Block> {
     blocks
 }
 
+/// 인라인 이미지 URL 목록(데몬 이미지 프록시로 미리 불러올 대상)
+pub fn image_urls(blocks: &[Block], inline_map: &std::collections::HashMap<String, String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for b in blocks {
+        if let Block::Image { gid, src, .. } = b {
+            let url = gid.as_ref().and_then(|g| inline_map.get(g)).cloned().unwrap_or_else(|| src.clone());
+            if !url.is_empty() {
+                out.push(url);
+            }
+        }
+    }
+    out
+}
+
 fn spans<'a>(app: &'a App, inlines: &'a [Inline], size: f32, base_bold: bool) -> Vec<Span<'a, Link, Font>> {
     let pal: Palette = app.pal;
-    inlines
-        .iter()
-        .map(|i| {
-            let mut font = if i.bold || base_bold { theme::font(Weight::Bold) } else { theme::regular() };
-            // 한글 등 기울임꼴이 없는 글자에 Italic 을 주면 글자가 사라진다 — 라틴 글자만 기울인다
-            if i.italic && i.text.chars().all(|c| (c as u32) < 0x0250 || !c.is_alphanumeric()) {
-                font.style = FontStyle::Italic;
+    let mut out = Vec::with_capacity(inlines.len() * 2);
+    let mut prev_pill = false;
+    for i in inlines {
+        let is_pill = matches!(i.link, Some(Link::Task(_) | Link::User(_) | Link::Project(_) | Link::Story(..)));
+        // 웹처럼 연속된 멘션/객체 알약(@Ryan@Sam@Aaron) 사이에 작은 간격을 준다
+        if prev_pill && is_pill {
+            out.push(span(" ").size(size));
+        }
+        let mut font = if i.bold || base_bold { theme::font(Weight::Bold) } else { theme::regular() };
+        // 한글 등 기울임꼴이 없는 글자에 Italic 을 주면 글자가 사라진다 — 라틴 글자만 기울인다
+        if i.italic && i.text.chars().all(|c| (c as u32) < 0x0250 || !c.is_alphanumeric()) {
+            font.style = FontStyle::Italic;
+        }
+        if i.code {
+            font = crate::theme::mono();
+        }
+        let label = match &i.link {
+            Some(Link::User(_)) if !i.text.starts_with('@') => format!("@{}", i.text),
+            Some(Link::Story(..)) if i.text.starts_with("http") => {
+                if app.lang == crate::i18n::Lang::Ko { "💬 댓글 링크".into() } else { "💬 Comment".into() }
             }
-            if i.code {
-                font = crate::theme::mono();
+            Some(Link::Task(gid)) => {
+                let badge = app
+                    .details
+                    .get(gid)
+                    .and_then(|d| d.row.custom_status.as_ref())
+                    .or_else(|| app.my_tasks.as_ref().and_then(|l| l.tasks.iter().find(|t| t.gid == *gid)).and_then(|t| t.custom_status.as_ref()))
+                    .map(|s| if s.abbr.is_empty() { s.name.chars().take(1).collect() } else { s.abbr.clone() });
+                match badge {
+                    Some(b) => format!("[{b}] {}", i.text),
+                    None => i.text.clone(),
+                }
             }
-            let label = match &i.link {
-                Some(Link::User(_)) if !i.text.starts_with('@') => format!("@{}", i.text),
-                _ => i.text.clone(),
-            };
-            let mut s = span(label).font(font).size(size).underline(i.underline).strikethrough(i.strike);
-            s = match &i.link {
-                Some(Link::Task(_)) | Some(Link::User(_)) => s
-                    .color(pal.text)
-                    .background(pal.bg_medium)
-                    .border(Border { radius: 4.0.into(), ..Border::default() })
-                    .padding(Padding::from([0, 4])),
-                Some(Link::Url(_)) => s.color(pal.primary_text),
-                None if i.code => s
-                    .color(if pal.dark { pal.warning_text } else { iced::Color::from_rgb8(0x8c, 0x75, 0x00) })
-                    .background(pal.bg_strong)
-                    .border(Border { radius: 4.0.into(), ..Border::default() })
-                    .padding(Padding::from([0, 4])),
-                // 웹 --color-richtext-highlight-background
-                None if i.mark => s.color(pal.text).background(if pal.dark { iced::Color::from_rgb8(0x5c, 0x45, 0x2b) } else { iced::Color::from_rgb8(0xfe, 0xed, 0xd9) }),
-                None => s.color(pal.text),
-            };
-            s.link_maybe(i.link.clone())
-        })
-        .collect()
+            Some(Link::Project(_)) => format!("▪ {}", i.text),
+            _ => i.text.clone(),
+        };
+        let mut s = span(label).font(font).size(size).underline(i.underline).strikethrough(i.strike);
+        s = match &i.link {
+            Some(Link::Task(_) | Link::User(_) | Link::Project(_) | Link::Story(..)) => s
+                .color(pal.text)
+                .background(pal.bg_medium)
+                .border(Border { radius: 4.0.into(), width: 0.5, color: pal.border })
+                .padding(Padding::from([1, 5])),
+            Some(Link::Url(_)) => s.color(pal.primary_text),
+            None if i.code => s
+                .color(if pal.dark { pal.warning_text } else { Color::from_rgb8(0x8c, 0x75, 0x00) })
+                .background(pal.bg_strong)
+                .border(Border { radius: 4.0.into(), ..Border::default() })
+                .padding(Padding::from([0, 4])),
+            // 웹 --color-richtext-highlight-background
+            None if i.mark => s.color(pal.text).background(if pal.dark { Color::from_rgb8(0x5c, 0x45, 0x2b) } else { Color::from_rgb8(0xfe, 0xed, 0xd9) }),
+            None => s.color(pal.text),
+        };
+        out.push(s.link_maybe(i.link.clone()));
+        prev_pill = is_pill;
+    }
+    out
 }
 
 fn para<'a>(app: &'a App, inlines: &'a [Inline], size: f32, lh: f32, bold: bool) -> Element<'a, Message> {
@@ -296,8 +435,12 @@ fn para<'a>(app: &'a App, inlines: &'a [Inline], size: f32, lh: f32, bold: bool)
 }
 
 pub fn view<'a>(app: &'a App, blocks: &'a [Block]) -> Element<'a, Message> {
+    view_with_images(app, blocks, None)
+}
+
+pub fn view_with_images<'a>(app: &'a App, blocks: &'a [Block], inline_map: Option<&'a std::collections::HashMap<String, String>>) -> Element<'a, Message> {
     let pal = app.pal;
-    let mut col = column![].spacing(0);
+    let mut col = column![].spacing(2);
     for b in blocks {
         let el: Element<Message> = match b {
             Block::Para(i) => para(app, i, 14.0, 22.0, false),
@@ -313,21 +456,97 @@ pub fn view<'a>(app: &'a App, blocks: &'a [Block]) -> Element<'a, Message> {
                 .padding(Padding { left: 12.0 + *level as f32 * 24.0, ..Padding::ZERO })
                 .into()
             }
-            Block::Quote(i) => row![crate::widgets::vline(pal.border_strong, 22.0), container(para(app, i, 14.0, 22.0, false)).padding(Padding { left: 12.0, ..Padding::ZERO })].into(),
+            Block::Quote(i) => container(para(app, i, 14.0, 22.0, false))
+                .padding(Padding { top: 2.0, bottom: 2.0, left: 12.0, right: 0.0 })
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(if pal.dark { Color::from_rgba(1.0, 1.0, 1.0, 0.03) } else { Color::from_rgba(0.0, 0.0, 0.0, 0.02) })),
+                    border: Border { width: 1.0, color: pal.border_strong, radius: 4.0.into() },
+                    ..Default::default()
+                })
+                .into(),
             Block::Pre(text) => container(crate::widgets::t(text.as_str(), (13.0, 20.0), pal.text, crate::theme::mono()).wrapping(iced::widget::text::Wrapping::Word))
                 .padding(12)
                 .width(Length::Fill)
                 .style(move |_| container::Style {
-                    background: Some(iced::Background::Color(pal.bg_medium)),
+                    background: Some(Background::Color(pal.bg_medium)),
                     border: Border { radius: 4.0.into(), ..Border::default() },
                     ..Default::default()
                 })
                 .into(),
+            Block::Image { gid, src, alt } => {
+                let url = gid.as_ref().and_then(|g| inline_map.and_then(|m| m.get(g))).map(String::as_str).unwrap_or(src.as_str());
+                let open_url = if !url.is_empty() { url.to_string() } else { src.clone() };
+                match app.images.get(url).or_else(|| app.images.get(src.as_str())) {
+                    Some(h) => button(
+                        container(iced::widget::image(h.clone()).content_fit(iced::ContentFit::ScaleDown))
+                            .max_width(560.0)
+                            .max_height(320.0)
+                            .clip(true),
+                    )
+                    .on_press(Message::OpenUrl(open_url))
+                    .padding(4)
+                    .style(move |_, st| button::Style {
+                        background: Some(Background::Color(if matches!(st, button::Status::Hovered) { pal.bg_hover } else { pal.bg_medium })),
+                        border: Border { radius: 6.0.into(), width: 1.0, color: pal.border },
+                        ..Default::default()
+                    })
+                    .into(),
+                    None => button(
+                        row![
+                            crate::icons::Icon::Attach.view(14.0, pal.icon),
+                            crate::widgets::t(alt.as_str(), crate::theme::ty::SMALL, pal.text_weak, theme::regular()),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::OpenUrl(open_url))
+                    .padding([8, 12])
+                    .style(move |_, st| button::Style {
+                        background: Some(Background::Color(if matches!(st, button::Status::Hovered) { pal.bg_hover } else { pal.bg_medium })),
+                        border: Border { radius: 6.0.into(), width: 1.0, color: pal.border },
+                        ..Default::default()
+                    })
+                    .into(),
+                }
+            }
+            Block::Table { rows } => {
+                let mut tcol = column![].spacing(0);
+                for (ri, rcells) in rows.iter().enumerate() {
+                    let mut trow = row![].spacing(0);
+                    for c in rcells {
+                        trow = trow.push(
+                            container(para(app, c, 13.0, 20.0, ri == 0))
+                                .padding([6, 8])
+                                .width(Length::FillPortion(1))
+                                .style(move |_| container::Style {
+                                    background: (ri == 0).then_some(Background::Color(pal.bg_medium)),
+                                    border: Border { width: 0.5, color: pal.border, ..Border::default() },
+                                    ..Default::default()
+                                }),
+                        );
+                    }
+                    tcol = tcol.push(trow);
+                }
+                container(tcol)
+                    .width(Length::Fill)
+                    .style(move |_| container::Style {
+                        border: Border { width: 1.0, color: pal.border, radius: 4.0.into() },
+                        ..Default::default()
+                    })
+                    .into()
+            }
             Block::Rule => crate::widgets::divider(pal.border),
         };
         col = col.push(el);
     }
     col.into()
+}
+
+/// 수신함 카드용 짧은 서식 본문(최대 max_blocks 블록만, 클릭 시 링크 동작)
+pub fn view_preview<'a>(app: &'a App, blocks: &'a [Block], max_blocks: usize) -> Element<'a, Message> {
+    let slice = if blocks.len() > max_blocks { &blocks[..max_blocks] } else { blocks };
+    view_with_images(app, slice, None)
 }
 
 #[cfg(test)]
@@ -354,6 +573,22 @@ mod tests {
     }
 
     #[test]
+    fn parses_img_table_and_story_link() {
+        let html = r#"<body><img src="https://x/a.png" data-asana-gid="99" alt="shot.png"/><table><tr><th>H1</th><th>H2</th></tr><tr><td>A</td><td>B</td></tr></table><a href="https://app.asana.com/1/x/comment/1" data-asana-gid="77" data-asana-type="comment_envelope">https://app.asana.com/1/x/comment/1</a></body>"#;
+        let b = parse(html);
+        assert!(matches!(&b[0], Block::Image { gid: Some(g), .. } if g == "99"));
+        assert!(matches!(&b[1], Block::Table { rows } if rows.len() == 2 && rows[0].len() == 2));
+        let Block::Para(p) = &b[2] else { panic!("{b:?}") };
+        assert!(matches!(&p[0].link, Some(Link::Story(g, _)) if g == "77"));
+    }
+
+    #[test]
+    fn attr_respects_word_boundary() {
+        assert_eq!(attr(r#"a data-href="bad" href="good""#, "href").as_deref(), Some("good"));
+        assert_eq!(attr(r#"a href='single'"#, "href").as_deref(), Some("single"));
+    }
+
+    #[test]
     fn plain_text_paragraphs_and_blank_lines() {
         let b = parse("<body>a\n\nb</body>");
         assert_eq!(b.len(), 3);
@@ -365,6 +600,10 @@ mod tests {
 /// 반환: (표시 글, 멘션·작업 링크(이름, gid), 되돌려도 잃는 것이 없는지).
 /// 표·이미지·중첩 목록·강조(mark)·h3 이상은 작업 설명 html 로 되돌릴 수 없어 false.
 pub fn to_markup(raw: &str, blocks: &[Block]) -> (String, Vec<(String, String)>, bool) {
+    to_markup_inner(raw, blocks, false)
+}
+
+fn to_markup_inner(raw: &str, blocks: &[Block], for_comment: bool) -> (String, Vec<(String, String)>, bool) {
     let mut ok = !["<img", "<table", "<object", "<iframe"].iter().any(|t| raw.contains(t));
     let mut mentions: Vec<(String, String)> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
@@ -373,7 +612,7 @@ pub fn to_markup(raw: &str, blocks: &[Block]) -> (String, Vec<(String, String)>,
         for i in items {
             let mut t = i.text.clone();
             match &i.link {
-                Some(Link::User(g)) | Some(Link::Task(g)) => {
+                Some(Link::User(g)) | Some(Link::Task(g)) | Some(Link::Project(g)) => {
                     // 웹 알약 글("@Sam", 작업 이름) → "@이름"(저장할 때 <a data-asana-gid/> 로 돌아간다)
                     let name = t.trim_start_matches('@').trim().to_string();
                     if !mentions.iter().any(|(_, x)| x == g) {
@@ -381,14 +620,21 @@ pub fn to_markup(raw: &str, blocks: &[Block]) -> (String, Vec<(String, String)>,
                     }
                     t = format!("@{name}");
                 }
-                Some(Link::Url(u)) => t = if t == *u { u.clone() } else { format!("[{t}]({u})") },
+                Some(Link::Story(_, u)) => t = u.clone(),
+                Some(Link::Url(u)) => {
+                    t = if t == *u && crate::fmt::is_auto_url(u) { u.clone() } else { format!("[{t}]({u})") };
+                }
                 None => {}
             }
             if i.code {
                 t = format!("`{t}`");
             }
             if i.mark {
-                *ok = false;
+                if for_comment {
+                    t = format!("=={t}==");
+                } else {
+                    *ok = false;
+                }
             }
             if i.strike {
                 t = format!("~~{t}~~");
@@ -406,14 +652,15 @@ pub fn to_markup(raw: &str, blocks: &[Block]) -> (String, Vec<(String, String)>,
         }
         s
     };
+    let max_heading = if for_comment { 3 } else { 2 };
     for b in blocks {
         match b {
             Block::Para(c) => lines.push(inl(c, &mut ok)),
             Block::Heading(h, c) => {
-                if *h > 2 {
+                if *h > max_heading {
                     ok = false;
                 }
-                lines.push(format!("{} {}", "#".repeat((*h).min(2) as usize), inl(c, &mut ok)));
+                lines.push(format!("{} {}", "#".repeat((*h).min(max_heading) as usize), inl(c, &mut ok)));
             }
             Block::Item { ordered, index, level, content } => {
                 if *level > 0 {
@@ -427,6 +674,9 @@ pub fn to_markup(raw: &str, blocks: &[Block]) -> (String, Vec<(String, String)>,
                 lines.push("```".into());
                 lines.extend(t.lines().map(str::to_string));
                 lines.push("```".into());
+            }
+            Block::Image { .. } | Block::Table { .. } => {
+                ok = false;
             }
             Block::Rule => lines.push("---".into()),
         }
@@ -463,33 +713,111 @@ mod markup_tests {
     }
 }
 
-/// 댓글 수정용 표시 문법. 표시 문법으로 옮겼다가 저장할 때 되돌려도 같은 댓글일 때만 (표시 글, 멘션)을 준다.
-/// 아니면 None(웹에서 고친다) — 예: 글자 그대로의 "2 * 3 * 4" 가 기울임으로 바뀌거나 표·이미지가 빠지는 경우.
-/// 멘션은 `<a data-asana-gid/>` 로 돌아가 Asana 가 이름 알약으로 다시 채우므로 링크 대상만 비교한다.
-pub fn comment_markup(html_text: &str, plain: &str, rich: Option<&[Block]>) -> Option<(String, Vec<(String, String)>)> {
+/// 댓글 인라인 편집 초기 상태.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommentEdit {
+    pub text: String,
+    pub mentions: Vec<(String, String)>,
+    /// 원래 평문 댓글인데 글자 그대로의 `*`, `__`, `- ` 등이 있어 서식 변환 없이 평문(`text`)으로 저장해야 함
+    pub plain_only: bool,
+}
+
+fn blocks_are_plain(blocks: &[Block]) -> bool {
+    blocks.iter().all(|b| match b {
+        Block::Para(v) => v.iter().all(|i| !i.bold && !i.italic && !i.underline && !i.strike && !i.code && !i.mark && i.link.is_none()),
+        _ => false,
+    })
+}
+
+/// 비교용: `<a data-asana-gid="G"/>` self-closing 멘션 태그를 parse 가 유지할 수 있게 텍스트가 있는 <a> 로 펼친다.
+fn expand_self_closing_mentions(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    const PREFIX: &str = "<a data-asana-gid=\"";
+    while let Some(i) = rest.find(PREFIX) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + PREFIX.len()..];
+        if let Some(end) = after.find("\"/>") {
+            let gid = &after[..end];
+            out.push_str(&format!("<a data-asana-gid=\"{gid}\" data-asana-type=\"user\">@</a>"));
+            rest = &after[end + 3..];
+        } else {
+            out.push_str(PREFIX);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn norm_inlines(v: &[Inline]) -> Vec<Inline> {
+    let mut out: Vec<Inline> = Vec::with_capacity(v.len());
+    for i in v {
+        let mut item = i.clone();
+        if let Some(Link::User(g) | Link::Task(g) | Link::Project(g)) = &item.link {
+            item.text.clear();
+            item.link = Some(Link::User(g.clone()));
+        } else if item.text.is_empty() {
+            continue;
+        }
+        if let Some(prev) = out.last_mut()
+            && prev.link.is_none()
+            && item.link.is_none()
+            && prev.bold == item.bold
+            && prev.italic == item.italic
+            && prev.underline == item.underline
+            && prev.strike == item.strike
+            && prev.code == item.code
+            && prev.mark == item.mark
+        {
+            prev.text.push_str(&item.text);
+        } else {
+            out.push(item);
+        }
+    }
+    out
+}
+
+fn norm_blocks(bs: &[Block]) -> Vec<Block> {
+    let mut out: Vec<Block> = bs
+        .iter()
+        .map(|b| match b {
+            Block::Para(v) => Block::Para(norm_inlines(v)),
+            Block::Heading(l, v) => Block::Heading(*l, norm_inlines(v)),
+            Block::Item { ordered, index, level, content } => Block::Item { ordered: *ordered, index: *index, level: *level, content: norm_inlines(content) },
+            Block::Quote(v) => Block::Quote(norm_inlines(v)),
+            other => other.clone(),
+        })
+        .collect();
+    while matches!(out.last(), Some(Block::Para(v)) if v.is_empty()) {
+        out.pop();
+    }
+    out
+}
+
+/// 댓글 수정용 초기 편집 상태를 만든다.
+/// - 평문 댓글(또는 `<br>`/`<p>` 등 레이아웃 태그만 있는 평문)은 항상 앱에서 편집한다(글자 그대로의 `*` 등은 `plain_only` 로 보호).
+/// - 서식·멘션·링크 댓글은 표시 문법 왕복 결과가 원본과 같을 때만 반환하고, 표·이미지 등 손실 요소가 있으면 None(브라우저).
+pub fn comment_markup(html_text: &str, plain: &str, rich: Option<&[Block]>) -> Option<CommentEdit> {
     let Some(blocks) = rich else {
-        return crate::fmt::to_html_with(plain, &[]).is_none().then(|| (plain.to_string(), Vec::new()));
+        let plain_only = crate::fmt::to_html_with(plain, &[]).is_some();
+        return Some(CommentEdit { text: plain.to_string(), mentions: Vec::new(), plain_only });
     };
-    let (markup, mentions, ok) = to_markup(html_text, blocks);
+    let (markup, mentions, ok) = to_markup_inner(html_text, blocks, true);
     if !ok {
         return None;
     }
-    let back = crate::fmt::to_html_with(&markup, &mentions)?;
-    let norm = |bs: &[Block]| -> Vec<Block> {
-        // `<a data-asana-gid/>` 는 글이 없어 parse 에서 빠진다 → 양쪽 다 멘션 조각을 빼고 비교(대상 gid 는 아래에서 확인)
-        let clear = |v: &[Inline]| -> Vec<Inline> { v.iter().filter(|i| !matches!(i.link, Some(Link::User(_)) | Some(Link::Task(_)))).cloned().collect() };
-        bs.iter()
-            .map(|b| match b {
-                Block::Para(v) => Block::Para(clear(v)),
-                Block::Heading(l, v) => Block::Heading(*l, clear(v)),
-                Block::Item { ordered, index, level, content } => Block::Item { ordered: *ordered, index: *index, level: *level, content: clear(content) },
-                Block::Quote(v) => Block::Quote(clear(v)),
-                other => other.clone(),
-            })
-            .collect()
+    if blocks_are_plain(blocks) {
+        let plain_only = crate::fmt::to_html_with(&markup, &[]).is_some();
+        return Some(CommentEdit { text: markup, mentions: Vec::new(), plain_only });
+    }
+    let back_html = match crate::fmt::to_html_with(&markup, &mentions) {
+        Some(h) => h,
+        None => format!("<body>{}</body>", markup.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")),
     };
-    let kept = mentions.iter().all(|(_, g)| back.contains(&format!("data-asana-gid=\"{g}\"")));
-    (kept && norm(&parse(&back)) == norm(blocks)).then_some((markup, mentions))
+    let expanded = expand_self_closing_mentions(&back_html);
+    let kept = mentions.iter().all(|(_, g)| back_html.contains(&format!("data-asana-gid=\"{g}\"")));
+    (kept && norm_blocks(&parse(&expanded)) == norm_blocks(blocks)).then_some(CommentEdit { text: markup, mentions, plain_only: false })
 }
 
 #[cfg(test)]
@@ -498,7 +826,7 @@ mod comment_markup_tests {
 
     fn roundtrip(html: &str) -> Option<String> {
         let blocks = parse(html);
-        comment_markup(html, "", Some(&blocks)).map(|(m, _)| m)
+        comment_markup(html, "", Some(&blocks)).map(|e| e.text)
     }
 
     #[test]
@@ -506,11 +834,14 @@ mod comment_markup_tests {
         for (html, md) in [
             ("<body>a <strong>b</strong> <em>i</em> <u>u</u> <s>s</s> <code>c</code></body>", "a **b** *i* __u__ ~~s~~ `c`"),
             ("<body>see <a href=\"https://x.com/a\">link</a> now</body>", "see [link](https://x.com/a) now"),
+            ("<body>check <a href=\"https://x.com/a_b__c\">https://x.com/a_b__c</a> now</body>", "check https://x.com/a_b__c now"),
             ("<body><ul><li>a</li><li>b <strong>b2</strong></li></ul>after</body>", "- a\n- b **b2**\nafter"),
             ("<body><ol><li>one</li><li>two</li></ol></body>", "1. one\n2. two"),
             ("<body><blockquote>quoted</blockquote>tail</body>", "> quoted\ntail"),
             ("<body><pre>let x = 1;\nlet y = 2;</pre></body>", "```\nlet x = 1;\nlet y = 2;\n```"),
-            ("<body><h1>Title</h1>text</body>", "# Title\ntext"),
+            ("<body><h1>Title</h1><h3>Sub</h3><mark>hi</mark></body>", "# Title\n### Sub\n==hi=="),
+            ("<body>line 1<br/>line 2</body>", "line 1\nline 2"),
+            ("<body>a<hr/>b</body>", "a\n---\nb"),
         ] {
             assert_eq!(roundtrip(html).as_deref(), Some(md), "{html}");
         }
@@ -518,19 +849,30 @@ mod comment_markup_tests {
 
     #[test]
     fn mention_survives_as_gid_link() {
-        let html = "<body>hi <a href=\"https://app.asana.com/0/profile/123\" data-asana-gid=\"123\" data-asana-type=\"user\">@Sam</a> ok</body>";
-        let blocks = parse(html);
-        let (m, mentions) = comment_markup(html, "", Some(&blocks)).expect("mention comment is editable");
-        assert_eq!((m.as_str(), mentions), ("hi @Sam ok", vec![("Sam".to_string(), "123".to_string())]));
+        for (html, expected_text) in [
+            ("<body>hi <a href=\"https://app.asana.com/0/profile/123\" data-asana-gid=\"123\" data-asana-type=\"user\">@Sam</a> ok</body>", "hi @Sam ok"),
+            ("<body><strong><a data-asana-gid=\"123\" data-asana-type=\"user\">@Sam</a></strong></body>", "**@Sam**"),
+            ("<body>안녕\n<a data-asana-gid=\"123\" data-asana-type=\"user\">@Sam</a></body>", "안녕\n@Sam"),
+        ] {
+            let blocks = parse(html);
+            let ed = comment_markup(html, "", Some(&blocks)).expect(html);
+            assert_eq!((ed.text.as_str(), ed.mentions, ed.plain_only), (expected_text, vec![("Sam".to_string(), "123".to_string())], false));
+        }
     }
 
     #[test]
-    fn literal_markup_chars_go_to_web() {
-        // 서식 있는 댓글 안의 글자 그대로 * 는 되돌리면 기울임이 된다 → 앱에서 고치지 않는다
+    fn plain_comments_edit_in_app_and_lossy_rich_goes_to_web() {
+        // 평문 댓글은 * 같은 기호가 있어도 plain_only 로 앱에서 안전하게 수정한다
+        let ed = comment_markup("", "2 * 3 * 4", None).expect("plain with stars editable");
+        assert_eq!((ed.text.as_str(), ed.plain_only), ("2 * 3 * 4", true));
+        let ed = comment_markup("<body>매트릭 만으로는\n우선 엎그레이드를</body>", "매트릭 만으로는\n우선 엎그레이드를", Some(&parse("<body>매트릭 만으로는\n우선 엎그레이드를</body>"))).expect("plain wrapped in body");
+        assert_eq!((ed.text.as_str(), ed.plain_only), ("매트릭 만으로는\n우선 엎그레이드를", false));
+        let ed = comment_markup("", "plain note", None).expect("plain");
+        assert_eq!((ed.text.as_str(), ed.plain_only), ("plain note", false));
+        // 서식 있는 댓글 안의 글자 그대로 * 는 되돌리면 기울임이 된다 → 웹으로
         assert_eq!(roundtrip("<body><strong>x</strong> 2 * 3 * 4</body>"), None);
-        // 서식 없는 댓글도 같다(평문은 html 없이 저장되지만 * 쌍은 서식으로 읽힌다)
-        assert!(comment_markup("", "2 * 3 * 4", None).is_none());
-        assert_eq!(comment_markup("", "plain note", None).map(|x| x.0).as_deref(), Some("plain note"));
+        // 이미지·표는 잃지 않게 웹으로
         assert!(roundtrip("<body>img <img src=\"x\"/></body>").is_none());
+        assert!(roundtrip("<body><table><tr><td>a</td></tr></table></body>").is_none());
     }
 }

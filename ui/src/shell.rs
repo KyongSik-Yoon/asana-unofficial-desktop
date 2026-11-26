@@ -9,26 +9,20 @@ use iced::widget::{button, column, container, mouse_area, row, scrollable, space
 use iced::widget::text;
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Vector};
 
-pub const TAB_BAR_H: f32 = 40.0; // HorizontalDesktopTabList-newTabButton height
+pub const TAB_BAR_H: f32 = 40.0;
 pub const TOPBAR_H: f32 = 48.0;
-pub const RAIL_W: f32 = 64.0;
 pub const PANEL_W: f32 = 180.0;
 pub const PANE_W: f32 = 700.0;
 pub const PANEL_MIN: f32 = 140.0;
 pub const PANEL_MAX: f32 = 480.0;
 pub const PANE_MIN: f32 = 440.0;
-/// 작업 패널을 넓혀도 목록에 남기는 폭
 pub const LIST_MIN: f32 = 320.0;
-/// 경계선 양옆으로 마우스를 받는 폭(선 1px 포함 5px)
 const GRIP: f32 = 2.0;
 pub const SEARCH_ID: &str = "topbar-search";
 
-/// 끌어서 폭을 바꾸는 세로 경계
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Divider {
-    /// 사이드바 | 본문
     Sidebar,
-    /// 목록 | 작업 패널
     Pane,
 }
 
@@ -36,25 +30,22 @@ pub fn panel_w(app: &App) -> f32 {
     app.local.sidebar_w.unwrap_or(PANEL_W).clamp(PANEL_MIN, PANEL_MAX)
 }
 
-/// 저장된 폭이어도 창이 좁으면 목록에 LIST_MIN 을 남기도록 줄인다(창 크기·배율은 수시로 바뀐다)
 pub fn pane_w(app: &App) -> f32 {
     app.local.pane_w.unwrap_or(PANE_W).clamp(PANE_MIN, pane_max(app))
 }
 
 fn pane_max(app: &App) -> f32 {
     let side = if app.sidebar_open { panel_w(app) + 1.0 } else { 0.0 };
-    (app.width - RAIL_W - side - 1.0 - 1.0 - LIST_MIN).max(PANE_MIN)
+    (app.width - side - 1.0 - LIST_MIN).max(PANE_MIN)
 }
 
-/// 커서 x(창 기준 논리 좌표)에서 경계의 새 폭. 사이드바 선은 x = RAIL_W + 폭, 패널 선은 x = 창 폭 - 폭 - 1.
 pub fn resized_width(app: &App, d: Divider, x: f32) -> f32 {
     match d {
-        Divider::Sidebar => (x - RAIL_W).clamp(PANEL_MIN, PANEL_MAX).round(),
+        Divider::Sidebar => x.clamp(PANEL_MIN, PANEL_MAX).round(),
         Divider::Pane => (app.width - 1.0 - x).clamp(PANE_MIN, pane_max(app)).round(),
     }
 }
 
-/// 경계선 위에 겹치는 투명 손잡이(배치는 그대로, 선 ±GRIP 만 마우스를 받는다)
 fn grip<'a>(app: &App, d: Divider) -> Element<'a, Message> {
     let pal = app.pal;
     let line = if app.resizing == Some(d) { pal.primary_bg } else { Color::TRANSPARENT };
@@ -73,11 +64,10 @@ fn grip<'a>(app: &App, d: Divider) -> Element<'a, Message> {
     .into()
 }
 
-/// 본문 위에 겹치는 손잡이 줄: 사이드바 경계(열려 있을 때)와 작업 패널 경계(열려 있을 때)
 fn grips(app: &App) -> Element<'_, Message> {
     let mut r = row![].height(Length::Fill);
     if app.sidebar_open {
-        r = r.push(space().width(Length::Fixed(RAIL_W + panel_w(app) - GRIP))).push(grip(app, Divider::Sidebar));
+        r = r.push(space().width(Length::Fixed(panel_w(app) - GRIP))).push(grip(app, Divider::Sidebar));
     }
     r = r.push(space().width(Length::Fill));
     if app.tab().pane.is_some() {
@@ -92,11 +82,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Conn::Connecting => center_note(app, app.s.connecting, None),
         Conn::Failed(e) => center_note(app, e, Some(Message::Retry)),
         Conn::Ready => {
-            let mut main = row![rail(app)];
+            let mut main = row![];
             if app.sidebar_open {
-                main = main.push(sidebar(app));
+                main = main.push(sidebar(app)).push(widgets::vline(pal.nav_border_strong, 10_000.0));
             }
-            main = main.push(widgets::vline(pal.nav_border_strong, 10_000.0));
             stack![main.push(card(app)).height(Length::Fill), grips(app)].height(Length::Fill).into()
         }
     };
@@ -116,13 +105,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if let Some(d) = app.dialog.as_ref() {
         layers.push(crate::dialogs::view(app, d));
     }
+    if app.settings_open {
+        layers.push(settings_modal(app));
+    }
+    if app.shortcuts_open {
+        layers.push(shortcuts_modal(app));
+    }
     if app.search_open && app.conn == Conn::Ready {
         layers.push(crate::search::view(app));
     }
     if let Some(msg) = app.toast.as_deref().or(app.error.as_deref()) {
         layers.push(toast(app, msg, app.error.is_some() && app.toast.is_none()));
     }
-    // 끄는 동안 커서가 손잡이를 벗어나도 좌우 화살표 커서를 유지하고 아래 hover 를 막는다
     if app.resizing.is_some() {
         layers.push(
             mouse_area(space().width(Length::Fill).height(Length::Fill))
@@ -156,19 +150,18 @@ fn toast<'a>(app: &'a App, msg: &'a str, is_error: bool) -> Element<'a, Message>
     let fg = if pal.dark { Color::from_rgb8(0x1e, 0x1e, 0x1e) } else { Color::WHITE };
     let close = if is_error { Message::Refresh } else { Message::DismissToast };
     let mut line = row![t(ellipsize(msg, 120), ty::BODY, fg, theme::regular())].spacing(12).align_y(Alignment::Center);
-    // 댓글 삭제는 토스트가 떠 있는 동안 되돌릴 수 있다(웹과 같음)
     if !is_error && app.pending_delete.is_some() && msg == crate::story_deleted_msg(app.lang) {
         let ko = app.lang == crate::i18n::Lang::Ko;
         line = line.push(button(t(if ko { "되돌리기" } else { "Undo" }, ty::BODY, fg, theme::semibold())).on_press(Message::StoryDeleteUndo).padding([2, 6]).style(ghost_style(pal, 4.0, fg)));
     }
     let bubble = container(line.push(button(Icon::Close.view(14.0, fg)).on_press(close).padding(2).style(ghost_style(pal, 4.0, fg))))
-    .padding([10, 16])
-    .style(move |_| container::Style {
-        background: Some(Background::Color(bg)),
-        border: Border { radius: 8.0.into(), ..Border::default() },
-        shadow: Shadow { color: Color::from_rgba8(0, 0, 0, 0.2), offset: Vector::new(0.0, 4.0), blur_radius: 16.0 },
-        ..Default::default()
-    });
+        .padding([10, 16])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(bg)),
+            border: Border { radius: 8.0.into(), ..Border::default() },
+            shadow: Shadow { color: Color::from_rgba8(0, 0, 0, 0.2), offset: Vector::new(0.0, 4.0), blur_radius: 16.0 },
+            ..Default::default()
+        });
     container(bubble)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -185,7 +178,12 @@ fn page_icon(page: &Page) -> Icon {
         Page::Home => Icon::Home,
         Page::MyTasks => Icon::CheckCircle,
         Page::Inbox => Icon::Bell,
+        Page::Projects => Icon::Clipboard,
         Page::Project { .. } => Icon::List,
+        Page::Portfolios | Page::Portfolio { .. } => Icon::Folder,
+        Page::Team { .. } => Icon::Users,
+        Page::Profile { .. } => Icon::Users,
+        Page::Search { .. } => Icon::Search,
     }
 }
 
@@ -194,16 +192,21 @@ pub fn page_title(app: &App, page: &Page) -> String {
         Page::Home => app.s.home.into(),
         Page::MyTasks => app.s.my_tasks.into(),
         Page::Inbox => app.s.inbox.into(),
+        Page::Projects => app.s.projects.into(),
         Page::Project { name, .. } => name.clone(),
+        Page::Portfolios => app.s.portfolios.into(),
+        Page::Portfolio { name, .. } => name.clone(),
+        Page::Team { name, .. } => name.clone(),
+        Page::Profile { name, .. } => name.clone(),
+        Page::Search { title, .. } => title.clone(),
     }
 }
 
 fn tab_bar(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
-    let mut tabs = row![];
+    let mut tabs = row![].align_y(Alignment::Center);
     for (i, tab) in app.tabs.iter().enumerate() {
         let active = i == app.active;
-        // DesktopTabPresentation: 비활성 opacity .5, 활성 배경 = 탑바 배경
         let fg = if active { pal.nav_text } else { pal.nav_text.scale_alpha(0.5) };
         let title = page_title(app, &tab.page);
         let mut inner = row![
@@ -247,13 +250,14 @@ fn tab_bar(app: &App) -> Element<'_, Message> {
     }
     let last_active = app.active + 1 == app.tabs.len();
     tabs = tabs.push(widgets::vline(if last_active { pal.nav_tabs_bg } else { pal.nav_border_strong }, TAB_BAR_H));
+    tabs = tabs.push(space().width(6));
     tabs = tabs.push(
-        button(container(Icon::Plus.view(14.0, pal.nav_icon)).center(Length::Fill))
+        button(container(Icon::Plus.view(16.0, pal.nav_icon)).center(Length::Fill))
             .on_press(Message::NewTab)
             .width(Length::Fixed(28.0))
-            .height(Length::Fixed(TAB_BAR_H))
+            .height(Length::Fixed(28.0))
             .padding(0)
-            .style(ghost_style(pal, 0.0, pal.nav_icon)),
+            .style(ghost_style(pal, 6.0, pal.nav_icon)),
     );
     let drag = mouse_area(container(space()).width(Length::Fill).height(Length::Fixed(TAB_BAR_H)))
         .on_press(Message::DragWindow);
@@ -264,7 +268,7 @@ fn tab_bar(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-// ---------- 탑바 (웹 실측: 높이 48, 햄버거 28×28@x18, Create 87×32 r16, 검색 540×32 r16 가운데) ----------
+// ---------- 탑바 ----------
 
 fn topbar(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
@@ -300,7 +304,7 @@ fn topbar(app: &App) -> Element<'_, Message> {
 
     let ws_name = app.me.as_ref().map(|m| m.workspace.name.clone()).unwrap_or_default();
     let placeholder = s.search_in.replace("{}", &ws_name);
-    // 웹: 누르면 같은 자리에서 검색 드롭다운이 펼쳐진다(search.rs)
+    let search_w = (app.width - 360.0).clamp(220.0, 540.0);
     let search = button(
         row![Icon::Search.view(16.0, pal.nav_icon), t(placeholder, (14.0, 22.0), pal.nav_text_weak, theme::regular())]
             .spacing(8)
@@ -309,7 +313,7 @@ fn topbar(app: &App) -> Element<'_, Message> {
     )
     .on_press(Message::OpenSearch)
     .padding([0, 12])
-    .width(Length::Fixed(540.0))
+    .width(Length::Fixed(search_w))
     .height(Length::Fixed(32.0))
     .style(move |_, st| iced::widget::button::Style {
         background: Some(Background::Color(pal.nav_search_bg)),
@@ -326,13 +330,44 @@ fn topbar(app: &App) -> Element<'_, Message> {
         .height(Length::Fixed(28.0))
         .style(ghost_style(pal, 6.0, pal.text_weak));
 
+    let help_btn = button(container(Icon::Question.view(12.0, pal.nav_icon)).center(Length::Fill))
+        .on_press(Message::ShellMenu(if app.shell_menu == Some(ShellMenu::Help) { None } else { Some(ShellMenu::Help) }))
+        .padding(0)
+        .width(Length::Fixed(28.0))
+        .height(Length::Fixed(28.0))
+        .style(move |_, status| iced::widget::button::Style {
+            background: Some(Background::Color(if matches!(status, iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed) { pal.btn2_hover } else { pal.omni_bg })),
+            text_color: pal.nav_icon,
+            border: Border { radius: 14.0.into(), width: 1.0, color: pal.nav_border_strong },
+            shadow: Shadow::default(),
+            snap: true,
+        });
+    let help = crate::popover::popover(help_btn, (app.shell_menu == Some(ShellMenu::Help)).then(|| help_menu(app)), Message::ShellMenu(None));
+    let avatar = match app.me.as_ref() {
+        Some(m) => app.avatar(&m.gid, &m.name, m.photo.as_deref(), 28.0),
+        None => app.empty_avatar(28.0),
+    };
+    let profile = crate::popover::popover(
+        button(avatar)
+            .on_press(Message::ShellMenu(if app.shell_menu == Some(ShellMenu::Profile) { None } else { Some(ShellMenu::Profile) }))
+            .padding(2)
+            .style(ghost_style(pal, 16.0, pal.nav_icon)),
+        (app.shell_menu == Some(ShellMenu::Profile)).then(|| profile_menu(app)),
+        Message::ShellMenu(None),
+    );
+
     let create = crate::popover::popover(create, (app.shell_menu == Some(ShellMenu::Create)).then(|| create_menu(app)), Message::ShellMenu(None));
-    let left = row![hamburger, space().width(18), create]
+    let left = row![hamburger, space().width(12), create]
         .align_y(Alignment::Center)
-        .padding(Padding { left: 18.0, ..Padding::ZERO })
+        .padding(Padding { left: 12.0, ..Padding::ZERO })
+        .height(Length::Fixed(TOPBAR_H));
+    let right = row![help, profile]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .padding(Padding { right: 12.0, ..Padding::ZERO })
         .height(Length::Fixed(TOPBAR_H));
     let layers = stack![
-        container(left).width(Length::Fill).height(Length::Fixed(TOPBAR_H)),
+        row![left, space::horizontal(), right].width(Length::Fill).height(Length::Fixed(TOPBAR_H)),
         container(search).center_x(Length::Fill).center_y(Length::Fixed(TOPBAR_H)),
     ];
     container(layers)
@@ -342,86 +377,18 @@ fn topbar(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-// ---------- 모드 레일 (폭 64, 버튼 64×60, 아이콘 상자 32 r8, 라벨 10/12) ----------
+// ---------- 사이드바 패널 ----------
 
-fn rail(app: &App) -> Element<'_, Message> {
-    let pal = app.pal;
-    let s = app.s;
-    let mode = |i: usize, icon: Icon, active: bool, msg: Message| -> Element<Message> {
-        let fg = if active { pal.nav_text } else { pal.nav_icon };
-        let boxed = container(icon.view(16.0, fg)).center(Length::Fixed(32.0)).style(move |_| container::Style {
-            background: active.then_some(Background::Color(pal.nav_active)),
-            border: Border { radius: 8.0.into(), ..Border::default() },
-            ..Default::default()
-        });
-        button(
-            column![boxed, t(s.modes[i], (10.0, 12.0), fg, theme::regular())]
-                .spacing(4)
-                .align_x(Alignment::Center)
-                .width(Length::Fill),
-        )
-        .on_press(msg)
-        .width(Length::Fixed(RAIL_W))
-        .height(Length::Fixed(60.0))
-        .padding(Padding { top: 4.0, ..Padding::ZERO })
-        .style(move |_, _| iced::widget::button::Style { text_color: fg, ..Default::default() })
-        .into()
-    };
-    let circle = |icon: Icon, msg: Message| -> Element<Message> {
-        button(container(icon.view(12.0, pal.nav_icon)).center(Length::Fill))
-            .on_press(msg)
-            .padding(0)
-            .width(Length::Fixed(28.0))
-            .height(Length::Fixed(28.0))
-            .style(move |_, status| iced::widget::button::Style {
-                background: Some(Background::Color(if matches!(status, iced::widget::button::Status::Hovered) { pal.btn2_hover } else { pal.omni_bg })),
-                text_color: pal.nav_icon,
-                border: Border { radius: 14.0.into(), width: 1.0, color: pal.nav_border_strong },
-                shadow: Shadow::default(),
-                snap: true,
-            })
-            .into()
-    };
-    let avatar = match app.me.as_ref() {
-        Some(m) => app.avatar(&m.gid, &m.name, m.photo.as_deref(), 28.0),
-        None => app.empty_avatar(28.0),
-    };
-    column![
-        mode(0, Icon::ModeWork, true, Message::Navigate(Page::Home)),
-        mode(1, Icon::ModeAgents, false, web("0/ai")),
-        mode(2, Icon::ModeStrategy, false, web("0/goals")),
-        mode(3, Icon::ModeKnowledge, false, web("0/knowledge")),
-        mode(4, Icon::ModePeople, false, web("0/people")),
-        mode(5, Icon::More, false, web("")),
-        space::vertical(),
-        circle(Icon::UserPlus, web("0/invite")),
-        space().height(16),
-        crate::popover::popover(
-            circle(Icon::Question, Message::ShellMenu(if app.shell_menu == Some(ShellMenu::Help) { None } else { Some(ShellMenu::Help) })),
-            (app.shell_menu == Some(ShellMenu::Help)).then(|| help_menu(app)),
-            Message::ShellMenu(None),
-        ),
-        space().height(16),
-        crate::popover::popover(
-            button(avatar).on_press(Message::ShellMenu(if app.shell_menu == Some(ShellMenu::Profile) { None } else { Some(ShellMenu::Profile) })).padding(0).style(ghost_style(pal, 14.0, pal.nav_icon)),
-            (app.shell_menu == Some(ShellMenu::Profile)).then(|| profile_menu(app)),
-            Message::ShellMenu(None),
-        ),
-        space().height(19),
-    ]
-    .align_x(Alignment::Center)
-    .width(Length::Fixed(RAIL_W))
-    .height(Length::Fill)
-    .into()
+fn nav_max_chars(app: &App) -> usize {
+    ((panel_w(app) - 54.0) / 7.2).clamp(12.0, 56.0) as usize
 }
-
-// ---------- 사이드바 패널 (폭 179, 항목 171×32 r8, 아이콘@+8, 글자@+32 14/22) ----------
 
 fn nav_item<'a>(app: &'a App, icon: Element<'a, Message>, label: String, active: bool, msg: Message, badge: Option<usize>) -> Element<'a, Message> {
     let pal = app.pal;
+    let max_c = nav_max_chars(app).saturating_sub(if badge.is_some_and(|n| n > 0) { 3 } else { 0 });
     let mut r = row![
         container(icon).width(Length::Fixed(24.0)),
-        t(ellipsize(&label, 19), (14.0, 22.0), pal.nav_text, theme::regular()),
+        t(ellipsize(&label, max_c), (14.0, 22.0), pal.nav_text, theme::regular()),
         space::horizontal(),
     ]
     .align_y(Alignment::Center);
@@ -459,7 +426,6 @@ fn group_header<'a>(app: &'a App, key: &'static str, label: &'a str, plus: bool)
     ]
     .align_y(Alignment::Center);
     if plus {
-        // 웹 Work "+": New project · New portfolio(둘 다 웹 대화상자라 브라우저)
         let ko = app.lang == crate::i18n::Lang::Ko;
         let open = app.shell_menu == Some(ShellMenu::WorkPlus);
         let b = button(container(Icon::Plus.view(12.0, pal.nav_icon)).center(Length::Fill))
@@ -472,8 +438,8 @@ fn group_header<'a>(app: &'a App, key: &'static str, label: &'a str, plus: bool)
             sm_card(
                 app,
                 vec![
-                    sm_item(app, Icon::Clipboard, if ko { "새 프로젝트" } else { "New project" }, web("0/projects/new")),
-                    sm_item(app, Icon::Folder, if ko { "새 포트폴리오" } else { "New portfolio" }, web("0/portfolios")),
+                    sm_item(app, Icon::Clipboard, if ko { "새 프로젝트" } else { "New project" }, Message::OpenDialog(crate::dialogs::Kind::NewProject, String::new())),
+                    sm_item(app, Icon::Folder, if ko { "새 포트폴리오" } else { "New portfolio" }, Message::OpenDialog(crate::dialogs::Kind::NewPortfolio, String::new())),
                 ],
                 200.0,
             )
@@ -505,7 +471,6 @@ pub fn project_icon<'a>(color: Option<&str>, icon: Option<&str>, size: f32, glyp
         .into()
 }
 
-/// 안 읽은 수(작업별 한 카드로 센다, 수신함 카드와 같은 기준). 없으면 None.
 pub fn unread_cards(app: &App) -> Option<usize> {
     let items = app.inbox.as_ref()?;
     let mut seen = std::collections::HashSet::new();
@@ -529,7 +494,6 @@ fn local_star_entry<'a>(app: &'a App, lp: &'a crate::localstore::LocalProject) -
     crate::popover::context_area(item, menu, Message::ShellMenu(Some(ShellMenu::Project(format!("local:{}", lp.gid)))), Message::ShellMenu(None)).into()
 }
 
-/// 사이드바 프로젝트 항목(웹: 우클릭 메뉴)
 fn project_entry<'a>(app: &'a App, p: &'a crate::ipc::ProjectRef, starred: bool) -> Element<'a, Message> {
     let active = matches!(&app.tab().page, Page::Project { gid, .. } if *gid == p.gid);
     let item = nav_item(
@@ -547,6 +511,7 @@ fn project_entry<'a>(app: &'a App, p: &'a crate::ipc::ProjectRef, starred: bool)
 fn sidebar(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
     let s = app.s;
+    let ko = app.lang == crate::i18n::Lang::Ko;
     let page = &app.tab().page;
     let icon = |i: Icon| -> Element<Message> { i.view(16.0, pal.nav_icon).into() };
 
@@ -558,8 +523,8 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         nav_item(app, icon(Icon::Bell), s.inbox.into(), *page == Page::Inbox, Message::Navigate(Page::Inbox), unread_cards(app)),
         separator(app),
         nav_item(app, icon(Icon::CheckCircle), s.my_tasks.into(), *page == Page::MyTasks, Message::Navigate(Page::MyTasks), None),
-        nav_item(app, icon(Icon::Clipboard), s.projects.into(), false, Message::OpenUrl("https://app.asana.com/0/projects".into()), None),
-        nav_item(app, icon(Icon::Folder), s.portfolios.into(), false, Message::OpenUrl("https://app.asana.com/0/portfolios".into()), None),
+        nav_item(app, icon(Icon::Clipboard), s.projects.into(), *page == Page::Projects, Message::Navigate(Page::Projects), None),
+        nav_item(app, icon(Icon::Folder), s.portfolios.into(), *page == Page::Portfolios, Message::Navigate(Page::Portfolios), None),
         space().height(12),
         group_header(app, "nav:starred", s.starred, false),
     ];
@@ -567,7 +532,6 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         for p in &app.sidebar.favorites {
             col = col.push(project_entry(app, p, true));
         }
-        // 이 PC 에만 저장한 즐겨찾기(웹과 동기화 안 됨) — 이름 뒤 "· PC"
         for lp in app.local.starred.iter().filter(|lp| !app.sidebar.favorites.iter().any(|p| p.gid == lp.gid)) {
             col = col.push(local_star_entry(app, lp));
         }
@@ -575,9 +539,42 @@ fn sidebar(app: &App) -> Element<'_, Message> {
     col = col.push(space().height(12));
     col = col.push(group_header(app, "nav:work", s.work, true));
     if !app.collapsed.contains("nav:work") {
-        // 웹 Work 배치는 API 로 읽을 수 없어 이 PC 순서(우클릭 위·아래로 옮기기)를 쓴다
         for p in app.local.ordered(&app.sidebar.projects, |p| p.gid.as_str()) {
             col = col.push(project_entry(app, p, false));
+        }
+    }
+    if !app.sidebar.portfolios.is_empty() {
+        col = col.push(space().height(12));
+        col = col.push(group_header(app, "nav:portfolios", s.portfolios, false));
+        if !app.collapsed.contains("nav:portfolios") {
+            for pf in &app.sidebar.portfolios {
+                let active = matches!(page, Page::Portfolio { gid, .. } if *gid == pf.gid);
+                col = col.push(nav_item(
+                    app,
+                    container(project_icon(pf.color.as_deref(), Some("folder"), 20.0, 12.0, 6.0)).padding(Padding { left: -2.0, ..Padding::ZERO }).into(),
+                    pf.name.clone(),
+                    active,
+                    Message::Navigate(Page::Portfolio { gid: pf.gid.clone(), name: pf.name.clone() }),
+                    None,
+                ));
+            }
+        }
+    }
+    if !app.sidebar.teams.is_empty() {
+        col = col.push(space().height(12));
+        col = col.push(group_header(app, "nav:teams", if ko { "팀" } else { "Teams" }, false));
+        if !app.collapsed.contains("nav:teams") {
+            for tm in &app.sidebar.teams {
+                let active = matches!(page, Page::Team { gid, .. } if *gid == tm.gid);
+                col = col.push(nav_item(
+                    app,
+                    icon(Icon::Users),
+                    tm.name.clone(),
+                    active,
+                    Message::Navigate(Page::Team { gid: tm.gid.clone(), name: tm.name.clone() }),
+                    None,
+                ));
+            }
         }
     }
 
@@ -596,21 +593,36 @@ fn sidebar(app: &App) -> Element<'_, Message> {
 
 fn card(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
-    let page: Element<Message> = match &app.tab().page {
-        Page::Home => crate::pages::home(app),
-        Page::MyTasks => crate::pages::my_tasks(app),
-        Page::Inbox => crate::pages::inbox(app),
-        Page::Project { gid, name } => crate::pages::project(app, gid, name),
-    };
-    // 웹: 태스크 패널은 목록 위 오른쪽 오버레이(폭 ~700, 왼쪽 1px border)이고 목록은 남은 폭으로 줄어든다
-    let content: Element<Message> = match &app.tab().pane {
-        Some(gid) => row![
-            container(page).width(Length::Fill),
-            widgets::vline(pal.border, 10_000.0),
-            container(crate::pane::view(app, gid)).width(Length::Fixed(pane_w(app))),
-        ]
-        .into(),
-        None => page,
+    // 우측 패널 개폐 시 좌측 영역의 위젯 트리 경로(Row[0])를 유지해 스크롤 위치 초기화를 막는다
+    let content: Element<Message> = if app.tab().page == Page::Inbox {
+        // 웹 수신함: 태스크 패널이 열려도 "Inbox" 헤더와 탭이 상단 전체 폭을 차지해 반화면 겹침을 없앤다
+        let mut body = row![container(crate::pages::inbox_body(app)).width(Length::Fill).height(Length::Fill)].height(Length::Fill);
+        if let Some(gid) = &app.tab().pane {
+            body = body
+                .push(widgets::vline(pal.border, 10_000.0))
+                .push(container(crate::pane::view(app, gid)).width(Length::Fixed(pane_w(app))));
+        }
+        column![crate::pages::inbox_header(app), body].into()
+    } else {
+        let page: Element<Message> = match &app.tab().page {
+            Page::Home => crate::pages::home(app),
+            Page::MyTasks => crate::pages::my_tasks(app),
+            Page::Projects => crate::pages::projects(app),
+            Page::Project { gid, name } => crate::pages::project(app, gid, name),
+            Page::Portfolios => crate::pages::portfolios(app),
+            Page::Portfolio { gid, name } => crate::pages::portfolio(app, gid, name),
+            Page::Team { gid, name } => crate::pages::team(app, gid, name),
+            Page::Profile { gid, name } => crate::pages::profile(app, gid, name),
+            Page::Search { title, query, created_by_me } => crate::pages::search(app, title, query, *created_by_me),
+            Page::Inbox => unreachable!(),
+        };
+        let mut split = row![container(page).width(Length::Fill).height(Length::Fill)].height(Length::Fill);
+        if let Some(gid) = &app.tab().pane {
+            split = split
+                .push(widgets::vline(pal.border, 10_000.0))
+                .push(container(crate::pane::view(app, gid)).width(Length::Fixed(pane_w(app))));
+        }
+        split.into()
     };
     container(content)
         .width(Length::Fill)
@@ -620,7 +632,6 @@ fn card(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-/// 맥 오버레이 스크롤바처럼: 레일은 투명, 스크롤러는 hover·드래그 중에만 보인다.
 pub fn scroll_style(pal: crate::theme::Palette) -> impl Fn(&iced::Theme, scrollable::Status) -> scrollable::Style {
     move |theme, status| {
         let mut st = scrollable::default(theme, status);
@@ -643,7 +654,7 @@ pub fn thin_scrollbar() -> scrollable::Direction {
     scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(6).scroller_width(6).margin(1))
 }
 
-// ---------- 셸 메뉴(웹 실측 2026-11-24) ----------
+// ---------- 셸 메뉴 ----------
 
 fn sm_item<'a>(app: &'a App, icon: Icon, label: &'a str, msg: Message) -> Element<'a, Message> {
     let pal = app.pal;
@@ -664,7 +675,6 @@ fn web(path: &str) -> Message {
     Message::OpenUrl(format!("https://app.asana.com/{path}"))
 }
 
-/// 탑바 Create: Task 는 앱, 나머지(프로젝트·페이지·메시지·팀·포트폴리오·목표·AI 팀원·표·초대)는 웹 대화상자라 브라우저
 fn create_menu(app: &App) -> Element<'_, Message> {
     let ko = app.lang == crate::i18n::Lang::Ko;
     let l = |en: &'static str, k: &'static str| if ko { k } else { en };
@@ -672,16 +682,16 @@ fn create_menu(app: &App) -> Element<'_, Message> {
         app,
         vec![
             sm_item(app, Icon::CheckCircle, l("Task", "작업"), Message::Create),
-            sm_item(app, Icon::Clipboard, l("Project", "프로젝트"), web("0/projects/new")),
+            sm_item(app, Icon::Clipboard, l("Project", "프로젝트"), Message::OpenDialog(crate::dialogs::Kind::NewProject, String::new())),
             sm_item(app, Icon::Comment2, l("Page", "페이지"), web("0/home")),
             sm_item(app, Icon::Comment, l("Message", "메시지"), web("0/home")),
-            sm_item(app, Icon::Users, l("Team", "팀"), web("0/home")),
+            sm_item(app, Icon::Users, l("Team", "팀"), Message::OpenDialog(crate::dialogs::Kind::NewTeam, String::new())),
             sm_item(app, Icon::Folder, l("Portfolio", "포트폴리오"), Message::OpenDialog(crate::dialogs::Kind::NewPortfolio, String::new())),
             sm_item(app, Icon::Triangle, l("Goal", "목표"), Message::OpenDialog(crate::dialogs::Kind::NewGoal, String::new())),
             sm_item(app, Icon::ModeAgents, l("AI Teammate", "AI 팀원"), web("0/ai")),
             sm_item(app, Icon::List, l("Table", "표"), web("0/home")),
             container(widgets::divider(app.pal.border)).padding([4, 0]).into(),
-            sm_item(app, Icon::UserPlus, l("Invite", "초대"), web("0/invite")),
+            sm_item(app, Icon::UserPlus, l("Invite", "초대"), Message::OpenDialog(crate::dialogs::Kind::Invite, String::new())),
         ],
         220.0,
     )
@@ -698,7 +708,7 @@ fn help_menu(app: &App) -> Element<'_, Message> {
             sm_item(app, Icon::Comment2, l("Contact support", "지원 문의"), url("https://asana.com/support")),
             sm_item(app, Icon::Lock, l("Privacy statement", "개인정보 처리방침"), url("https://asana.com/terms")),
             sm_item(app, Icon::Customize, l("Apps and integrations", "앱·연동"), url("https://asana.com/apps")),
-            sm_item(app, Icon::List, l("Keyboard shortcuts", "키보드 단축키"), url("https://help.asana.com")),
+            sm_item(app, Icon::List, l("Keyboard shortcuts", "키보드 단축키"), Message::ToggleShortcuts(true)),
         ],
         240.0,
     )
@@ -713,18 +723,44 @@ fn profile_menu(app: &App) -> Element<'_, Message> {
         container(column![t(name, (14.0, 20.0), pal.text, theme::medium()), t(email, ty::SMALL, pal.text_weak, theme::regular())].spacing(2)).padding([6, 10]).into(),
         container(widgets::divider(pal.border)).padding([4, 0]).into(),
     ];
-    // 웹 항목 그대로. 모두 웹 설정 화면이라 브라우저. 로그아웃은 앱이 토큰을 쓰므로 없음.
+    // 워크스페이스가 2개 이상이면 전환 메뉴 표시
+    if let Some(me) = &app.me
+        && me.workspaces.len() > 1
+    {
+        let cur_ws = app.workspace();
+        for ws in &me.workspaces {
+            let active = ws.gid == cur_ws;
+            items.push(
+                button(
+                    row![
+                        container(if active { Element::from(Icon::Check.view(12.0, pal.primary_text)) } else { space().width(12).into() }).width(Length::Fixed(14.0)),
+                        t(ellipsize(&ws.name, 24), (14.0, 20.0), pal.text, if active { theme::medium() } else { theme::regular() }),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .height(Length::Fill),
+                )
+                .on_press(Message::SwitchWorkspace(ws.gid.clone()))
+                .width(Length::Fill)
+                .height(Length::Fixed(32.0))
+                .padding([0, 10])
+                .style(ghost_style(pal, 6.0, pal.text))
+                .into(),
+            );
+        }
+        items.push(container(widgets::divider(pal.border)).padding([4, 0]).into());
+    }
     items.push(sm_item(app, Icon::Clock, l("Set out of office", "부재 설정"), web(&format!("0/profile/{gid}"))));
     items.push(sm_item(app, Icon::Building, l("My organization", "내 조직"), web("0/admin")));
-    items.push(sm_item(app, Icon::UserPlus, l("Invite to Asana", "Asana 에 초대"), web("0/invite")));
+    items.push(sm_item(app, Icon::UserPlus, l("Invite people", "사용자 초대"), Message::OpenDialog(crate::dialogs::Kind::Invite, String::new())));
     items.push(container(widgets::divider(pal.border)).padding([4, 0]).into());
     items.push(sm_item(app, Icon::Person, l("Profile", "프로필"), web(&format!("0/profile/{gid}"))));
-    items.push(sm_item(app, Icon::Customize, l("Settings", "설정"), web("0/settings")));
-    items.push(sm_item(app, Icon::UserPlus, l("Add another account", "다른 계정 추가"), web("")));
+    items.push(sm_item(app, Icon::Customize, l("Settings", "설정"), Message::ToggleSettings(true)));
+    items.push(sm_item(app, Icon::Open, l("Web settings", "웹 설정 열기"), web("0/settings")));
     sm_card(app, items, 260.0)
 }
 
-/// 사이드바 프로젝트 우클릭(웹): Share project · Open in new tab · Copy link · Set color & icon › · Remove from starred · Add to portfolio
+/// 사이드바 프로젝트 우클릭: 색 + 아이콘 모두 지원
 fn project_menu<'a>(app: &'a App, p: &'a crate::ipc::ProjectRef, starred: bool) -> Element<'a, Message> {
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
@@ -740,7 +776,18 @@ fn project_menu<'a>(app: &'a App, p: &'a crate::ipc::ProjectRef, starred: bool) 
             }
             grid = grid.push(r);
         }
-        return container(column![t(l("Set color", "색 설정"), ty::SMALL, pal.text_weak, theme::regular()), grid].spacing(8).padding(8)).style(widgets::menu_style(pal)).into();
+        let icon_names = ["list", "board", "timeline", "calendar", "rocket", "people", "graph", "star", "bug", "light_bulb", "globe", "gear", "notebook", "computer", "check", "target", "megaphone", "chat_bubbles", "briefcase", "mountain_flag", "puzzle", "presentation", "ticket", "coins"];
+        let mut icons = column![].spacing(6);
+        for chunk in icon_names.chunks(6) {
+            let mut r = row![].spacing(6);
+            for n in chunk {
+                r = r.push(button(project_icon(p.color.as_deref(), Some(n), 22.0, 13.0, 5.0)).on_press(Message::ProjectIcon(p.gid.clone(), n.to_string())).padding(2).style(ghost_style(pal, 4.0, pal.text)));
+            }
+            icons = icons.push(r);
+        }
+        return container(column![t(l("Set color", "색 설정"), ty::SMALL, pal.text_weak, theme::regular()), grid, t(l("Set icon", "아이콘 설정"), ty::SMALL, pal.text_weak, theme::regular()), icons].spacing(8).padding(8))
+            .style(widgets::menu_style(pal))
+            .into();
     }
     let mut items = vec![
         sm_item(app, Icon::Users, l("Share project", "프로젝트 공유"), Message::OpenDialog(crate::dialogs::Kind::Members, p.gid.clone())),
@@ -767,4 +814,128 @@ fn project_menu<'a>(app: &'a App, p: &'a crate::ipc::ProjectRef, starred: bool) 
     }
     let _ = url;
     sm_card(app, items, 230.0)
+}
+
+// ---------- 인앱 설정 · 단축키 모달 ----------
+
+fn modal_shell<'a>(app: &'a App, title: &'a str, width: f32, close: Message, body: Element<'a, Message>) -> Element<'a, Message> {
+    let pal = app.pal;
+    let header = row![t(title, (20.0, 28.0), pal.text, theme::regular()), space::horizontal(), widgets::icon_button(pal, Icon::Close, 20.0, 32.0, close.clone())]
+        .align_y(Alignment::Center)
+        .padding([16, 24]);
+    let card = container(column![header, widgets::divider(pal.border), container(body).padding([16, 24])])
+        .width(Length::Fixed(width))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(pal.bg)),
+            border: Border { radius: 8.0.into(), ..Border::default() },
+            shadow: Shadow { color: Color::from_rgba8(0, 0, 0, 0.2), offset: Vector::new(0.0, 8.0), blur_radius: 24.0 },
+            ..Default::default()
+        });
+    stack![
+        mouse_area(container(space()).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
+            background: Some(Background::Color(Color::from_rgba8(0, 0, 0, 0.3))),
+            ..Default::default()
+        }))
+        .on_press(close),
+        container(mouse_area(card).on_press(Message::Noop)).center(Length::Fill),
+    ]
+    .into()
+}
+
+fn settings_modal(app: &App) -> Element<'_, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let l = |en: &'static str, k: &'static str| if ko { k } else { en };
+    let choice = |label: &'static str, on: bool, msg: Message| -> Element<'_, Message> {
+        button(t(label, ty::SMALL, if on { pal.primary_text } else { pal.text }, if on { theme::medium() } else { theme::regular() }))
+            .on_press(msg)
+            .padding([6, 12])
+            .style(move |_, st| button::Style {
+                background: Some(Background::Color(if on { pal.selected_bg } else if matches!(st, button::Status::Hovered) { pal.bg_hover } else { pal.bg })),
+                border: Border { radius: 6.0.into(), width: 1.0, color: if on { pal.primary_bg } else { pal.border_strong } },
+                ..Default::default()
+            })
+            .into()
+    };
+    let th = app.local.theme_override.as_deref();
+    let lg = app.local.lang_override.as_deref();
+    let body = column![
+        t(l("Appearance", "테마"), ty::SMALL, pal.text_weak, theme::medium()),
+        row![
+            choice(l("System", "시스템 기본"), th.is_none(), Message::SetThemeOverride(None)),
+            choice(l("Light", "라이트"), th == Some("light"), Message::SetThemeOverride(Some("light".into()))),
+            choice(l("Dark", "다크"), th == Some("dark"), Message::SetThemeOverride(Some("dark".into()))),
+        ]
+        .spacing(8),
+        space().height(4),
+        t(l("Language", "언어"), ty::SMALL, pal.text_weak, theme::medium()),
+        row![
+            choice(l("System", "시스템 기본"), lg.is_none(), Message::SetLangOverride(None)),
+            choice("한국어", lg == Some("ko"), Message::SetLangOverride(Some("ko".into()))),
+            choice("English", lg == Some("en"), Message::SetLangOverride(Some("en".into()))),
+        ]
+        .spacing(8),
+        space().height(8),
+        widgets::divider(pal.border),
+        row![
+            button(t(l("Keyboard shortcuts", "키보드 단축키 보기"), ty::SMALL, pal.primary_text, theme::regular()))
+                .on_press(Message::ToggleShortcuts(true))
+                .padding([4, 8])
+                .style(ghost_style(pal, 6.0, pal.primary_text)),
+            space::horizontal(),
+            button(t(l("Open web settings", "웹 설정 열기"), ty::SMALL, pal.text_weak, theme::regular()))
+                .on_press(web("0/settings"))
+                .padding([4, 8])
+                .style(ghost_style(pal, 6.0, pal.text_weak)),
+        ]
+        .align_y(Alignment::Center),
+    ]
+    .spacing(10);
+    modal_shell(app, l("Settings", "설정"), 460.0, Message::ToggleSettings(false), body.into())
+}
+
+fn shortcuts_modal(app: &App) -> Element<'_, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let l = |en: &'static str, k: &'static str| if ko { k } else { en };
+    let rows: [(&str, &str); 14] = [
+        ("Ctrl + K / Ctrl + F", l("Quick search", "빠른 검색")),
+        ("Ctrl + R", l("Refresh (bypass cache)", "새로고침 (캐시 우회)")),
+        ("Ctrl + T / Ctrl + W", l("New tab / Close tab", "새 탭 / 탭 닫기")),
+        ("Ctrl + [ / Ctrl + ]", l("Back / Forward", "뒤로 / 앞으로")),
+        ("Ctrl + Enter", l("Mark task complete", "작업 완료 토글")),
+        ("Ctrl + ↑ / ↓", l("Move task up / down", "작업 위/아래 이동")),
+        ("Tab + Q", l("Create task", "새 작업 만들기")),
+        ("Tab + A / Tab + M", l("Assign / Assign to me", "담당자 지정 / 나에게 배정")),
+        ("Tab + D", l("Set due date", "마감일 지정")),
+        ("Tab + S / Tab + P / Tab + T", l("Add subtask / project / tag", "하위 작업 / 프로젝트 / 태그 추가")),
+        ("Tab + C / Tab + R", l("Focus comment / description", "댓글 / 설명으로 이동")),
+        ("Tab + H / Z / I", l("Home / My tasks / Inbox", "홈 / 내 작업 / 수신함")),
+        ("Tab + O", l("Toggle sidebar", "사이드바 토글")),
+        ("Ctrl + B / I / U / K", l("Bold / Italic / Underline / Link", "굵게 / 기울임 / 밑줄 / 링크")),
+    ];
+    let mut list = column![].spacing(6);
+    for (k, desc) in rows {
+        list = list.push(
+            row![
+                t(desc, ty::BODY, pal.text, theme::regular()),
+                space::horizontal(),
+                container(t(k, ty::SMALL, pal.text_weak, theme::mono()))
+                    .padding([2, 6])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(pal.bg_medium)),
+                        border: Border { radius: 4.0.into(), ..Border::default() },
+                        ..Default::default()
+                    }),
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
+    modal_shell(
+        app,
+        l("Keyboard shortcuts", "키보드 단축키"),
+        520.0,
+        Message::ToggleShortcuts(false),
+        container(scrollable(list).direction(thin_scrollbar()).style(scroll_style(pal))).max_height(460.0).into(),
+    )
 }

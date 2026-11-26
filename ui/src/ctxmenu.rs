@@ -1,4 +1,4 @@
-//! 작업 행 우클릭 메뉴(웹 실측: 180 폭, r4, 항목 36·14px, 네 묶음, 삭제는 빨강)와 복제 대화상자(560 폭 모달).
+//! 작업 행 우클릭 메뉴(웹 실측: 196 폭, r4, 항목 36·14px, 네 묶음, 인앱 Convert to 포함, 삭제는 빨강)와 복제 대화상자(560 폭 모달).
 
 use crate::icons::Icon;
 use crate::theme::{self, ty};
@@ -44,29 +44,38 @@ pub fn menu<'a>(app: &'a App, gid: &str) -> Element<'a, Message> {
     };
     let g = gid.to_string();
     let sep = || -> Element<'a, Message> { container(widgets::divider(pal.border)).padding([4, 0]).into() };
-    let link = format!("https://app.asana.com/0/0/{g}/f");
-    container(column![
+    let mut col = column![
         item(Icon::Copy, "Duplicate task", "작업 복제", Message::CtxDuplicate(g.clone()), false),
         item(Icon::CheckCircle, "Create follow-up task", "후속 작업 만들기", Message::OpenDialog(crate::dialogs::Kind::FollowUp, g.clone()), false),
-        item(Icon::Subtask, "Add subtask", "하위 작업 추가", Message::OpenTask(g.clone()), false),
+        item(Icon::Subtask, "Add subtask", "하위 작업 추가", Message::CtxAddSubtask(g.clone()), false),
         sep(),
-        item(Icon::Refresh, "Convert to", "변환", Message::OpenUrl(link.clone()), false),
-        sep(),
-        item(Icon::Open, "Open task details", "작업 상세 열기", Message::OpenTask(g.clone()), false),
-        item(Icon::Expand, "Open in new tab", "새 탭에서 열기", Message::CtxNewTab(g.clone()), false),
-        item(Icon::Link, "Copy task link", "작업 링크 복사", Message::CtxCopyLink(g.clone()), false),
-        sep(),
-        item(Icon::Trash, "Delete task", "작업 삭제", Message::CtxDelete(g.clone()), true),
     ]
-    .padding([4, 0]))
-    .width(Length::Fixed(180.0))
-    .style(move |_| container::Style {
-        background: Some(Background::Color(pal.bg)),
-        border: Border { radius: 4.0.into(), width: 1.0, color: pal.border },
-        shadow: Shadow { color: pal.shadow, offset: Vector::new(0.0, 6.0), blur_radius: 12.0 },
-        ..Default::default()
-    })
-    .into()
+    .padding([4, 0]);
+    if app.ctx_convert_open {
+        col = col
+            .push(item(Icon::ChevronLeft, "Convert to", "변환", Message::CtxConvertMenu(false), false))
+            .push(item(Icon::CheckCircle, "Task", "일반 작업", Message::Convert(g.clone(), "default_task"), false))
+            .push(item(Icon::Milestone, "Milestone", "마일스톤", Message::Convert(g.clone(), "milestone"), false))
+            .push(item(Icon::Approval, "Approval", "승인", Message::Convert(g.clone(), "approval"), false));
+    } else {
+        col = col.push(item(Icon::Refresh, "Convert to ›", "변환 ›", Message::CtxConvertMenu(true), false));
+    }
+    col = col
+        .push(sep())
+        .push(item(Icon::Open, "Open task details", "작업 상세 열기", Message::OpenTask(g.clone()), false))
+        .push(item(Icon::Expand, "Open in new tab", "새 탭에서 열기", Message::CtxNewTab(g.clone()), false))
+        .push(item(Icon::Link, "Copy task link", "작업 링크 복사", Message::CtxCopyLink(g.clone()), false))
+        .push(sep())
+        .push(item(Icon::Trash, "Delete task", "작업 삭제", Message::CtxDelete(g), true));
+    container(col)
+        .width(Length::Fixed(196.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(pal.bg)),
+            border: Border { radius: 4.0.into(), width: 1.0, color: pal.border },
+            shadow: Shadow { color: pal.shadow, offset: Vector::new(0.0, 6.0), blur_radius: 12.0 },
+            ..Default::default()
+        })
+        .into()
 }
 
 pub const DUP_NAME_ID: &str = "dup-name";

@@ -24,32 +24,100 @@ fn wrap(s: &str, marker: &str, tag: &str, out_changed: &mut bool) -> String {
     result
 }
 
+/// bare URL 끝의 문장부호를 떼어낸 유효 길이를 돌려준다.
+fn bare_url_len(s: &str) -> usize {
+    let mut end = s.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'')).unwrap_or(s.len());
+    while end > 0 {
+        let last = s[..end].chars().next_back().unwrap();
+        let trim = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' => true,
+            ')' => s[..end].matches(')').count() > s[..end].matches('(').count(),
+            ']' => s[..end].matches(']').count() > s[..end].matches('[').count(),
+            _ => false,
+        };
+        if trim {
+            end -= last.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+/// URL 전체가 bare URL 자동 링크로 그대로 복원되는지 확인한다.
+pub fn is_auto_url(url: &str) -> bool {
+    (url.starts_with("http://") || url.starts_with("https://"))
+        && url.len() > 8
+        && bare_url_len(url) == url.len()
+        && !url.contains(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\''))
+}
+
+fn linkify_plain(s: &str, links: &mut Vec<String>, changed: &mut bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find("https://").into_iter().chain(rest.find("http://")).min() {
+        out.push_str(&rest[..pos]);
+        let tail = &rest[pos..];
+        let len = bare_url_len(tail);
+        let scheme = if tail.starts_with("https://") { 8 } else { 7 };
+        if len <= scheme {
+            out.push_str(&tail[..scheme]);
+            rest = &tail[scheme..];
+            continue;
+        }
+        let url = &tail[..len];
+        let slot = links.len();
+        links.push(format!("<a href=\"{}\">{}</a>", url.replace('"', "&quot;"), url));
+        out.push_str(&format!("\u{E003}{slot}\u{E004}"));
+        *changed = true;
+        rest = &tail[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn inline(line: &str, changed: &mut bool) -> String {
     // 코드 구간은 다른 표시를 해석하지 않는다
     let mut out = String::new();
+    let ticks = line.matches('`').count();
     for (i, part) in line.split('`').enumerate() {
-        if i % 2 == 1 && line.matches('`').count() >= 2 {
+        if i % 2 == 1 && ticks >= 2 && i < ticks {
             out.push_str(&format!("<code>{}</code>", esc(part)));
             *changed = true;
             continue;
         }
-        let mut p = esc(part);
-        // [글](URL)
-        while let Some(a) = p.find('[') {
-            let Some(b) = p[a..].find("](").map(|x| x + a) else { break };
-            let Some(c) = p[b..].find(')').map(|x| x + b) else { break };
-            let (label, url) = (p[a + 1..b].to_string(), p[b + 2..c].to_string());
+        let escaped = esc(part);
+        // [글](URL) 및 bare URL 을 슬롯으로 빼 둔 뒤 강조 기호(*, __, ~~, ==)를 해석해 URL 안의 기호가 깨지지 않게 한다
+        let mut links: Vec<String> = Vec::new();
+        let mut p = String::with_capacity(escaped.len());
+        let mut cursor = 0;
+        while let Some(rel_a) = escaped[cursor..].find('[') {
+            let a = cursor + rel_a;
+            let Some(b) = escaped[a..].find("](").map(|x| x + a) else { break };
+            let Some(c) = escaped[b..].find(')').map(|x| x + b) else { break };
+            let label = &escaped[a + 1..b];
+            let url = &escaped[b + 2..c];
             if !(url.starts_with("http://") || url.starts_with("https://")) {
-                break;
+                p.push_str(&linkify_plain(&escaped[cursor..c + 1], &mut links, changed));
+                cursor = c + 1;
+                continue;
             }
-            p = format!("{}<a href=\"{}\">{}</a>{}", &p[..a], url.replace('"', "&quot;"), label, &p[c + 1..]);
+            p.push_str(&linkify_plain(&escaped[cursor..a], &mut links, changed));
+            let slot = links.len();
+            links.push(format!("<a href=\"{}\">{}</a>", url.replace('"', "&quot;"), label));
+            p.push_str(&format!("\u{E003}{slot}\u{E004}"));
             *changed = true;
+            cursor = c + 1;
         }
+        p.push_str(&linkify_plain(&escaped[cursor..], &mut links, changed));
         p = wrap(&p, "**", "strong", changed);
         p = wrap(&p, "__", "u", changed);
         p = wrap(&p, "~~", "s", changed);
         p = wrap(&p, "==", "mark", changed);
         p = wrap(&p, "*", "em", changed);
+        for (slot, tag) in links.iter().enumerate() {
+            p = p.replace(&format!("\u{E003}{slot}\u{E004}"), tag);
+        }
         out.push_str(&p);
     }
     out
@@ -61,20 +129,66 @@ pub fn to_html(text: &str) -> Option<String> {
 }
 
 /// 멘션(이름, 사용자 gid)이 있으면 "@이름" 을 Asana 멘션 링크 `<a data-asana-gid="…"/>` 로 바꾼다(웹이 이름 알약으로 보인다).
+/// 코드 블록(```)과 인라인 코드(`…`) 안에서는 치환하지 않는다.
 pub fn to_html_with(text: &str, mentions: &[(String, String)]) -> Option<String> {
-    // 서식 해석에 휘말리지 않게 먼저 사용 영역 문자 자리표시로 바꾸고 마지막에 링크로 되돌린다
-    let mut marked = text.to_string();
     let mut used: Vec<&str> = Vec::new();
     let mut sorted: Vec<&(String, String)> = mentions.iter().collect();
     sorted.sort_by_key(|(n, _)| std::cmp::Reverse(n.chars().count()));
-    for (name, gid) in sorted {
-        let at = format!("@{name}");
-        if marked.contains(&at) {
-            marked = marked.replace(&at, &format!("\u{E000}{}\u{E001}", used.len()));
-            used.push(gid.as_str());
+
+    let mut marked = String::with_capacity(text.len());
+    let mut in_pre = false;
+    let lines: Vec<&str> = text.split('\n').collect();
+    for (idx, line) in lines.iter().enumerate() {
+        if line.trim_start().starts_with("```") {
+            in_pre = !in_pre;
+            marked.push_str(line);
+        } else if in_pre {
+            marked.push_str(line);
+        } else if line.trim() == "---" {
+            marked.push('\u{E002}');
+        } else if sorted.is_empty() {
+            marked.push_str(line);
+        } else {
+            let ticks = line.matches('`').count();
+            for (pi, part) in line.split('`').enumerate() {
+                if pi > 0 {
+                    marked.push('`');
+                }
+                if pi % 2 == 1 && ticks >= 2 && pi < ticks {
+                    marked.push_str(part);
+                } else {
+                    let mut seg = part.to_string();
+                    for (name, gid) in &sorted {
+                        let at = format!("@{name}");
+                        if seg.contains(&at) {
+                            let slot = match used.iter().position(|u| *u == gid.as_str()) {
+                                Some(pos) => pos,
+                                None => {
+                                    used.push(gid.as_str());
+                                    used.len() - 1
+                                }
+                            };
+                            seg = seg.replace(&at, &format!("\u{E000}{slot}\u{E001}"));
+                        }
+                    }
+                    marked.push_str(&seg);
+                }
+            }
+        }
+        if idx + 1 < lines.len() {
+            marked.push('\n');
         }
     }
-    let mut html = to_html_inner(&marked, !used.is_empty())?;
+
+    let has_rule = marked.contains('\u{E002}');
+    let mut html = to_html_inner(&marked, !used.is_empty() || has_rule)?;
+    if has_rule {
+        html = html
+            .replace("\n\u{E002}\n", "<hr/>")
+            .replace("\n\u{E002}", "<hr/>")
+            .replace("\u{E002}\n", "<hr/>")
+            .replace("\u{E002}", "<hr/>");
+    }
     for (i, gid) in used.iter().enumerate() {
         html = html.replace(&format!("\u{E000}{i}\u{E001}"), &format!("<a data-asana-gid=\"{}\"/>", esc(gid)));
     }
@@ -83,18 +197,8 @@ pub fn to_html_with(text: &str, mentions: &[(String, String)]) -> Option<String>
 
 /// 작업 설명용(html_notes): 받는 태그가 댓글과 달라 h3 → h2, 강조(mark)는 글만 남기고, "---" 줄은 <hr/>.
 pub fn to_notes_html(text: &str, mentions: &[(String, String)]) -> Option<String> {
-    let lines: Vec<String> = text.lines().map(|l| if l.trim() == "---" { "\u{E002}".to_string() } else { l.to_string() }).collect();
-    let html = to_html_with(&lines.join("\n"), mentions).or_else(|| lines.iter().any(|l| l == "\u{E002}").then(|| format!("<body>{}</body>", esc(&lines.join("\n")))))?;
-    Some(
-        html.replace("<h3>", "<h2>")
-            .replace("</h3>", "</h2>")
-            .replace("<mark>", "")
-            .replace("</mark>", "")
-            .replace("\n\u{E002}\n", "<hr/>")
-            .replace("\n\u{E002}", "<hr/>")
-            .replace("\u{E002}\n", "<hr/>")
-            .replace("\u{E002}", "<hr/>"),
-    )
+    let html = to_html_with(text, mentions)?;
+    Some(html.replace("<h3>", "<h2>").replace("</h3>", "</h2>").replace("<mark>", "").replace("</mark>", ""))
 }
 
 fn to_html_inner(text: &str, force: bool) -> Option<String> {
@@ -104,8 +208,14 @@ fn to_html_inner(text: &str, force: bool) -> Option<String> {
     let lines: Vec<&str> = text.trim_end().lines().collect();
     let mut pre: Option<Vec<&str>> = None;
     for (i, line) in lines.iter().enumerate() {
-        // ``` 코드 블록
-        if line.trim_end() == "```" {
+        // ``` 또는 ```rust 같은 언어 지정 코드 블록
+        let trimmed = line.trim();
+        let is_fence = if pre.is_some() {
+            trimmed == "```"
+        } else {
+            trimmed.starts_with("```") && trimmed[3..].chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '#' | '.'))
+        };
+        if is_fence {
             match pre.take() {
                 Some(body) => {
                     if let Some(l) = list.take() {
@@ -189,6 +299,7 @@ mod tests {
         assert_eq!(to_html_with("hi @Sam Kim and @Sam", &m).unwrap(), "<body>hi <a data-asana-gid=\"123\"/> and <a data-asana-gid=\"9\"/></body>");
         assert_eq!(to_html_with("**@Sam** look", &m).unwrap(), "<body><strong><a data-asana-gid=\"9\"/></strong> look</body>");
         assert_eq!(to_html_with("no mention", &m), None, "plain text stays plain");
+        assert_eq!(to_html_with("`@Sam` and @Sam", &m).unwrap(), "<body><code>@Sam</code> and <a data-asana-gid=\"9\"/></body>");
     }
 
     #[test]
@@ -203,13 +314,13 @@ mod tests {
 
     #[test]
     fn links_and_lists() {
-        let h = to_html("보기 [문서](https://ex.com/a)\n- 하나\n- 둘\n1. 첫\n2. 둘째\n끝").unwrap();
-        assert_eq!(h, "<body>보기 <a href=\"https://ex.com/a\">문서</a>\n<ul><li>하나</li><li>둘</li></ul><ol><li>첫</li><li>둘째</li></ol>끝</body>");
+        let h = to_html("보기 [x](noturl) [문서](https://ex.com/a)\n- 하나\n- 둘\n1. 첫\n2. 둘째\n끝").unwrap();
+        assert_eq!(h, "<body>보기 [x](noturl) <a href=\"https://ex.com/a\">문서</a>\n<ul><li>하나</li><li>둘</li></ul><ol><li>첫</li><li>둘째</li></ol>끝</body>");
     }
 
     #[test]
     fn blocks_and_highlight() {
-        let h = to_html("# 큰\n## 중간\n### 작은\n> 인용 ==강조==\n```\na < b\n  들여쓰기\n```\n끝").unwrap();
+        let h = to_html("# 큰\n## 중간\n### 작은\n> 인용 ==강조==\n```rust\na < b\n  들여쓰기\n```\n끝").unwrap();
         assert_eq!(h, "<body><h1>큰</h1><h2>중간</h2><h3>작은</h3><blockquote>인용 <mark>강조</mark></blockquote><pre>a &lt; b\n  들여쓰기</pre>끝</body>");
     }
 

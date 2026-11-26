@@ -1,7 +1,7 @@
-//! Asana 식 마감일 표기와 색 구분.
+//! Asana 식 마감일·기간·시각 표기와 색 구분.
 
 use crate::i18n::{Lang, S};
-use chrono::{Datelike, Local, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DueTone {
@@ -15,7 +15,37 @@ pub fn today() -> NaiveDate {
 }
 
 pub fn parse(d: &str) -> Option<NaiveDate> {
+    if d.len() > 10 && d.contains('T')
+        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(d)
+    {
+        return Some(dt.with_timezone(&Local).date_naive());
+    }
     NaiveDate::parse_from_str(d.get(..10)?, "%Y-%m-%d").ok()
+}
+
+/// RFC3339 due_at 에서 로컬 시각 문자열("2:30pm" / "오후 2:30") 추출
+pub fn format_time(due_at: &str, lang: Lang) -> Option<String> {
+    let dt = chrono::DateTime::parse_from_rfc3339(due_at).ok()?.with_timezone(&Local);
+    let clock = if lang == Lang::Ko {
+        dt.format("%p %-I:%M").to_string().replace("AM", "오전").replace("PM", "오후")
+    } else {
+        dt.format("%-I:%M%P").to_string()
+    };
+    Some(clock)
+}
+
+/// RFC3339 due_at 에서 24시간 "HH:MM" 추출(피커 입력칸 초기값용)
+pub fn time_hhmm(due_at: &str) -> Option<String> {
+    let dt = chrono::DateTime::parse_from_rfc3339(due_at).ok()?.with_timezone(&Local);
+    Some(dt.format("%H:%M").to_string())
+}
+
+/// 로컬 날짜 + "HH:MM" → RFC3339 UTC 문자열
+pub fn combine_due_at(date: NaiveDate, hhmm: &str) -> Option<String> {
+    let t = NaiveTime::parse_from_str(hhmm.trim(), "%H:%M").ok()?;
+    let ndt = date.and_time(t);
+    let local = Local.from_local_datetime(&ndt).earliest()?;
+    Some(local.to_utc().to_rfc3339())
 }
 
 pub fn due_label(due: &str, s: &S, lang: Lang, now: NaiveDate) -> (String, DueTone) {
@@ -30,14 +60,35 @@ pub fn due_label(due: &str, s: &S, lang: Lang, now: NaiveDate) -> (String, DueTo
     } else {
         DueTone::Normal
     };
-    let label = match diff {
+    let mut label = match diff {
         0 => s.today.to_string(),
         1 => s.tomorrow.to_string(),
         -1 => s.yesterday.to_string(),
         2..=6 => s.weekdays[d.weekday().num_days_from_monday() as usize].to_string(),
         _ => absolute(d, lang, now),
     };
+    if due.len() > 10 && due.contains('T')
+        && let Some(clock) = format_time(due, lang)
+    {
+        label.push(' ');
+        label.push_str(&clock);
+    }
     (label, tone)
+}
+
+/// 시작일~마감일(시각 포함) 범위 라벨
+pub fn range_label(start_on: Option<&str>, due_on: Option<&str>, due_at: Option<&str>, s: &S, lang: Lang, now: NaiveDate) -> Option<(String, DueTone)> {
+    let due_raw = due_at.or(due_on);
+    match (start_on.and_then(parse), due_raw) {
+        (Some(st), Some(d_raw)) => {
+            let (end_lbl, tone) = due_label(d_raw, s, lang, now);
+            let st_lbl = absolute(st, lang, now);
+            Some((format!("{st_lbl} – {end_lbl}"), tone))
+        }
+        (None, Some(d_raw)) => Some(due_label(d_raw, s, lang, now)),
+        (Some(st), None) => Some((format!("{} –", absolute(st, lang, now)), DueTone::Normal)),
+        (None, None) => None,
+    }
 }
 
 pub fn absolute(d: NaiveDate, lang: Lang, now: NaiveDate) -> String {
@@ -50,7 +101,7 @@ pub fn absolute(d: NaiveDate, lang: Lang, now: NaiveDate) -> String {
     }
 }
 
-/// 활동 피드의 상대 시각("3분 전", "어제", "11월 20일").
+/// 활동 피드의 상대 시각("3분 전", "3 hours ago" 반올림, "어제", "11월 20일").
 pub fn relative_time(ts: &str, lang: Lang) -> String {
     let Ok(t) = chrono::DateTime::parse_from_rfc3339(ts) else {
         return String::new();
@@ -65,7 +116,8 @@ pub fn relative_time(ts: &str, lang: Lang) -> String {
     if mins < 60 {
         return if ko { format!("{mins}분 전") } else if mins == 1 { "1 minute ago".into() } else { format!("{mins} minutes ago") };
     }
-    let hours = mins / 60;
+    // 웹처럼 반올림(예: 2시간 31분 → 3 hours ago)
+    let hours = ((mins + 30) / 60).max(1);
     if t.date_naive() == now.date_naive() {
         return if ko { format!("{hours}시간 전") } else if hours == 1 { "1 hour ago".into() } else { format!("{hours} hours ago") };
     }
@@ -122,5 +174,7 @@ mod tests {
         assert_eq!(due_label("2026-11-26", &KO, Lang::Ko, now).0, "목요일");
         assert_eq!(due_label("2026-12-25", &KO, Lang::Ko, now).0, "12월 25일");
         assert_eq!(due_label("2027-01-03", &KO, Lang::Ko, now).0, "2027년 1월 3일");
+        let r = range_label(Some("2026-11-20"), Some("2026-11-24"), None, &KO, Lang::Ko, now).unwrap();
+        assert_eq!(r, ("11월 20일 – 내일".into(), DueTone::Soon));
     }
 }

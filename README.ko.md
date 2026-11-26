@@ -61,7 +61,7 @@ sh scripts/demo.sh
 
 ## 설치
 
-필요한 것: Go 1.27+, Rust 1.85+(edition 2024), 글꼴 IBM Plex Sans KR(`ttf-ibm-plex`), JetBrains Mono(`ttf-jetbrains-mono`), Noto Color Emoji(댓글 반응).
+필요한 것: Go 1.27+, Rust 1.85+(edition 2024), Noto Color Emoji(댓글 반응). IBM Plex Sans KR 과 JetBrains Mono 는 바이너리에 내장되어 있습니다(SIL OFL 1.1).
 Arch Linux + Hyprland(Wayland)에서 만들고 시험했습니다.
 
 ```bash

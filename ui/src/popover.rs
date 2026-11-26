@@ -15,6 +15,7 @@ pub struct Popover<'a, Message> {
     open: bool,
     on_dismiss: Option<Message>,
     gap: f32,
+    keep_open_on_anchor: bool,
 }
 
 pub fn popover<'a, Message: 'a>(
@@ -29,6 +30,15 @@ pub fn popover<'a, Message: 'a>(
         open,
         on_dismiss: Some(on_dismiss),
         gap: 4.0,
+        keep_open_on_anchor: false,
+    }
+}
+
+impl<'a, Message> Popover<'a, Message> {
+    /// 기준 위젯(입력 칸 등)을 클릭할 때는 팝오버를 닫지 않고 클릭 이벤트를 그대로 통과시킨다.
+    pub fn keep_open_on_anchor(mut self) -> Self {
+        self.keep_open_on_anchor = true;
+        self
     }
 }
 
@@ -85,7 +95,10 @@ impl<'a, Message: Clone + 'a> Widget<Message, iced::Theme, iced::Renderer> for P
     }
 
     fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &iced::Renderer, operation: &mut dyn widget::Operation) {
-        self.base.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            self.base.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+        });
     }
 
     fn overlay<'b>(
@@ -107,6 +120,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, iced::Theme, iced::Renderer> for P
                 tree: popup_tree,
                 on_dismiss: self.on_dismiss.clone(),
                 gap: self.gap,
+                keep_open_on_anchor: self.keep_open_on_anchor,
             })))
         } else {
             None
@@ -131,6 +145,7 @@ struct PopOverlay<'a, 'b, Message> {
     tree: &'b mut Tree,
     on_dismiss: Option<Message>,
     gap: f32,
+    keep_open_on_anchor: bool,
 }
 
 impl<Message: Clone> overlay::Overlay<Message, iced::Theme, iced::Renderer> for PopOverlay<'_, '_, Message> {
@@ -159,9 +174,11 @@ impl<Message: Clone> overlay::Overlay<Message, iced::Theme, iced::Renderer> for 
     ) {
         self.content.as_widget_mut().update(self.tree, event, layout, cursor, renderer, clipboard, shell, &layout.bounds());
         // 안쪽 드롭다운 위를 누르면 cursor 가 Unavailable 로 온다 — 그때는 닫지 않는다
+        // 입력 칸(anchor) 위를 누르는 경우도 keep_open_on_anchor 면 닫지 않고 클릭을 입력 칸으로 통과시킨다
         if let Event::Mouse(mouse::Event::ButtonPressed(_)) = event
             && cursor.position().is_some()
             && !cursor.is_over(layout.bounds())
+            && !(self.keep_open_on_anchor && cursor.is_over(self.anchor))
             && let Some(m) = self.on_dismiss.clone()
         {
             shell.publish(m);
@@ -279,6 +296,7 @@ impl<'a, Message: Clone + 'a> Widget<Message, iced::Theme, iced::Renderer> for C
                 tree: menu_tree,
                 on_dismiss: Some(self.on_dismiss.clone()),
                 gap: 2.0,
+                keep_open_on_anchor: false,
             })))
         } else {
             None

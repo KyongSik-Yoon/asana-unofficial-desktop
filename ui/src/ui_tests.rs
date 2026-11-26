@@ -270,6 +270,48 @@ fn search_escape_closes() {
     assert!(!app.search_open);
 }
 
+#[test]
+fn search_page_and_created_by_me_and_fallback() {
+    let mut app = fixture();
+    // 1. Enter(SearchSubmit) 로 인앱 검색 페이지 이동
+    app.search_open = true;
+    app.search = "pricing".into();
+    let _ = app.update(Message::SearchSubmit);
+    assert!(!app.search_open);
+    assert_eq!(
+        app.tab().page,
+        Page::Search { title: "Search: pricing".into(), query: "pricing".into(), created_by_me: false }
+    );
+
+    // 검색 결과 로드 후 목록 표시 및 행 클릭 시 태스크 패널 열림
+    let item = row("t_s1", "Review pricing page design");
+    let _ = app.update(Message::SearchPageLoaded("pricing".into(), false, Ok(vec![item])));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Review pricing page design").is_ok());
+        assert!(ui.find("1 results").is_ok());
+    }
+    let _ = app.update(Message::RowClick("t_s1".into()));
+    assert_eq!(app.tab().pane.as_deref(), Some("t_s1"));
+
+    // 2. "Tasks I've created" 칩 클릭 → Page::Search { created_by_me: true }
+    app.search_open = true;
+    app.search.clear();
+    app.search_results = Some(crate::ipc::Typeahead::default());
+    let msgs = clicks(&app, "Tasks I've created");
+    assert!(msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Search { created_by_me: true, .. }))));
+    apply(&mut app, msgs);
+    assert!(!app.search_open);
+    assert!(matches!(&app.tab().page, Page::Search { query, created_by_me: true, .. } if query.is_empty()));
+
+    // 3. 402 응답 시 자동 브라우저 폴백 안내 토스트 및 오류 상태 설정
+    let _ = app.update(Message::SearchPageLoaded(String::new(), true, Err("upgrade needed (402)".into())));
+    assert!(app.toast.as_deref().is_some_and(|t| t.contains("paid plan")));
+    assert!(app.search_page_error.is_some());
+    assert!(crate::search::web_url("pricing", false).ends_with("?q=pricing"));
+    assert!(crate::search::web_url("", true).ends_with("?created_by.any=me"));
+}
+
 fn open_with_assignee(app: &mut App) {
     let _ = app.update(Message::OpenTask("t1".into()));
     let mut detail = TaskDetail { row: row("t1", "Write spec"), ..Default::default() };
@@ -473,7 +515,7 @@ fn drag_handle_reorders_rows() {
         let mut ui = sim(&app);
         let name = ui.find("Write spec").expect("row");
         let y = name.visible_bounds().unwrap().center().y;
-        ui.point_at(iced::Point::new(245.0 + 12.0, y)); // 그리드 왼쪽 여백의 손잡이
+        ui.point_at(iced::Point::new(shell::PANEL_W + 1.0 + 12.0, y)); // 그리드 왼쪽 여백의 손잡이
         ui.simulate(iced_test::simulator::click());
         ui.into_messages().collect()
     };
@@ -861,6 +903,102 @@ fn comment_mention_typeahead_pick_and_send_html() {
 }
 
 #[test]
+fn mention_popover_keeps_open_and_cursor_survives_task_reload() {
+    use crate::ipc::{Typeahead, TypeaheadUser};
+    let mut app = with_pane("default_task");
+    let _ = app.update(Message::InsertAt);
+    let seq = app.mention.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::MentionResults(seq, Ok(Typeahead { users: vec![TypeaheadUser { gid: "u7".into(), name: "Alvin".into(), ..Default::default() }], ..Default::default() })));
+    // SSE 로 작업 상세가 다시 로드돼도 작성 중인 댓글의 커서(골뱅이 뒤 column=1)가 유지된다
+    let reloaded = app.details["t1"].clone();
+    let _ = app.update(Message::TaskLoaded("t1".into(), Ok(reloaded)));
+    assert_eq!(app.draft.as_ref().unwrap().comment.cursor().position.column, 1);
+    // 멘션 팝오버가 열린 채로 댓글 입력 칸을 한 번만 클릭해도 팝오버가 닫히지 않고 바로 입력된다
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(iced::widget::Id::new(pane::COMMENT_ID)).expect("comment editor clickable with mention popup open");
+        ui.typewrite("Al");
+        ui.into_messages().collect()
+    };
+    assert!(!msgs.iter().any(|m| matches!(m, Message::CloseMention)), "clicking anchor must not dismiss mention popover: {msgs:?}");
+    apply(&mut app, msgs);
+    assert_eq!(app.draft.as_ref().unwrap().comment.text().trim_end(), "@Al");
+    assert_eq!(app.mention.as_ref().map(|m| m.query.as_str()), Some("Al"));
+}
+
+#[test]
+fn plain_notes_typing_keeps_focus_and_enter_works_without_title_steal() {
+    let mut app = with_pane("default_task");
+    // 평문 설명에 마크다운 여러 줄 입력 시 title_editor 가 Enter 를 가로채지 않고 포커스가 유지된다
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(iced::widget::Id::new(pane::NOTES_ID)).expect("notes editor");
+        ui.typewrite("대략적으론");
+        ui.tap_key(iced::keyboard::key::Named::Enter);
+        ui.typewrite("---");
+        ui.tap_key(iced::keyboard::key::Named::Enter);
+        ui.typewrite("- 기간");
+        ui.into_messages().collect()
+    };
+    assert!(!msgs.iter().any(|m| matches!(m, Message::FlushDraft)), "title_editor must not steal Enter: {msgs:?}");
+    apply(&mut app, msgs);
+    let text = app.draft.as_ref().unwrap().notes.text();
+    assert_eq!(text.trim_end(), "대략적으론\n---\n- 기간");
+    // 완료(Done / Esc / 바깥 클릭) 시 즉시 서식 프리뷰 생성 및 전환
+    let _ = app.update(Message::FinishNotesEdit);
+    let dr = app.draft.as_ref().unwrap();
+    assert!(dr.notes_rich && !dr.notes_editing && !dr.notes_dirty);
+    assert!(app.rich.contains_key("notes:t1"));
+}
+
+#[test]
+fn notes_and_story_edit_support_at_mentions() {
+    use crate::ipc::{Typeahead, TypeaheadUser};
+    let mut app = with_pane("default_task");
+    // 설명 편집기에서 @aiden 입력 → 멘션 팝업 → 선택 → html_notes 에 <a data-asana-gid/> 반영
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(iced::widget::Id::new(pane::NOTES_ID)).expect("notes editor");
+        ui.typewrite("@aid");
+        ui.into_messages().collect()
+    };
+    apply(&mut app, msgs);
+    let m = app.mention.as_ref().expect("notes mention active");
+    assert_eq!((m.target, m.query.as_str()), (crate::MentionTarget::Notes, "aid"));
+    let seq = m.seq_for_test();
+    let _ = app.update(Message::MentionResults(
+        seq,
+        Ok(Typeahead {
+            users: vec![
+                TypeaheadUser { gid: "u8".into(), name: "Alvin".into(), ..Default::default() },
+                TypeaheadUser { gid: "u9".into(), name: "Aiden".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        }),
+    ));
+    // ↓ 키로 두 번째 사용자(Aiden)를 고르고 Enter 로 확정한다
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(iced::widget::Id::new(pane::NOTES_ID)).expect("notes editor");
+        ui.tap_key(iced::keyboard::key::Named::ArrowDown);
+        ui.into_messages().collect()
+    };
+    apply(&mut app, msgs);
+    assert_eq!(app.mention.as_ref().unwrap().selected, 1);
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(iced::widget::Id::new(pane::NOTES_ID)).expect("notes editor");
+        ui.tap_key(iced::keyboard::key::Named::Enter);
+        ui.into_messages().collect()
+    };
+    apply(&mut app, msgs);
+    let d = app.draft.as_ref().unwrap();
+    assert_eq!(d.notes.text().trim_end(), "@Aiden");
+    assert_eq!(d.notes_mentions, vec![("Aiden".to_string(), "u9".to_string())]);
+    assert!(crate::fmt::to_notes_html(&d.notes.text(), &d.notes_mentions).unwrap().contains("data-asana-gid=\"u9\""));
+}
+
+#[test]
 fn inbox_toolbar_filter_sort_density_and_mentioned_tab() {
     use crate::ipc::{Notification, UserRef, WorkObject};
     let mut app = fixture();
@@ -871,7 +1009,7 @@ fn inbox_toolbar_filter_sort_density_and_mentioned_tab() {
         story_text: format!("text {gid}"),
         is_read: read,
         created_by: Some(UserRef { gid: "u1".into(), name: "Alvin".into(), photo: None }),
-        work_objects: vec![WorkObject { gid: task.into(), name: format!("Task {task}"), resource_type: "task".into() }],
+        work_objects: vec![WorkObject { gid: task.into(), name: format!("Task {task}"), resource_type: "task".into(), ..Default::default() }],
         ..Default::default()
     };
     app.inbox = Some(vec![n("1", "A", "comment_added", false), n("2", "A", "assigned", true), n("3", "B", "at_mention", true)]);
@@ -963,7 +1101,7 @@ fn opening_inbox_card_marks_its_notifications_read() {
         created_at: "2026-11-24T01:00:00Z".into(),
         story_text: "x".into(),
         is_read: read,
-        work_objects: vec![WorkObject { gid: "t1".into(), name: "Write spec card".into(), resource_type: "task".into() }],
+        work_objects: vec![WorkObject { gid: "t1".into(), name: "Write spec card".into(), resource_type: "task".into(), ..Default::default() }],
         ..Default::default()
     };
     app.inbox = Some(vec![n("1", false), n("2", false)]);
@@ -1015,6 +1153,11 @@ fn rich_description_is_editable_and_saves_html_notes() {
     let d = app.draft.as_ref().unwrap();
     let html = crate::fmt::to_notes_html(&d.notes.text(), &d.notes_mentions).unwrap();
     assert!(html.contains("<strong>Plan</strong>") && html.contains("<li>step") , "{html}");
+    // 완료 시 SSE 15초 대기 없이 즉시 프리뷰 모드로 전환
+    let _ = app.update(Message::FinishNotesEdit);
+    let d = app.draft.as_ref().unwrap();
+    assert!(!d.notes_editing && d.notes_rich && !d.notes_dirty);
+    assert!(app.rich.contains_key("notes:t1"));
     // 표가 있는 설명은 잠근다
     let _ = app.update(Message::OpenTask("t2".into()));
     let t = TaskDetail { row: row("t2", "Review PR"), html_notes: "<body><table><tr><td>a</td></tr></table></body>".into(), ..Default::default() };
@@ -1100,8 +1243,17 @@ fn shell_create_help_profile_and_sidebar_project_menus() {
     assert_eq!(app.tabs.len(), 2);
     assert!(matches!(&app.tab().page, Page::Project { gid, .. } if gid == "p1"));
     let _ = app.update(Message::ShellMenu(Some(ShellMenu::Profile)));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Set out of office").is_ok() && ui.find("Settings").is_ok());
+        // 좌측 모드 레일은 제거되어 Work 전용으로 동작한다
+        assert!(ui.find("Agents").is_err() && ui.find("Strategy").is_err());
+    }
+    // 사이드바를 접어도 탑바 오른쪽에서 도움말·프로필 메뉴를 열 수 있다
+    app.sidebar_open = false;
+    let _ = app.update(Message::ShellMenu(Some(ShellMenu::Help)));
     let mut ui = sim(&app);
-    assert!(ui.find("Set out of office").is_ok() && ui.find("Settings").is_ok());
+    assert!(ui.find("Keyboard shortcuts").is_ok());
 }
 
 #[test]
@@ -1249,7 +1401,7 @@ fn calendar_and_dashboard_views() {
     assert_eq!(app.calendar_month, before);
     click(&mut app, "Dashboard");
     let mut ui = sim(&app);
-    assert!(ui.find("Incomplete tasks").is_ok() && ui.find("Overdue tasks").is_ok());
+    assert!(ui.find("Total incomplete tasks").is_ok() && ui.find("Total overdue tasks").is_ok());
 }
 
 #[test]
@@ -1259,7 +1411,7 @@ fn inbox_unread_badge_counts_cards() {
     let n = |gid: &str, task: &str, read: bool| Notification {
         gid: gid.into(),
         is_read: read,
-        work_objects: vec![WorkObject { gid: task.into(), name: task.into(), resource_type: "task".into() }],
+        work_objects: vec![WorkObject { gid: task.into(), name: task.into(), resource_type: "task".into(), ..Default::default() }],
         ..Default::default()
     };
     let _ = app.update(Message::InboxLoaded(Ok(vec![n("1", "A", false), n("2", "A", false), n("3", "B", true)])));
@@ -1290,7 +1442,7 @@ fn local_star_and_inbox_archive_bookmark() {
     let n = |gid: &str, task: &str| Notification {
         gid: gid.into(),
         created_at: "2026-11-24T01:00:00Z".into(),
-        work_objects: vec![WorkObject { gid: task.into(), name: format!("Task {task}"), resource_type: "task".into() }],
+        work_objects: vec![WorkObject { gid: task.into(), name: format!("Task {task}"), resource_type: "task".into(), ..Default::default() }],
         ..Default::default()
     };
     app.inbox = Some(vec![n("1", "A"), n("2", "B")]);
@@ -1326,8 +1478,8 @@ fn row_counts_comments_open_subtasks_attachments() {
         l.tasks[1].num_subtasks = 2;
     }
     let mut m = std::collections::HashMap::new();
-    m.insert("t1".to_string(), crate::ipc::Counts { comments: 4, attachments: 8, open_subtasks: 2 });
-    m.insert("t2".to_string(), crate::ipc::Counts { comments: 0, attachments: 0, open_subtasks: 0 });
+    m.insert("t1".to_string(), crate::ipc::Counts { comments: 4, attachments: 8, open_subtasks: 2, ..Default::default() });
+    m.insert("t2".to_string(), crate::ipc::Counts { comments: 0, attachments: 0, open_subtasks: 0, ..Default::default() });
     let _ = app.update(Message::CountsLoaded(Ok(m)));
     let mut ui = sim(&app);
     assert!(ui.find("4").is_ok() && ui.find("8").is_ok() && ui.find("2").is_ok(), "comments, attachments, open subtasks");
@@ -1343,8 +1495,12 @@ fn timeline_bars_and_unscheduled() {
         l.tasks[0].due_on = Some((today + chrono::Duration::days(3)).to_string());
     }
     let _ = app.update(Message::SetMode(crate::ListMode::Timeline));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("No date (2)").is_ok());
+    }
+    click(&mut app, "No date (2)");
     let mut ui = sim(&app);
-    assert!(ui.find("Unscheduled (2)").is_ok());
     assert!(ui.find("Review PR").is_ok());
 }
 
@@ -1357,24 +1513,24 @@ fn press_at(app: &App, x: f32) -> Vec<Message> {
 
 #[test]
 fn column_borders_have_resize_grips() {
-    use shell::{Divider, LIST_MIN, PANE_MIN, PANE_W, PANEL_W, RAIL_W};
+    use shell::{Divider, LIST_MIN, PANE_MIN, PANE_W, PANEL_W};
     let mut app = fixture();
     app.width = 1600.0;
     app.tab_mut().pane = Some("t1".into());
-    // 사이드바 선(x = 레일 + 패널 폭)과 작업 패널 선(x = 창 폭 - 패널 폭 - 1)을 누르면 끌기가 시작된다
-    let msgs = press_at(&app, RAIL_W + PANEL_W);
+    // 사이드바 선(x = 패널 폭)과 작업 패널 선(x = 창 폭 - 패널 폭 - 1)을 누르면 끌기가 시작된다
+    let msgs = press_at(&app, PANEL_W);
     assert!(msgs.iter().any(|m| matches!(m, Message::ResizeStart(Divider::Sidebar))), "got {msgs:?}");
     let msgs = press_at(&app, 1600.0 - PANE_W - 1.0);
     assert!(msgs.iter().any(|m| matches!(m, Message::ResizeStart(Divider::Pane))), "got {msgs:?}");
     // 선에서 먼 곳은 손잡이가 아니다
-    let msgs = press_at(&app, RAIL_W + PANEL_W + 20.0);
+    let msgs = press_at(&app, PANEL_W + 20.0);
     assert!(!msgs.iter().any(|m| matches!(m, Message::ResizeStart(_))), "got {msgs:?}");
 
     apply(&mut app, vec![Message::ResizeStart(Divider::Pane), Message::ResizeMove(799.0)]);
     assert_eq!(shell::pane_w(&app), 800.0);
     // 목록 최소 폭과 패널 최소 폭에서 멈춘다
     apply(&mut app, vec![Message::ResizeMove(0.0)]);
-    assert_eq!(shell::pane_w(&app), 1600.0 - RAIL_W - (PANEL_W + 1.0) - 2.0 - LIST_MIN);
+    assert_eq!(shell::pane_w(&app), 1600.0 - (PANEL_W + 1.0) - 1.0 - LIST_MIN);
     apply(&mut app, vec![Message::ResizeMove(1590.0), Message::ResizeEnd]);
     assert_eq!(shell::pane_w(&app), PANE_MIN);
     assert!(app.resizing.is_none());
@@ -1382,10 +1538,10 @@ fn column_borders_have_resize_grips() {
     apply(&mut app, vec![Message::ResizeMove(900.0)]);
     assert_eq!(shell::pane_w(&app), PANE_MIN);
 
-    apply(&mut app, vec![Message::ResizeStart(Divider::Sidebar), Message::ResizeMove(RAIL_W + 250.0), Message::ResizeEnd]);
+    apply(&mut app, vec![Message::ResizeStart(Divider::Sidebar), Message::ResizeMove(250.0), Message::ResizeEnd]);
     assert_eq!(shell::panel_w(&app), 250.0);
     // 바뀐 위치의 선에서 다시 잡힌다
-    let msgs = press_at(&app, RAIL_W + 250.0);
+    let msgs = press_at(&app, 250.0);
     assert!(msgs.iter().any(|m| matches!(m, Message::ResizeStart(Divider::Sidebar))), "got {msgs:?}");
     // 더블클릭(Reset)은 기본 폭으로
     apply(&mut app, vec![Message::ResizeReset(Divider::Sidebar), Message::ResizeReset(Divider::Pane)]);
@@ -1395,7 +1551,7 @@ fn column_borders_have_resize_grips() {
     app.local.pane_w = Some(1500.0);
     app.width = 1100.0;
     let w = shell::pane_w(&app);
-    assert_eq!(w, 1100.0 - RAIL_W - (PANEL_W + 1.0) - 2.0 - LIST_MIN);
+    assert_eq!(w, 1100.0 - (PANEL_W + 1.0) - 1.0 - LIST_MIN);
     let mut ui = Simulator::with_size(iced::Settings::default(), (1100.0, 1000.0), shell::view(&app));
     ui.point_at(iced::Point::new(1100.0 - w - 1.0, 500.0));
     ui.simulate(iced_test::simulator::click());
@@ -1450,7 +1606,7 @@ fn comment_hover_toolbar_and_menu() {
     apply(&mut app, vec![Message::StoryHover("s2".into(), true), Message::StoryHover("s1".into(), true), Message::StoryHover("s2".into(), false)]);
     assert_eq!(app.story_hover.as_deref(), Some("s1"));
 
-    // 👍 = 좋아요(앱에서 토글), Reply 는 스레드 API 가 없어 웹으로
+    // 👍 = 좋아요(앱에서 토글), comment_gid 가 없는 구버전 댓글의 Reply 는 웹으로
     let msgs = clicks(&app, "👍");
     assert!(msgs.iter().any(|m| matches!(m, Message::StoryLike(t, s) if t == "t1" && s == "s1")), "got {msgs:?}");
     apply(&mut app, msgs);
@@ -1517,15 +1673,82 @@ fn comment_edit_and_delete() {
 }
 
 #[test]
+fn comment_threads_and_reply() {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let mut p1 = story("s1", "Ryan", "Parent comment", false);
+    p1.comment_gid = Some("cm1".into());
+    p1.anchor_gid = Some("t1".into());
+    let mut r1 = story("s2", "Sam", "First reply", true);
+    r1.comment_gid = Some("cm2".into());
+    r1.anchor_gid = Some("cm1".into());
+    let mut p2 = story("s3", "Jordan", "Later comment", false);
+    p2.comment_gid = Some("cm3".into());
+    p2.anchor_gid = Some("t1".into());
+    let detail = TaskDetail { row: row("t1", "Write spec"), stories: vec![p1, r1, p2], ..Default::default() };
+    let _ = app.update(Message::TaskLoaded("t1".into(), Ok(detail)));
+
+    // 스레드: 대댓글이 있는 부모 아래에 'Reply...' 트리거가 보이고, 본문도 함께 보인다
+    assert!(tall(&app).find("Parent comment").is_ok());
+    assert!(tall(&app).find("First reply").is_ok());
+    assert!(tall(&app).find("Reply...").is_ok());
+
+    // 부모 댓글의 Reply 클릭 → 인앱 답글 입력창 열림
+    apply(&mut app, vec![Message::StoryHover("s1".into(), true)]);
+    let msgs = clicks(&app, "Reply");
+    assert!(msgs.iter().any(|m| matches!(m, Message::StoryReplyStart(t, s) if t == "t1" && s == "s1")), "got {msgs:?}");
+    apply(&mut app, msgs);
+    let rep = app.story_reply.as_ref().expect("reply editor opened");
+    assert_eq!(rep.parent_story_gid, "s1");
+    assert_eq!(rep.parent_comment_gid, "cm1");
+    assert!(tall(&app).find("Send reply").is_ok());
+
+    // 대댓글에서 Reply 를 눌러도 1단계 중첩 규칙에 따라 부모 스레드(cm1)를 가리킨다
+    apply(&mut app, vec![Message::StoryReplyCancel, Message::StoryReplyStart("t1".into(), "s2".into())]);
+    let rep = app.story_reply.as_ref().expect("reply from child opens parent thread");
+    assert_eq!(rep.parent_story_gid, "s1");
+    assert_eq!(rep.parent_comment_gid, "cm1");
+
+    // 내용 입력 후 전송 → story_reply 닫힘, 응답 Story 수신 시 스레드에 표시
+    app.story_reply.as_mut().unwrap().content = iced::widget::text_editor::Content::with_text("Second reply");
+    let msgs = clicks(&app, "Send reply");
+    assert!(msgs.iter().any(|m| matches!(m, Message::StoryReplySubmit)), "got {msgs:?}");
+    apply(&mut app, msgs);
+    assert!(app.story_reply.is_none());
+    let mut r2 = story("s4", "Sam", "Second reply", true);
+    r2.comment_gid = Some("cm4".into());
+    r2.anchor_gid = Some("cm1".into());
+    apply(&mut app, vec![Message::CommentAdded("t1".into(), Ok(r2))]);
+    assert!(tall(&app).find("Second reply").is_ok());
+}
+
+#[test]
 fn comment_edit_guards() {
     let mut app = comments_app();
     // 바꾸지 않고 저장하면 보내지 않는다(수정 표시도 붙지 않는다)
     apply(&mut app, vec![Message::StoryEditStart("t1".into(), "s1".into()), Message::StoryEditSave]);
     assert!(!app.details["t1"].stories[0].is_edited);
-    // 글자 그대로의 * 가 있는 댓글은 앱에서 고치면 기울임이 되므로 웹으로 연다
+    // 방금 앱에서 작성한 평문 댓글(html_text 가 <body>…</body> 로 감싸져 옴)도 인앱에서 바로 수정된다
+    let mut added = story("s3", "Sam", "매트릭 만으로는\n우선 엎그레이드를", true);
+    added.html_text = "<body>매트릭 만으로는\n우선 엎그레이드를</body>".into();
+    apply(&mut app, vec![Message::CommentAdded("t1".into(), Ok(added))]);
+    assert!(!app.rich.contains_key("story:s3"));
+    let _ = app.update(Message::StoryEditStart("t1".into(), "s3".into()));
+    assert_eq!(app.story_edit.as_ref().expect("newly added plain comment editable").gid, "s3");
+    app.story_edit = None;
+    // 글자 그대로의 * 가 있는 평문 댓글도 plain_only 로 앱에서 안전하게 수정·저장된다(기울임 변환 안 함)
     app.details.get_mut("t1").unwrap().stories[0].text = "2 * 3 * 4".into();
     let _ = app.update(Message::StoryEditStart("t1".into(), "s1".into()));
-    assert!(app.story_edit.is_none());
+    assert!(app.story_edit.as_ref().is_some_and(|e| e.plain_only));
+    app.story_edit.as_mut().unwrap().content = iced::widget::text_editor::Content::with_text("2 * 3 * 5");
+    let _ = app.update(Message::StoryEditSave);
+    assert!(app.story_edit.is_none() && !app.rich.contains_key("story:s1") && app.details["t1"].stories[0].text == "2 * 3 * 5");
+    // 표·이미지처럼 표시 문법으로 되돌릴 수 없는 리치 댓글만 웹으로 열고 토스트로 알린다
+    let mut img = story("s4", "Sam", "img", true);
+    img.html_text = "<body><img src=\"https://x/a.png\"/></body>".into();
+    apply(&mut app, vec![Message::CommentAdded("t1".into(), Ok(img))]);
+    let _ = app.update(Message::StoryEditStart("t1".into(), "s4".into()));
+    assert!(app.story_edit.is_none() && app.toast.is_some());
 }
 
 #[test]
@@ -1539,3 +1762,980 @@ fn comment_hover_from_real_cursor() {
     let msgs: Vec<Message> = ui.into_messages().collect();
     assert!(msgs.iter().any(|m| matches!(m, Message::StoryHover(k, true) if k == "s1")), "got {msgs:?}");
 }
+
+#[test]
+fn custom_status_dropdown_and_project_custom_field_columns() {
+    use crate::ipc::{CustomField, CustomStatus, CustomStatusOption, EnumOption};
+    let mut app = fixture();
+    let cf = CustomField {
+        gid: "cf1".into(),
+        name: "Priority".into(),
+        kind: "enum".into(),
+        display_value: Some("High".into()),
+        enum_color: Some("red".into()),
+        enum_value_gid: Some("e1".into()),
+        enum_options: vec![
+            EnumOption { gid: "e1".into(), name: "High".into(), color: Some("red".into()), enabled: true },
+            EnumOption { gid: "e2".into(), name: "Low".into(), color: Some("green".into()), enabled: true },
+        ],
+        enabled: true,
+        ..Default::default()
+    };
+    let mut t = row("t1", "Bug fix");
+    t.custom_status = Some(CustomStatus { gid: "st1".into(), name: "In Progress".into(), color: "yellow".into(), abbr: "P".into() });
+    t.custom_fields = vec![cf.clone()];
+    app.projects.insert(
+        "p1".into(),
+        TaskList {
+            gid: "p1".into(),
+            name: "APM".into(),
+            sections: vec![Ref { gid: "s1".into(), name: "Active".into() }],
+            tasks: vec![t.clone()],
+            custom_field_settings: vec![cf],
+            default_custom_type: Some(Ref { gid: "ct1".into(), name: "Jira".into() }),
+            ..Default::default()
+        },
+    );
+    let _ = app.update(Message::Navigate(Page::Project { gid: "p1".into(), name: "APM".into() }));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Priority").is_ok(), "project custom field column header");
+        assert!(ui.find("High").is_ok(), "project custom field cell value");
+        assert!(ui.find("Add Jira").is_ok(), "default custom type button label");
+    }
+    // 패널에서 커스텀 상태 드롭다운 열기 → 상태 변경
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let mut d = TaskDetail { row: t, ..Default::default() };
+    d.custom_status_options = vec![
+        CustomStatusOption { gid: "st1".into(), name: "In Progress".into(), color: "yellow".into(), abbr: "P".into() },
+        CustomStatusOption { gid: "st2".into(), name: "Resolved".into(), color: "green".into(), abbr: "R".into() },
+    ];
+    let _ = app.update(Message::TaskLoaded("t1".into(), Ok(d)));
+    click(&mut app, "In Progress");
+    assert!(app.custom_status_menu);
+    click(&mut app, "Resolved");
+    assert!(!app.custom_status_menu);
+    assert_eq!(app.details["t1"].row.custom_status.as_ref().map(|s| s.name.as_str()), Some("Resolved"));
+}
+
+#[test]
+fn project_overview_and_settings_shortcuts_modals() {
+    use crate::ipc::{ProjectBrief, ProjectOverview, StatusUpdate, UserRef};
+    let mut app = fixture();
+    app.projects.insert("p1".into(), TaskList { gid: "p1".into(), name: "APM".into(), ..Default::default() });
+    app.project_overviews.insert(
+        "p1".into(),
+        ProjectOverview {
+            gid: "p1".into(),
+            name: "APM".into(),
+            owner: Some(UserRef { gid: "me".into(), name: "Sam".into(), photo: None }),
+            brief: Some(ProjectBrief { text: "Core observability roadmap".into(), ..Default::default() }),
+            status_updates: vec![StatusUpdate { status_type: "on_track".into(), title: "Week 47 update".into(), ..Default::default() }],
+            ..Default::default()
+        },
+    );
+    let _ = app.update(Message::Navigate(Page::Project { gid: "p1".into(), name: "APM".into() }));
+    click(&mut app, "Overview");
+    assert_eq!(app.tab().mode, crate::ListMode::Overview);
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Core observability roadmap").is_ok());
+        assert!(ui.find("Week 47 update").is_ok());
+    }
+    // 인앱 설정·단축키 모달
+    let _ = app.update(Message::ToggleSettings(true));
+    assert!(app.settings_open);
+    click(&mut app, "Dark");
+    assert!(app.pal.dark);
+    click(&mut app, "Keyboard shortcuts");
+    assert!(app.shortcuts_open && !app.settings_open);
+    key(&mut app, Key::Named(Named::Escape), keyboard::Modifiers::empty());
+    assert!(!app.shortcuts_open);
+}
+
+#[test]
+fn due_picker_start_date_and_time_preset() {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenDuePicker("t1".into(), crate::picker::Anchor::Row));
+    let _ = app.update(Message::DuePickerMode(true));
+    let _ = app.update(Message::SetStartDate("t1".into(), Some("2026-11-20".into())));
+    assert_eq!(app.find_row("t1").unwrap().start_on.as_deref(), Some("2026-11-20"));
+    let _ = app.update(Message::SetDue("t1".into(), Some("2026-11-25".into())));
+    let _ = app.update(Message::OpenDuePicker("t1".into(), crate::picker::Anchor::Row));
+    let _ = app.update(Message::DueTimePreset("t1".into(), "15:00"));
+    assert!(app.find_row("t1").unwrap().due_at.is_some());
+}
+
+#[test]
+fn rename_outside_click_commits_and_exits_without_new_row() {
+    let mut app = fixture();
+    let _ = app.update(Message::StartRename("t1".into()));
+    assert!(app.renaming.is_some());
+    // 입력창 내부 클릭(포커스 유지)은 편집 상태를 유지한다
+    let _ = app.update(Message::RenameFocusChecked(true));
+    assert!(app.renaming.is_some());
+    // 이름 변경 후 외부 클릭(포커스 해제) 시 저장·편집 해제하되 아래에 새 작업 줄은 열지 않는다
+    let _ = app.update(Message::RenameEdited("Write spec v3".into()));
+    let _ = app.update(Message::RenameFocusChecked(false));
+    assert!(app.renaming.is_none());
+    assert_eq!(app.find_row("t1").unwrap().name, "Write spec v3");
+    assert!(app.adding.is_none(), "outside click must not open a new task row");
+    // 변경 없이 외부 클릭해도 편집이 깔끔히 해제된다
+    let _ = app.update(Message::StartRename("t1".into()));
+    let _ = app.update(Message::RenameFocusChecked(false));
+    assert!(app.renaming.is_none());
+    assert_eq!(app.find_row("t1").unwrap().name, "Write spec v3");
+}
+
+#[test]
+fn section_rename_outside_click_exits_and_saves_when_changed() {
+    let mut app = fixture();
+    let _ = app.update(Message::StartRenameSection("s1".into()));
+    assert!(app.renaming_section.is_some());
+    let _ = app.update(Message::SectionRenameFocusChecked(true));
+    assert!(app.renaming_section.is_some());
+    let _ = app.update(Message::SectionRenameEdited("In progress".into()));
+    let _ = app.update(Message::SectionRenameFocusChecked(false));
+    assert!(app.renaming_section.is_none());
+    assert_eq!(app.my_tasks.as_ref().unwrap().sections[0].name, "In progress");
+}
+
+#[test]
+fn assignee_picker_arrow_keys_navigate_popup_not_task_list() {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let _ = app.update(Message::OpenAssigneePicker("t1".into()));
+    app.assignee_picker.as_mut().unwrap().results = Some(vec![
+        crate::ipc::TypeaheadUser { gid: "u1".into(), name: "Aiden".into(), email: Some("aiden@example.com".into()), photo: None },
+        crate::ipc::TypeaheadUser { gid: "u2".into(), name: "David".into(), email: Some("david@example.com".into()), photo: None },
+    ]);
+    // 아래 방향키를 눌러도 좌측 태스크 목록 선택(t1)과 패널이 이동하지 않고 피커 내부 항목만 이동한다
+    key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::empty());
+    assert_eq!(app.tab().selected.as_deref(), Some("t1"));
+    assert_eq!(app.tab().pane.as_deref(), Some("t1"));
+    assert_eq!(app.assignee_picker.as_ref().unwrap().selected, 1);
+    // Enter 로 선택된 담당자(David)가 바로 배정된다
+    let _ = app.update(Message::AssigneeSubmit);
+    assert!(app.assignee_picker.is_none());
+    assert_eq!(app.find_row("t1").unwrap().assignee.as_ref().map(|u| u.gid.as_str()), Some("u2"));
+}
+
+#[test]
+fn pane_picker_arrow_keys_do_not_move_task_list() {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let detail = TaskDetail { row: row("t1", "Write spec"), ..Default::default() };
+    let _ = app.update(Message::TaskLoaded("t1".into(), Ok(detail)));
+    let _ = app.update(Message::OpenPanePicker(crate::PickKind::Projects));
+    let res = crate::ipc::Typeahead {
+        projects: vec![
+            crate::ipc::ProjectRef { gid: "p1".into(), name: "Alpha".into(), color: None, icon: None },
+            crate::ipc::ProjectRef { gid: "p2".into(), name: "Beta".into(), color: None, icon: None },
+        ],
+        ..Default::default()
+    };
+    let _ = app.update(Message::PanePickerResults(app.pane_picker.as_ref().unwrap().seq_for_test(), Ok(res)));
+    key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::empty());
+    assert_eq!(app.tab().selected.as_deref(), Some("t1"));
+    assert_eq!(app.tab().pane.as_deref(), Some("t1"));
+    assert_eq!(app.pane_picker.as_ref().unwrap().selected, 1);
+}
+
+fn assert_scroll_preserved_on_pane_toggle(app: &mut App, anchor_label: &str, scroll_over_label: &str, task_gid: &str) {
+    use iced_test::core::{Event, Font, Size, clipboard, mouse, renderer::Headless, widget};
+    use iced_test::futures::futures::executor;
+    use iced_test::renderer::Renderer;
+    use iced_test::runtime::{UserInterface, user_interface};
+    use iced_test::selector::Selector;
+
+    let size = Size::new(1920.0, 900.0);
+    app.width = size.width;
+    let mut renderer = executor::block_on(Renderer::new(
+        Font::with_name("Fira Sans"),
+        iced::Settings::default().default_text_size,
+        std::env::var("ICED_TEST_BACKEND").ok().as_deref(),
+    ))
+    .expect("headless renderer");
+
+    let find_box = |ui: &mut UserInterface<'_, Message, iced::Theme, Renderer>, renderer: &Renderer, label: &str| {
+        use widget::Operation;
+        let mut op = Selector::find(label);
+        ui.operate(renderer, &mut widget::operation::black_box(&mut op));
+        match op.finish() {
+            widget::operation::Outcome::Some(Some(found)) => found.visible_bounds().expect("visible bounds"),
+            _ => panic!("selector not found: {label}"),
+        }
+    };
+
+    let mut ui = UserInterface::build(shell::view(app), size, user_interface::Cache::default(), &mut renderer);
+    let y_before = find_box(&mut ui, &renderer, anchor_label).y;
+    let cursor_pos = find_box(&mut ui, &renderer, scroll_over_label).center();
+
+    // 좌측 목록을 아래로 스크롤한다
+    let mut msgs = Vec::new();
+    let mut clip = clipboard::Null;
+    let _ = ui.update(
+        &[Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -320.0 } })],
+        mouse::Cursor::Available(cursor_pos),
+        &mut renderer,
+        &mut clip,
+        &mut msgs,
+    );
+    let cache = ui.into_cache();
+    let mut ui = UserInterface::build(shell::view(app), size, cache, &mut renderer);
+    let y_scrolled = find_box(&mut ui, &renderer, anchor_label).y;
+    assert!(y_scrolled < y_before - 100.0, "expected scroll down: before={y_before}, scrolled={y_scrolled}");
+
+    // 닫혀 있던 우측 상세 패널을 열어도 좌측 목록 스크롤 위치가 최상단으로 초기화되지 않는다
+    let cache = ui.into_cache();
+    let _ = app.update(Message::OpenTask(task_gid.into()));
+    let mut ui = UserInterface::build(shell::view(app), size, cache, &mut renderer);
+    let y_opened = find_box(&mut ui, &renderer, anchor_label).y;
+    assert!((y_opened - y_scrolled).abs() < 1.0, "opening pane reset scroll: scrolled={y_scrolled}, opened={y_opened}");
+
+    // 우측 상세 패널을 다시 닫아도 스크롤 위치가 유지된다
+    let cache = ui.into_cache();
+    let _ = app.update(Message::ClosePane);
+    let mut ui = UserInterface::build(shell::view(app), size, cache, &mut renderer);
+    let y_closed = find_box(&mut ui, &renderer, anchor_label).y;
+    assert!((y_closed - y_scrolled).abs() < 1.0, "closing pane reset scroll: scrolled={y_scrolled}, closed={y_closed}");
+}
+
+#[test]
+fn opening_and_closing_pane_preserves_list_scroll() {
+    let mut app = fixture();
+    app.my_tasks.as_mut().unwrap().tasks = (0..40).map(|i| row(&format!("t{i:02}"), &format!("Task {i:02}"))).collect();
+    assert_scroll_preserved_on_pane_toggle(&mut app, "Task 12", "Task 05", "t12");
+
+    // 프로젝트 목록(커스텀 필드·narrow 전환 포함)에서도 동일하게 스크롤 위치가 유지된다
+    let mut app = fixture();
+    let _ = app.update(Message::Navigate(Page::Project { gid: "p1".into(), name: "Proj".into() }));
+    app.projects.insert(
+        "p1".into(),
+        TaskList {
+            gid: "p1".into(),
+            name: "Proj".into(),
+            sections: vec![Ref { gid: "s1".into(), name: "Sec".into() }],
+            tasks: (0..40).map(|i| row(&format!("pt{i:02}"), &format!("Proj task {i:02}"))).collect(),
+            ..Default::default()
+        },
+    );
+    assert_scroll_preserved_on_pane_toggle(&mut app, "Proj task 12", "Proj task 05", "pt12");
+}
+
+#[test]
+fn opening_and_closing_pane_preserves_inbox_scroll() {
+    let mut app = fixture();
+    let _ = app.update(Message::Navigate(Page::Inbox));
+    app.inbox = Some(
+        (0..25)
+            .map(|i| crate::ipc::Notification {
+                gid: format!("n{i:02}"),
+                created_at: "2026-11-25T09:00:00Z".into(),
+                story_text: format!("Inbox item {i:02}"),
+                work_objects: vec![crate::ipc::WorkObject {
+                    gid: format!("t{i:02}"),
+                    name: format!("Inbox task {i:02}"),
+                    resource_type: "task".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .collect(),
+    );
+    assert_scroll_preserved_on_pane_toggle(&mut app, "Inbox task 06", "Inbox task 02", "t06");
+}
+
+#[test]
+fn comment_composer_keeps_focus_across_active_transitions() {
+    use iced::advanced::widget;
+    use iced::{Event, Font, Size, mouse};
+    use iced_test::core::clipboard;
+    use iced_test::core::renderer::Headless as _;
+    use iced_test::futures::futures::executor;
+    use iced_test::renderer::Renderer;
+    use iced_test::runtime::{UserInterface, user_interface};
+    use iced_test::selector::Selector;
+
+    let mut app = with_pane("default_task");
+    let size = Size::new(1600.0, 1000.0);
+    app.width = size.width;
+    let mut renderer = executor::block_on(Renderer::new(
+        Font::with_name("Fira Sans"),
+        iced::Settings::default().default_text_size,
+        std::env::var("ICED_TEST_BACKEND").ok().as_deref(),
+    ))
+    .expect("headless renderer");
+
+    let is_focused = |ui: &mut UserInterface<'_, Message, iced::Theme, Renderer>, renderer: &Renderer| {
+        use widget::Operation;
+        let mut op = iced::advanced::widget::operation::focusable::is_focused(widget::Id::new(pane::COMMENT_ID));
+        ui.operate(renderer, &mut widget::operation::black_box(&mut op));
+        match op.finish() {
+            widget::operation::Outcome::Some(v) => v,
+            other => panic!("unexpected is_focused outcome: {other:?}"),
+        }
+    };
+
+    let find_comment = |ui: &mut UserInterface<'_, Message, iced::Theme, Renderer>, renderer: &Renderer| {
+        use widget::Operation;
+        let mut op = Selector::find(widget::Id::new(pane::COMMENT_ID));
+        ui.operate(renderer, &mut widget::operation::black_box(&mut op));
+        match op.finish() {
+            widget::operation::Outcome::Some(Some(found)) => found.visible_bounds().expect("comment bounds"),
+            _ => panic!("comment editor not found"),
+        }
+    };
+
+    let mut clip = clipboard::Null;
+    let mut ui = UserInterface::build(shell::view(&app), size, user_interface::Cache::default(), &mut renderer);
+    let pos = find_comment(&mut ui, &renderer).center();
+
+    // 1. 댓글 입력창 클릭 → 포커스 획득
+    let mut msgs = Vec::new();
+    let _ = ui.update(
+        &[
+            Event::Mouse(mouse::Event::CursorMoved { position: pos }),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+        mouse::Cursor::Available(pos),
+        &mut renderer,
+        &mut clip,
+        &mut msgs,
+    );
+    let cache = ui.into_cache();
+    apply(&mut app, msgs);
+    let mut ui = UserInterface::build(shell::view(&app), size, cache, &mut renderer);
+    assert!(is_focused(&mut ui, &renderer), "clicked comment editor must be focused");
+
+    let press_char = |ch: &str, code: keyboard::key::Code| {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Character(ch.into()),
+            modified_key: Key::Character(ch.into()),
+            physical_key: keyboard::key::Physical::Code(code),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: Some(ch.into()),
+            repeat: false,
+        })
+    };
+    let press_bs = || {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Backspace),
+            modified_key: Key::Named(Named::Backspace),
+            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Backspace),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })
+    };
+
+    // 2. 첫 글자 'd' 입력 (active: false -> true) 후 재빌드해도 포커스 유지, 클릭 없이 'f' 연속 입력 가능
+    let mut msgs = Vec::new();
+    let _ = ui.update(&[press_char("d", keyboard::key::Code::KeyD)], mouse::Cursor::Available(pos), &mut renderer, &mut clip, &mut msgs);
+    let cache = ui.into_cache();
+    apply(&mut app, msgs);
+    assert_eq!(app.draft.as_ref().unwrap().comment.text().trim_end(), "d");
+    let mut ui = UserInterface::build(shell::view(&app), size, cache, &mut renderer);
+    assert!(is_focused(&mut ui, &renderer), "comment editor lost focus after typing first char 'd'");
+
+    let mut msgs = Vec::new();
+    let _ = ui.update(&[press_char("f", keyboard::key::Code::KeyF)], mouse::Cursor::Available(pos), &mut renderer, &mut clip, &mut msgs);
+    let cache = ui.into_cache();
+    apply(&mut app, msgs);
+    assert_eq!(app.draft.as_ref().unwrap().comment.text().trim_end(), "df");
+    let mut ui = UserInterface::build(shell::view(&app), size, cache, &mut renderer);
+    assert!(is_focused(&mut ui, &renderer), "comment editor lost focus after second char 'f'");
+
+    // 3. 백스페이스로 모두 제거 (active: true -> false) 후 재빌드해도 포커스 유지, 클릭 없이 바로 재입력 가능
+    for expected in ["d", ""] {
+        let mut msgs = Vec::new();
+        let _ = ui.update(&[press_bs()], mouse::Cursor::Available(pos), &mut renderer, &mut clip, &mut msgs);
+        let cache = ui.into_cache();
+        apply(&mut app, msgs);
+        assert_eq!(app.draft.as_ref().unwrap().comment.text().trim_end(), expected);
+        ui = UserInterface::build(shell::view(&app), size, cache, &mut renderer);
+        assert!(is_focused(&mut ui, &renderer), "comment editor lost focus after Backspace (remaining={expected:?})");
+    }
+
+    let mut msgs = Vec::new();
+    let _ = ui.update(&[press_char("a", keyboard::key::Code::KeyA)], mouse::Cursor::Available(pos), &mut renderer, &mut clip, &mut msgs);
+    let cache = ui.into_cache();
+    apply(&mut app, msgs);
+    assert_eq!(app.draft.as_ref().unwrap().comment.text().trim_end(), "a");
+    let mut ui = UserInterface::build(shell::view(&app), size, cache, &mut renderer);
+    assert!(is_focused(&mut ui, &renderer), "comment editor lost focus after re-typing 'a'");
+}
+
+#[test]
+fn story_menu_stop_notifications_in_app_and_fallback() {
+    let mut app = comments_app();
+    app.me = Some(crate::ipc::Me { gid: "u1".into(), name: "Me".into(), ..Default::default() });
+    if let Some(d) = app.details.get_mut("t1") {
+        d.row.followers = vec![
+            crate::ipc::UserRef { gid: "u1".into(), name: "Me".into(), photo: None },
+            crate::ipc::UserRef { gid: "u2".into(), name: "Bob".into(), photo: None },
+        ];
+    }
+    apply(&mut app, vec![Message::StoryHover("s1".into(), true), Message::StoryMenu(Some("s1".into()))]);
+    let msgs = clicks(&app, "Stop notifications");
+    assert!(msgs.iter().any(|m| matches!(m, Message::StopNotifications(t) if t == "t1")), "got {msgs:?}");
+    apply(&mut app, msgs);
+    assert!(app.story_menu.is_none());
+    assert_eq!(app.details["t1"].row.followers.len(), 1);
+    assert_eq!(app.details["t1"].row.followers[0].gid, "u2");
+    assert_eq!(app.toast.as_deref(), Some("Stopped notifications for this task"));
+
+    // 한국어 토스트 확인
+    app.lang = crate::i18n::Lang::Ko;
+    let _ = app.update(Message::StopNotifications("t1".into()));
+    assert_eq!(app.toast.as_deref(), Some("이 작업의 알림을 껐습니다"));
+
+    // app.me 가 없으면 기존 OpenUrl 폴백
+    app.me = None;
+    apply(&mut app, vec![Message::StoryHover("s1".into(), true), Message::StoryMenu(Some("s1".into()))]);
+    let msgs = clicks(&app, "알림 끄기");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenUrl(u) if u.ends_with("/s1"))), "got {msgs:?}");
+}
+
+#[test]
+fn pane_attachment_asana_opens_locally_and_external_falls_back() {
+    let mut app = with_pane("default_task");
+    if let Some(d) = app.details.get_mut("t1") {
+        d.attachments = vec![
+            crate::ipc::Attachment { gid: "a1".into(), name: "spec.txt".into(), host: "asana".into(), view_url: "https://app.asana.com/0/0".into(), size: 1024, ..Default::default() },
+            crate::ipc::Attachment { gid: "a2".into(), name: "slides.txt".into(), host: "dropbox".into(), view_url: "https://app.asana.com/0/1".into(), size: 0, ..Default::default() },
+        ];
+    }
+    let msgs = press(&app, "spec.txt");
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::OpenAttachment(g, n, u) if g == "a1" && n == "spec.txt" && u == "https://app.asana.com/0/0")),
+        "got {msgs:?}"
+    );
+    let msgs = press(&app, "slides.txt");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenUrl(u) if u == "https://app.asana.com/0/1")), "got {msgs:?}");
+
+    // 실패 시 브라우저 폴백 및 파일명 정제 확인
+    let _ = app.update(Message::AttachmentOpened("https://app.asana.com/0/0".into(), Err("422".into())));
+    let safe = crate::ipc::sanitize_attachment_name("a/b/spec.txt");
+    assert!(!safe.contains('/') && !safe.contains(".."), "unsafe={safe:?}");
+}
+
+#[test]
+fn new_project_dialog_entry_points_and_submit() {
+    let mut app = fixture();
+    app.sidebar.teams = vec![
+        crate::ipc::Ref { gid: "tm1".into(), name: "Product".into() },
+        crate::ipc::Ref { gid: "tm2".into(), name: "Marketing".into() },
+    ];
+
+    // 1. Create > Project 진입점
+    let _ = app.update(Message::ShellMenu(Some(crate::ShellMenu::Create)));
+    let msgs = clicks(&app, "Project");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenDialog(crate::dialogs::Kind::NewProject, g) if g.is_empty())), "got {msgs:?}");
+
+    // 2. 사이드바 Work + > New project 진입점
+    let _ = app.update(Message::ShellMenu(Some(crate::ShellMenu::WorkPlus)));
+    let msgs = clicks(&app, "New project");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenDialog(crate::dialogs::Kind::NewProject, g) if g.is_empty())), "got {msgs:?}");
+
+    // 3. 홈 Create project 진입점 (열려 있던 사이드바 메뉴를 닫고 이동)
+    let _ = app.update(Message::ShellMenu(None));
+    let _ = app.update(Message::Navigate(Page::Home));
+    let msgs = clicks(&app, "Create project");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenDialog(crate::dialogs::Kind::NewProject, g) if g.is_empty())), "got {msgs:?}");
+
+    // 4. 다이얼로그 열기: 첫 팀이 기본 선택되어야 한다
+    let _ = app.update(Message::OpenDialog(crate::dialogs::Kind::NewProject, String::new()));
+    let d = app.dialog.as_ref().expect("dialog should be open");
+    assert_eq!(d.kind, crate::dialogs::Kind::NewProject);
+    assert_eq!(d.team_gid.as_deref(), Some("tm1"));
+    assert_eq!(d.default_view, "list");
+    assert_eq!(d.privacy, "public_to_workspace");
+
+    // 5. 입력값 변경(이름·팀·기본 보기·공개 범위)
+    let _ = app.update(Message::DialogName("Q1 Roadmap".into()));
+    let _ = app.update(Message::DialogTeam("tm2".into()));
+    let _ = app.update(Message::DialogDefaultView("board"));
+    let _ = app.update(Message::DialogPrivacy("private_to_team"));
+    let d = app.dialog.as_ref().unwrap();
+    assert_eq!(d.name, "Q1 Roadmap");
+    assert_eq!(d.team_gid.as_deref(), Some("tm2"));
+    assert_eq!(d.default_view, "board");
+    assert_eq!(d.privacy, "private_to_team");
+
+    // 6. 생성 완료 → 다이얼로그 닫힘 + 새 프로젝트 페이지 이동 + 기본 보기 적용
+    let _ = app.update(Message::DialogDone(Ok(Some(crate::ipc::Ref { gid: "p99".into(), name: "Q1 Roadmap".into() }))));
+    assert!(app.dialog.is_none());
+    assert_eq!(app.tab().page, Page::Project { gid: "p99".into(), name: "Q1 Roadmap".into() });
+    assert_eq!(app.tab().mode, crate::ListMode::Board);
+}
+
+#[test]
+fn projects_page_navigation_filter_and_open() {
+    let mut app = fixture();
+
+    // 1. 사이드바 Projects 클릭 → Page::Projects
+    let msgs = clicks(&app, "Projects");
+    assert!(msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Projects))), "got {msgs:?}");
+
+    // 2. 홈 Browse projects 클릭 → Page::Projects
+    let _ = app.update(Message::Navigate(Page::Home));
+    let msgs = clicks(&app, "Browse projects");
+    assert!(msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Projects))), "got {msgs:?}");
+
+    // 3. Page::Projects 이동 및 프로젝트 목록 로드
+    let _ = app.update(Message::Navigate(Page::Projects));
+    let _ = app.update(Message::ProjectsListLoaded(Ok(vec![
+        crate::ipc::ProjectSummary {
+            gid: "p1".into(),
+            name: "Website relaunch".into(),
+            color: Some("dark-blue".into()),
+            icon: Some("rocket".into()),
+            owner: Some(crate::ipc::UserRef { gid: "u2".into(), name: "Jordan Lee".into(), photo: None }),
+            team: Some(crate::ipc::Ref { gid: "tm1".into(), name: "Product".into() }),
+            privacy_setting: "public_to_workspace".into(),
+            modified_at: "2026-11-26T00:00:00Z".into(),
+            status: Some(crate::ipc::ProjectStatus { status_type: "on_track".into(), title: "Weekly".into() }),
+        },
+        crate::ipc::ProjectSummary {
+            gid: "p2".into(),
+            name: "Mobile app v2".into(),
+            color: Some("dark-green".into()),
+            icon: Some("bug".into()),
+            owner: Some(crate::ipc::UserRef { gid: "u3".into(), name: "Priya Patel".into(), photo: None }),
+            team: Some(crate::ipc::Ref { gid: "tm2".into(), name: "Marketing".into() }),
+            privacy_setting: "private_to_team".into(),
+            modified_at: "2026-11-25T00:00:00Z".into(),
+            status: Some(crate::ipc::ProjectStatus { status_type: "at_risk".into(), title: "Blocked".into() }),
+        },
+    ])));
+
+    // 헤더의 New project 버튼 → NewProject 다이얼로그
+    let msgs = clicks(&app, "New project");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenDialog(crate::dialogs::Kind::NewProject, g) if g.is_empty())), "got {msgs:?}");
+
+    // 필터 입력 시 일치 항목만 남고 클릭하면 해당 프로젝트로 이동
+    let _ = app.update(Message::ProjectsFilter("mobile".into()));
+    let msgs = clicks(&app, "Mobile app v2");
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Project { gid, name }) if gid == "p2" && name == "Mobile app v2")),
+        "got {msgs:?}"
+    );
+    let mut ui = sim(&app);
+    assert!(ui.find("Website relaunch").is_err(), "filtered-out project should not be visible");
+}
+
+#[test]
+fn portfolios_page_and_portfolio_detail_flow() {
+    let mut app = fixture();
+    app.sidebar.portfolios = vec![crate::ipc::ProjectRef {
+        gid: "pf1".into(),
+        name: "Product Roadmap".into(),
+        color: Some("dark-purple".into()),
+        icon: None,
+    }];
+    app.sidebar.projects = vec![
+        crate::ipc::ProjectRef { gid: "p1".into(), name: "Website relaunch".into(), color: Some("dark-blue".into()), icon: Some("rocket".into()) },
+        crate::ipc::ProjectRef { gid: "p2".into(), name: "Mobile app v2".into(), color: Some("dark-green".into()), icon: Some("bug".into()) },
+    ];
+
+    // 1. 사이드바 Portfolios 클릭 → Page::Portfolios
+    let msgs = clicks(&app, "Portfolios");
+    assert!(msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Portfolios))), "got {msgs:?}");
+
+    // 2. 사이드바 개별 포트폴리오 클릭 → Page::Portfolio
+    let msgs = clicks(&app, "Product Roadmap");
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Portfolio { gid, name }) if gid == "pf1" && name == "Product Roadmap")),
+        "got {msgs:?}"
+    );
+
+    // 3. Page::Portfolios 목록 로드·새 포트폴리오 다이얼로그·행 클릭 이동
+    let _ = app.update(Message::Navigate(Page::Portfolios));
+    let _ = app.update(Message::PortfoliosListLoaded(Ok(vec![
+        crate::ipc::PortfolioRef { gid: "pf1".into(), name: "Product Roadmap".into(), color: Some("dark-purple".into()) },
+        crate::ipc::PortfolioRef { gid: "pf2".into(), name: "Shared Q4".into(), color: Some("dark-teal".into()) },
+    ])));
+    let msgs = clicks(&app, "New portfolio");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenDialog(crate::dialogs::Kind::NewPortfolio, g) if g.is_empty())), "got {msgs:?}");
+    let msgs = clicks(&app, "Shared Q4");
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Portfolio { gid, name }) if gid == "pf2" && name == "Shared Q4")),
+        "got {msgs:?}"
+    );
+
+    // 4. Page::Portfolios 402 오류 시 안내 및 브라우저 열기 버튼
+    let _ = app.update(Message::PortfoliosListLoaded(Err("402 Payment Required".into())));
+    let msgs = clicks(&app, "Open in browser");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenUrl(u) if u.ends_with("/portfolios"))), "got {msgs:?}");
+
+    // 5. Page::Portfolio 상세 로드·항목 클릭(프로젝트/하위 포트폴리오)·프로젝트 추가 드롭다운
+    let _ = app.update(Message::Navigate(Page::Portfolio { gid: "pf1".into(), name: "Product Roadmap".into() }));
+    let _ = app.update(Message::PortfolioDetailLoaded(
+        "pf1".into(),
+        Ok(crate::ipc::PortfolioDetail {
+            gid: "pf1".into(),
+            name: "Product Roadmap".into(),
+            color: Some("dark-purple".into()),
+            permalink_url: String::new(),
+            owner: Some(crate::ipc::UserRef { gid: "u1".into(), name: "Alex Morgan".into(), photo: None }),
+            status: Some(crate::ipc::ProjectStatus { status_type: "on_track".into(), title: "Good".into() }),
+            items: vec![
+                crate::ipc::PortfolioItem {
+                    gid: "p1".into(),
+                    name: "Website relaunch".into(),
+                    resource_type: "project".into(),
+                    color: Some("dark-blue".into()),
+                    icon: Some("rocket".into()),
+                    owner: Some(crate::ipc::UserRef { gid: "u2".into(), name: "Jordan Lee".into(), photo: None }),
+                    due_on: Some("2026-12-31".into()),
+                    status: Some(crate::ipc::ProjectStatus { status_type: "at_risk".into(), title: "Tight".into() }),
+                },
+                crate::ipc::PortfolioItem {
+                    gid: "pf9".into(),
+                    name: "Sub Portfolio".into(),
+                    resource_type: "portfolio".into(),
+                    color: Some("dark-orange".into()),
+                    ..Default::default()
+                },
+            ],
+        }),
+    ));
+
+    // 프로젝트 항목 클릭 → Page::Project, 포트폴리오 항목 클릭 → Page::Portfolio
+    let msgs = clicks(&app, "Website relaunch");
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Project { gid, name }) if gid == "p1" && name == "Website relaunch")),
+        "got {msgs:?}"
+    );
+    let msgs = clicks(&app, "Sub Portfolio");
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Portfolio { gid, name }) if gid == "pf9" && name == "Sub Portfolio")),
+        "got {msgs:?}"
+    );
+
+    // + Add project 드롭다운: 사이드바와 텍스트 충돌을 피하려고 사이드바를 접고 후보(p2)를 클릭해 PortfolioAddItem 확인
+    app.sidebar_open = false;
+    let _ = app.update(Message::PortfolioAddMenu(true));
+    let msgs = clicks(&app, "Mobile app v2");
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::PortfolioAddItem(pf, proj) if pf == "pf1" && proj == "p2")),
+        "got {msgs:?}"
+    );
+    app.sidebar_open = true;
+
+    // 6. 상세 403 오류 시 브라우저 열기 버튼 표시
+    let _ = app.update(Message::PortfolioDetailLoaded("pf1".into(), Err("403 Forbidden".into())));
+    let msgs = clicks(&app, "Open in browser");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenUrl(u) if u.contains("pf1"))), "got {msgs:?}");
+}
+
+#[test]
+fn team_overview_create_team_and_invite_dialogs() {
+    let mut app = fixture();
+    app.sidebar.teams = vec![
+        crate::ipc::Ref { gid: "tm1".into(), name: "Product".into() },
+        crate::ipc::Ref { gid: "tm2".into(), name: "Marketing".into() },
+    ];
+
+    // 1. Create 메뉴 > Team / Invite → 인앱 다이얼로그
+    let _ = app.update(Message::ShellMenu(Some(crate::ShellMenu::Create)));
+    let msgs = clicks(&app, "Team");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenDialog(crate::dialogs::Kind::NewTeam, g) if g.is_empty())), "got {msgs:?}");
+    let msgs = clicks(&app, "Invite");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenDialog(crate::dialogs::Kind::Invite, g) if g.is_empty())), "got {msgs:?}");
+
+    // 2. 프로필 메뉴 > Invite people → 인앱 Invite 다이얼로그
+    let _ = app.update(Message::ShellMenu(Some(crate::ShellMenu::Profile)));
+    let msgs = clicks(&app, "Invite people");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenDialog(crate::dialogs::Kind::Invite, g) if g.is_empty())), "got {msgs:?}");
+    let _ = app.update(Message::ShellMenu(None));
+
+    // 3. 사이드바 팀 클릭 → Page::Team 이동
+    let msgs = clicks(&app, "Product");
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Team { gid, name }) if gid == "tm1" && name == "Product")),
+        "got {msgs:?}"
+    );
+
+    // 4. Page::Team 로드·공개 범위 배지·멤버·프로젝트·버튼 동작
+    let _ = app.update(Message::Navigate(Page::Team { gid: "tm1".into(), name: "Product".into() }));
+    let _ = app.update(Message::TeamDetailLoaded(
+        "tm1".into(),
+        Ok(crate::ipc::TeamDetail {
+            gid: "tm1".into(),
+            name: "Product".into(),
+            description: "Core product team".into(),
+            html_description: "<body>Core product team</body>".into(),
+            visibility: "request_to_join".into(),
+            permalink_url: String::new(),
+            members: vec![
+                crate::ipc::UserRef { gid: "u1".into(), name: "Alex Morgan".into(), photo: None },
+                crate::ipc::UserRef { gid: "u2".into(), name: "Jordan Lee".into(), photo: None },
+            ],
+            projects: vec![crate::ipc::ProjectSummary {
+                gid: "p1".into(),
+                name: "Website relaunch".into(),
+                color: Some("dark-blue".into()),
+                icon: Some("rocket".into()),
+                owner: Some(crate::ipc::UserRef { gid: "u2".into(), name: "Jordan Lee".into(), photo: None }),
+                team: Some(crate::ipc::Ref { gid: "tm1".into(), name: "Product".into() }),
+                privacy_setting: "public_to_workspace".into(),
+                modified_at: "2026-11-26T00:00:00Z".into(),
+                status: Some(crate::ipc::ProjectStatus { status_type: "on_track".into(), title: "Good".into() }),
+            }],
+        }),
+    ));
+
+    // + Invite members → 해당 팀이 기본 선택된 Invite 다이얼로그
+    let msgs = clicks(&app, "Invite members");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenDialog(crate::dialogs::Kind::Invite, g) if g == "tm1")), "got {msgs:?}");
+
+    // + New project → 해당 팀이 기본 선택된 NewProject 다이얼로그
+    let msgs = clicks(&app, "New project");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenDialog(crate::dialogs::Kind::NewProject, g) if g == "tm1")), "got {msgs:?}");
+    let _ = app.update(Message::OpenDialog(crate::dialogs::Kind::NewProject, "tm2".into()));
+    assert_eq!(app.dialog.as_ref().and_then(|d| d.team_gid.as_deref()), Some("tm2"));
+    let _ = app.update(Message::DialogClose);
+
+    // 팀 프로젝트 클릭 → Page::Project 이동
+    app.sidebar_open = false;
+    let msgs = clicks(&app, "Website relaunch");
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Project { gid, name }) if gid == "p1" && name == "Website relaunch")),
+        "got {msgs:?}"
+    );
+    app.sidebar_open = true;
+
+    // 5. NewTeam 다이얼로그 열기·공개 범위 변경·완료 후 Page::Team 이동
+    let _ = app.update(Message::OpenDialog(crate::dialogs::Kind::NewTeam, String::new()));
+    assert_eq!(app.dialog.as_ref().map(|d| d.kind), Some(crate::dialogs::Kind::NewTeam));
+    assert_eq!(app.dialog.as_ref().map(|d| d.privacy), Some("public"));
+    let _ = app.update(Message::DialogPrivacy("secret"));
+    assert_eq!(app.dialog.as_ref().map(|d| d.privacy), Some("secret"));
+    let _ = app.update(Message::DialogDone(Ok(Some(crate::ipc::Ref { gid: "tm9".into(), name: "Platform".into() }))));
+    assert!(app.dialog.is_none());
+    assert_eq!(app.tab().page, Page::Team { gid: "tm9".into(), name: "Platform".into() });
+
+    // 6. Invite 다이얼로그: 팀 기본 선택 → 워크스페이스 전체 전환 → 완료 토스트
+    let _ = app.update(Message::OpenDialog(crate::dialogs::Kind::Invite, "tm1".into()));
+    assert_eq!(app.dialog.as_ref().and_then(|d| d.team_gid.as_deref()), Some("tm1"));
+    let _ = app.update(Message::DialogTeam(String::new()));
+    assert_eq!(app.dialog.as_ref().and_then(|d| d.team_gid.as_deref()), None);
+    let _ = app.update(Message::DialogTeam("tm1".into()));
+    assert_eq!(app.dialog.as_ref().and_then(|d| d.team_gid.as_deref()), Some("tm1"));
+    let _ = app.update(Message::DialogDone(Ok(None)));
+    assert!(app.dialog.is_none());
+    assert!(app.toast.is_some());
+}
+
+#[test]
+fn section_duplicate_and_project_csv_import_ui() {
+    let mut app = fixture();
+    app.my_tasks.as_mut().unwrap().gid = "L1".into();
+    let _ = app.update(Message::SectionMenu(Some("s1".into())));
+    let msgs = press(&app, "Duplicate section");
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::DuplicateSection(p, s, n) if p == "L1" && s == "s1" && n == "Recently assigned")),
+        "expected DuplicateSection for my-tasks, got {msgs:?}"
+    );
+    assert!(!msgs.iter().any(|m| matches!(m, Message::OpenUrl(_))), "Duplicate section should not open browser: {msgs:?}");
+
+    let _ = app.update(Message::DuplicateSection("L1".into(), "s1".into(), "Recently assigned".into()));
+    assert!(app.section_menu.is_none());
+    assert_eq!(app.toast.as_deref(), Some("Duplicating section…"));
+
+    let _ = app.update(Message::SectionDuplicated(Ok(crate::ipc::DuplicateSectionResult {
+        section: Ref { gid: "s9".into(), name: "Copy of Today".into() },
+        copied: 3,
+        failed: 0,
+    })));
+    assert_eq!(app.toast.as_deref(), Some("Section duplicated (3 tasks)"));
+
+    app.lang = crate::i18n::Lang::Ko;
+    let _ = app.update(Message::SectionDuplicated(Ok(crate::ipc::DuplicateSectionResult {
+        section: Ref { gid: "s9".into(), name: "Copy of Today".into() },
+        copied: 3,
+        failed: 0,
+    })));
+    assert_eq!(app.toast.as_deref(), Some("섹션을 복제했습니다 (3개 작업)"));
+    app.lang = crate::i18n::Lang::En;
+
+    let _ = app.update(Message::Navigate(Page::Project { gid: "p1".into(), name: "Website".into() }));
+    let _ = app.update(Message::ProjectLoaded(
+        "p1".into(),
+        Ok(TaskList {
+            gid: "p1".into(),
+            name: "Website".into(),
+            sections: vec![Ref { gid: "ps1".into(), name: "Backlog".into() }],
+            tasks: vec![],
+            ..Default::default()
+        }),
+    ));
+    let _ = app.update(Message::SectionMenu(Some("ps1".into())));
+    let msgs = press(&app, "Duplicate section");
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::DuplicateSection(p, s, n) if p == "p1" && s == "ps1" && n == "Backlog")),
+        "expected DuplicateSection for project, got {msgs:?}"
+    );
+    let _ = app.update(Message::SectionMenu(None));
+
+    let _ = app.update(Message::HeaderMenu(true));
+    let msgs = press(&app, "Import");
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::ImportCsv(g) if g == "p1")),
+        "expected ImportCsv for project, got {msgs:?}"
+    );
+    assert!(!msgs.iter().any(|m| matches!(m, Message::OpenUrl(_))), "Import should not open browser: {msgs:?}");
+
+    let _ = app.update(Message::CsvFilePicked("p1".into(), Some("sample.csv".into())));
+    assert_eq!(app.toast.as_deref(), Some("Importing CSV…"));
+
+    let _ = app.update(Message::CsvImported("p1".into(), Ok(crate::ipc::ImportCsvResult { created: 5, failed: 0 })));
+    assert_eq!(app.toast.as_deref(), Some("Imported 5 tasks"));
+
+    app.lang = crate::i18n::Lang::Ko;
+    let _ = app.update(Message::CsvImported("p1".into(), Ok(crate::ipc::ImportCsvResult { created: 5, failed: 0 })));
+    assert_eq!(app.toast.as_deref(), Some("5개 작업을 가져왔습니다"));
+}
+
+#[test]
+fn user_profile_page_from_search_and_mention() {
+    let mut app = fixture();
+
+    // 1. 검색 드롭다운에서 사람 클릭 → Page::Profile 이동
+    app.search_open = true;
+    app.search_results = Some(crate::ipc::Typeahead {
+        users: vec![crate::ipc::TypeaheadUser {
+            gid: "u2".into(),
+            name: "Jordan Lee".into(),
+            photo: None,
+            email: Some("jordan".into()),
+        }],
+        projects: vec![],
+        tasks: vec![],
+        tags: vec![],
+    });
+    let msgs = clicks(&app, "Jordan Lee");
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Profile { gid, name }) if gid == "u2" && name == "Jordan Lee")),
+        "expected Navigate(Page::Profile), got {msgs:?}"
+    );
+    app.search_open = false;
+
+    // 2. HTML 사용자 멘션 링크 클릭 → Page::Profile 이동
+    let _ = app.update(Message::HtmlLink(crate::html::Link::User("u2".into())));
+    assert!(matches!(&app.tab().page, Page::Profile { gid, .. } if gid == "u2"));
+
+    // 3. UserProfileLoaded → 이름·팀 칩(클릭 시 Page::Team)·미완료 작업 목록 렌더링
+    let _ = app.update(Message::UserProfileLoaded(
+        "u2".into(),
+        Ok(crate::ipc::UserProfile {
+            gid: "u2".into(),
+            name: "Jordan Lee".into(),
+            email: "jordan".into(),
+            photo: None,
+            teams: vec![Ref { gid: "tm1".into(), name: "Product".into() }],
+            tasks: vec![row("t12", "Migrate blog")],
+        }),
+    ));
+    assert_eq!(app.tab().page, Page::Profile { gid: "u2".into(), name: "Jordan Lee".into() });
+
+    app.sidebar_open = false;
+    let msgs = clicks(&app, "Product");
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Team { gid, name }) if gid == "tm1" && name == "Product")),
+        "expected team chip navigate, got {msgs:?}"
+    );
+    // 담당 작업이 current_list / visible_order 에 반영되어 행 클릭으로 패널을 열 수 있어야 한다.
+    assert_eq!(app.visible_order_pub(), vec!["t12".to_string()]);
+    let _ = app.update(Message::OpenTask("t12".into()));
+    assert_eq!(app.tab().pane.as_deref(), Some("t12"));
+}
+
+#[test]
+fn project_customize_dialog_fields_and_templates() {
+    let mut app = fixture();
+    let _ = app.update(Message::Navigate(Page::Project { gid: "p1".into(), name: "Website".into() }));
+    let _ = app.update(Message::ProjectLoaded(
+        "p1".into(),
+        Ok(TaskList {
+            gid: "p1".into(),
+            name: "Website".into(),
+            sections: vec![Ref { gid: "ps1".into(), name: "To do".into() }],
+            tasks: vec![],
+            custom_field_settings: vec![crate::ipc::CustomField {
+                gid: "cf1".into(),
+                name: "Priority".into(),
+                kind: "enum".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    ));
+
+    // 1. 프로젝트 헤더 Customize 버튼 클릭 → 인앱 Customize 다이얼로그 열기
+    let msgs = clicks(&app, "Customize");
+    assert!(
+        msgs.iter().any(|m| matches!(m, Message::OpenDialog(crate::dialogs::Kind::Customize, g) if g == "p1")),
+        "expected OpenDialog(Customize), got {msgs:?}"
+    );
+
+    // 2. Customize 데이터 로드 후 기존 필드 추가·새 필드 유형 전환·템플릿 실행 버튼 확인
+    let _ = app.update(Message::OpenDialog(crate::dialogs::Kind::Customize, "p1".into()));
+    let _ = app.update(Message::DialogCustomizeLoaded(
+        "p1".into(),
+        Ok(crate::ipc::ProjectCustomize {
+            task_templates: vec![Ref { gid: "tt1".into(), name: "Bug report".into() }],
+            workspace_fields: vec![
+                crate::ipc::CustomField { gid: "cf1".into(), name: "Priority".into(), kind: "enum".into(), enabled: true, ..Default::default() },
+                crate::ipc::CustomField { gid: "cf2".into(), name: "Story Points".into(), kind: "number".into(), enabled: true, ..Default::default() },
+            ],
+        }),
+    ));
+
+    let msgs = clicks(&app, "Story Points");
+    assert!(msgs.iter().any(|m| matches!(m, Message::DialogAddCustomField(g) if g == "cf2")), "got {msgs:?}");
+
+    let _ = app.update(Message::DialogFieldType("date"));
+    assert_eq!(app.dialog.as_ref().map(|d| d.field_type), Some("date"));
+
+    let msgs = clicks(&app, "Bug report");
+    assert!(msgs.iter().any(|m| matches!(m, Message::DialogInstantiateTemplate(g, _) if g == "tt1")), "got {msgs:?}");
+
+    let msgs = clicks(&app, "Open Rules & Forms in browser");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenUrl(_))), "expected browser fallback for Rules/Forms, got {msgs:?}");
+
+    // 3. 템플릿 실행 완료 → 다이얼로그 닫힘 + 생성된 작업 패널 열림
+    let _ = app.update(Message::DialogTemplateInstantiated("p1".into(), Ok(row("t99", "Bug report"))));
+    assert!(app.dialog.is_none());
+    assert_eq!(app.tab().pane.as_deref(), Some("t99"));
+}
+
+#[test]
+fn flush_draft_failure_restores_dirty_and_orig() {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let _ = app.update(Message::TaskLoaded("t1".into(), Ok(crate::ipc::TaskDetail { row: row("t1", "Write spec"), ..Default::default() })));
+    let _ = app.update(Message::TitleEdited("Write updated spec".into()));
+    assert!(app.draft.as_ref().is_some_and(|d| d.title_dirty));
+
+    let _ = app.update(Message::FlushDraft);
+    assert!(app.draft.as_ref().is_some_and(|d| !d.title_dirty && d.saving_title.as_deref() == Some("Write spec")));
+
+    // 저장 실패 시 dirty 플래그와 이전 원본이 복구되어 편집이 유실되지 않는다
+    let _ = app.update(Message::Patched("t1".into(), Err("upstream timeout (504)".into())));
+    let d = app.draft.as_ref().expect("draft kept");
+    assert!(d.title_dirty, "title_dirty should be restored on save failure");
+    assert_eq!(d.orig_title, "Write spec");
+    assert_eq!(d.title, "Write updated spec");
+    assert!(app.toast.as_deref().is_some_and(|s| s.contains("504")));
+}
+
+
+
+

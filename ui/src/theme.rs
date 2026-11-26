@@ -6,9 +6,20 @@ use iced::font::{Family, Weight};
 use iced::{Color, Font};
 
 /// 화면 글꼴: IBM Plex Sans KR(라틴·한글 한 벌, agent-world 와 같음), 고정폭: JetBrains Mono.
-/// 저장소에 글꼴 파일을 싣지 않는다 — 시스템 글꼴(Arch: ttf-ibm-plex, ttf-jetbrains-mono)을 쓴다.
+/// 둘 다 SIL OFL 1.1 오픈소스 글꼴을 바이너리에 내장해 시스템 글꼴 설치 여부와 무관하게 동일하게 그린다.
 pub const FONT_FAMILY: &str = "IBM Plex Sans KR";
 pub const MONO_FAMILY: &str = "JetBrains Mono";
+
+/// 앱 기동 시 iced 에 등록할 내장 글꼴 바이트(Regular·Medium·SemiBold·Bold + 고정폭).
+pub const EMBEDDED_FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/IBMPlexSansKR-Regular.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexSansKR-Medium.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexSansKR-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexSansKR-Bold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Italic.ttf"),
+];
 
 pub fn mono() -> Font {
     Font { family: Family::Name(MONO_FAMILY), ..Font::DEFAULT }

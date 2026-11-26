@@ -23,6 +23,18 @@ pub struct Local {
     pub sidebar_w: Option<f32>,
     #[serde(default)]
     pub pane_w: Option<f32>,
+    /// 홈 위젯 절반/전체 크기 배치(이 PC 저장)
+    #[serde(default)]
+    pub home_half: Option<[bool; 3]>,
+    /// 테마 수동 설정("light" | "dark", None = 시스템 따름)
+    #[serde(default)]
+    pub theme_override: Option<String>,
+    /// 언어 수동 설정("ko" | "en", None = 시스템 따름)
+    #[serde(default)]
+    pub lang_override: Option<String>,
+    /// 선택한 워크스페이스 gid(None = 기본)
+    #[serde(default)]
+    pub workspace_gid: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

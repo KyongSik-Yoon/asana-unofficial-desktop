@@ -63,7 +63,7 @@ is sent anywhere. You can complete tasks, edit them and leave comments; everythi
 
 ## Install
 
-Requirements: Go 1.27+, Rust 1.85+ (edition 2024), and the fonts IBM Plex Sans KR (`ttf-ibm-plex`), JetBrains Mono (`ttf-jetbrains-mono`) and Noto Color Emoji (comment reactions).
+Requirements: Go 1.27+, Rust 1.85+ (edition 2024), and Noto Color Emoji (comment reactions). IBM Plex Sans KR and JetBrains Mono are embedded in the binary (SIL OFL 1.1).
 It is developed and tested on Arch Linux with Hyprland (Wayland).
 
 ```bash

@@ -4,6 +4,11 @@
 검수 방법: 전용 프로필 Chrome 을 CDP(127.0.0.1:9222)로 열어 뷰포트를 asana-ui 본문과 같은 1896×990 으로 맞추고,
 DOM 실측(getBoundingClientRect·getComputedStyle)과 스크린샷을 asana-ui 캡처(헤드리스 출력 + grim)와 나란히 비교한다.
 
+## 2026-11-25 1~3단계 정밀 비교·개선 요약
+
+- **데이터·API 정확도**: 커스텀 작업 상태 전체 옵션 조회·인앱 변경(`custom_type_status_option`), 프로젝트 커스텀 필드 정의/값 목록 열 및 패널 인라인 편집(`enum`·`multi_enum`·`text`·`number`·`date`), 인라인 이미지 `<img data-asana-gid>` 분리 렌더링(첨부 목록 중복 제거), 프로젝트 `privacy_setting` 기반 공개 범위, 내 작업 하위 작업 `parent_projects`, `my_section_gid` 분리 보존, `dependents`(후행 작업) 조회·편집, 태그 색상·즉시 생성(`POST /v1/tags`), `GET /v1/projects/{gid}/overview`, `?refresh=1` 캐시 우회(`Ctrl+R`), `completed=all` 및 90일 완료 범위, Events API `has_more` 루프.
+- **화면·상호작용**: 수신함 반화면 상단 전체 폭 헤더 + 멀티 알림/번들 카드 + 서식 댓글·멘션 알약·`See more`·인라인 `👍`·안 읽음 처리, 프로젝트 `Overview` 앱 내 뷰 + 팀 브레드크럼·멤버 아바타·파란 `Share`·커스텀 작업 추가 버튼, 캘린더 주간 기본/월간 전환·`No date` 사이드바·기간 막대·`+N more` 팝오버, 타임라인 섹션 트리·오늘 선·줌·`No date`, 대시보드 완료 비율·14일 완료 추이·프로젝트 분포, 시작일·마감 시각 피커, 설명/댓글 수정 서식 도구줄, 이모지/감사 피커, 다중 선택 바 팝오버(섹션·프로젝트·일괄 완료), 검색 필터·커스텀 상태 배지·`↑/↓` 키보드 탐색, 사이드바 포트폴리오·팀·동적 말줄임표·아이콘 선택, 인앱 설정(`Ctrl+,`)·단축키 모달·워크스페이스 전환.
+
 ## 2026-11-24 검수 결과 요약
 
 - 셸·내 작업 목록·보드·홈·수신함·태스크 패널을 웹 실측 치수로 다시 만들었다(아래 표의 값은 모두 실측).
@@ -48,7 +53,7 @@ DOM 실측(getBoundingClientRect·getComputedStyle)과 스크린샷을 asana-ui 
 | 사이드바 폭·항목 높이 | 240px, 32px, radius 6 | 추정 | |
 | 사이드바 그룹 머리글 | chevron + 14px medium + "+" | 추정 | |
 | 본문 카드 | 흰 배경, radius 8, 1px nav-border, 우·하 8px 여백 | 추정 | |
-| 폰트 | IBM Plex Sans KR(라틴·한글), 고정폭 JetBrains Mono | 의도적으로 웹과 다름 — 사용자가 agent-world 와 같은 글꼴을 골랐다(2026-11-25). 이전: Liberation Sans + Noto Sans CJK KR | |
+| 폰트 | IBM Plex Sans KR(라틴·한글, 내장), 고정폭 JetBrains Mono(내장) | 의도적으로 웹과 다름 — 사용자가 agent-world 와 같은 글꼴을 골랐고, 미설치 환경 폴백 튐을 막기 위해 바이너리에 직접 내장(SIL OFL 1.1). | |
 | 색 | 맥 앱 CSS 토큰(라이트 :root, 다크 theme--darkMode) | 확정 | |
 
 ## 3. 맥 앱 단축키 (번들 main/index.js 메뉴 템플릿에서 추출, CmdOrCtrl → Ctrl)
@@ -62,13 +67,13 @@ DOM 실측(getBoundingClientRect·getComputedStyle)과 스크린샷을 asana-ui 
 | 탭 왼쪽·오른쪽으로 이동 | Ctrl+Shift+PgUp / PgDn | 구현 |
 | N번째 탭 / 마지막 탭 | Cmd+1‥8 / Cmd+9 | 구현 |
 | 뒤로 / 앞으로 | Cmd+[ , Cmd+← / Cmd+] , Cmd+→ | 구현 (입력 칸이 키를 소비하면 무시) |
-| 새로고침 / 강력 새로고침 | Cmd+R / Cmd+Shift+R | Ctrl+R 만 (데몬 캐시 TTL 때문에 즉시 최신이 아닐 수 있음) |
+| 새로고침 / 강력 새로고침 | Cmd+R / Cmd+Shift+R | 구현 (`Ctrl+R` 로 `?refresh=1` 캐시 우회) |
 | 확대 / 축소 | Cmd+= , Cmd+Shift+= / Cmd+- , Cmd+Shift+- | 구현 (+ Ctrl+0 원래대로) |
 | 페이지 링크 복사 | Cmd+Shift+L | 구현 |
 | 찾기 | Cmd+F | 검색창 포커스 |
 | 새 창 | Cmd+N | 새 프로세스 |
 | 창 닫기 | Cmd+Shift+W | 구현 |
-| 환경설정 | Cmd+, | 없음 |
+| 환경설정 | Cmd+, | 구현 (인앱 설정 모달: 테마·언어·단축키) |
 | 실행 취소 / 다시 실행, 서식 없이 붙여넣기 | Cmd+Z / Cmd+Shift+Z, Cmd+Alt+Shift+V | 입력 위젯 기본 동작에 맡김 |
 | 개발자 도구 | Cmd+Alt+I | 해당 없음 |
 

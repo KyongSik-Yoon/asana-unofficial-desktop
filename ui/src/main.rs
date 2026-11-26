@@ -42,7 +42,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 fn main() -> iced::Result {
-    iced::application(App::new, App::update_and_persist, App::view)
+    let mut app = iced::application(App::new, App::update_and_persist, App::view)
         .title(App::title)
         .theme(App::theme)
         .subscription(App::subscription)
@@ -57,8 +57,11 @@ fn main() -> iced::Result {
                 ..Default::default()
             },
             ..Default::default()
-        })
-        .run()
+        });
+    for &bytes in theme::EMBEDDED_FONTS {
+        app = app.font(bytes);
+    }
+    app.run()
 }
 
 impl App {
@@ -68,7 +71,7 @@ impl App {
             msg,
             Message::Navigate(_) | Message::NewTab | Message::CloseTab(_) | Message::SelectTab(_) | Message::CycleTab(_)
                 | Message::ReopenTab | Message::MoveTab(_) | Message::SetMode(_) | Message::Back | Message::Forward
-                | Message::Key(..)
+                | Message::OpenTask(_) | Message::ClosePane | Message::Key(..)
         );
         let task = self.update(msg);
         if persist && shots::dir().is_none() {
@@ -83,11 +86,18 @@ pub enum Page {
     Home,
     MyTasks,
     Inbox,
+    Projects,
     Project { gid: String, name: String },
+    Portfolios,
+    Portfolio { gid: String, name: String },
+    Team { gid: String, name: String },
+    Profile { gid: String, name: String },
+    Search { title: String, query: String, created_by_me: bool },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ListMode {
+    Overview,
     #[default]
     List,
     Board,
@@ -135,6 +145,27 @@ pub struct StoryEdit {
     pub orig: String,
     pub content: text_editor::Content,
     pub mentions: Vec<(String, String)>,
+    /// 원래 평문인데 글자 그대로의 `*` 등 충돌 기호가 있어 서식 변환 없이 평문(`text`)으로 저장한다
+    pub plain_only: bool,
+    /// 고정된 맨 위 사본에서 편집을 시작했는지
+    pub pinned_copy: bool,
+}
+
+/// 대댓글 작성 중(웹 "Reply"): 부모 댓글의 comment_gid 를 parent_comment 로 보낸다
+#[derive(Debug)]
+pub struct StoryReply {
+    pub task: String,
+    /// 화면에서 어느 부모 댓글 스레드 아래에 입력창을 붙일지(story gid)
+    pub parent_story_gid: String,
+    /// API parent_comment 에 보낼 부모 댓글의 comment_gid
+    pub parent_comment_gid: String,
+    pub content: text_editor::Content,
+    pub mentions: Vec<(String, String)>,
+}
+
+fn story_is_rich(html_text: &str) -> bool {
+    let inner = html_text.trim().trim_start_matches("<body>").trim_end_matches("</body>");
+    inner.contains('<')
 }
 
 /// 웹처럼 삭제는 되돌리기 토스트가 떠 있는 동안 미뤘다가 보낸다(Asana 는 지운 댓글을 되살리는 API 가 없다)
@@ -168,16 +199,30 @@ pub struct Draft {
     pub title_dirty: bool,
     pub notes: text_editor::Content,
     pub notes_dirty: bool,
+    /// 저장 요청 진행 중 이전 원본 값(저장 실패 시 dirty·원본 복구용)
+    pub saving_title: Option<String>,
+    pub saving_notes: Option<String>,
     pub comment: text_editor::Content,
     /// 댓글에 넣은 멘션(이름, 사용자 gid) — 보낼 때 멘션 링크로 바꾼다
     pub mentions: Vec<(String, String)>,
 }
 
 /// 댓글 칸의 "@검색어" 사람 찾기
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MentionTarget {
+    #[default]
+    Comment,
+    Notes,
+    StoryEdit,
+    StoryReply,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Mention {
+    pub target: MentionTarget,
     pub query: String,
     pub results: Option<Vec<ipc::TypeaheadUser>>,
+    pub selected: usize,
     seq: u64,
 }
 
@@ -194,7 +239,7 @@ fn notify_desktop(fresh: &[&ipc::Notification], lang: i18n::Lang) {
         return;
     }
     let send = |title: &str, body: &str| {
-        let _ = std::process::Command::new("notify-send").args(["-a", APP, "-i", "mail-unread", title, body]).spawn();
+        let _ = std::process::Command::new("notify-send").args(["-a", APP, "-i", "mail-unread", "--", title, body]).spawn();
     };
     if fresh.len() > 3 {
         let ko = lang == i18n::Lang::Ko;
@@ -311,12 +356,13 @@ fn strip_block_prefix(line: &str) -> &str {
     }
 }
 
-/// 태스크 패널에서 붙이는 것(웹: Projects +, Tags, Add dependencies, 협업자 +)
+/// 태스크 패널에서 붙이는 것(웹: Projects +, Tags, Add dependencies/dependents, 협업자 +)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickKind {
     Projects,
     Tags,
     Deps,
+    Dependents,
     Followers,
 }
 
@@ -326,6 +372,7 @@ impl PickKind {
             PickKind::Projects => "projects",
             PickKind::Tags => "tags",
             PickKind::Deps => "dependencies",
+            PickKind::Dependents => "dependents",
             PickKind::Followers => "followers",
         }
     }
@@ -334,7 +381,7 @@ impl PickKind {
         match self {
             PickKind::Projects => "project",
             PickKind::Tags => "tag",
-            PickKind::Deps => "task",
+            PickKind::Deps | PickKind::Dependents => "task",
             PickKind::Followers => "user",
         }
     }
@@ -345,6 +392,7 @@ pub struct PanePicker {
     pub kind: PickKind,
     pub query: String,
     pub results: Option<ipc::Typeahead>,
+    pub selected: usize,
     seq: u64,
 }
 
@@ -360,6 +408,7 @@ pub struct AssigneePicker {
     pub gid: String,
     pub query: String,
     pub results: Option<Vec<ipc::TypeaheadUser>>,
+    pub selected: usize,
     seq: u64,
 }
 
@@ -402,10 +451,11 @@ pub struct App {
     pub renaming_section: Option<(String, String)>,
     /// 태스크 패널 ⋯ 메뉴, 패널 안 하위 작업 입력
     pub pane_menu: bool,
-    /// 마우스가 올라간 댓글(도구 줄을 보인다), ⋯ 메뉴가 열린 댓글, 수정 중인 댓글
+    /// 마우스가 올라간 댓글(도구 줄을 보인다), ⋯ 메뉴가 열린 댓글, 수정·답글 중인 댓글
     pub story_hover: Option<String>,
     pub story_menu: Option<String>,
     pub story_edit: Option<StoryEdit>,
+    pub story_reply: Option<StoryReply>,
     pub pending_delete: Option<PendingDelete>,
     /// 페이지 제목 ▾ 메뉴: 0 메뉴, 1 색 고르기, 2 삭제 확인
     pub header_menu: Option<u8>,
@@ -485,6 +535,48 @@ pub struct App {
     pub zoom: f32,
     closed_tabs: Vec<Tab>,
     last_created: Option<String>,
+    /// 1~3단계 확장 상태
+    pub bulk_menu: Option<u8>,
+    pub ctx_convert_open: bool,
+    pub search_cursor: Option<usize>,
+    pub search_filters_open: bool,
+    pub search_only_incomplete: bool,
+    pub cal_week_mode: bool,
+    pub cal_week_start: chrono::NaiveDate,
+    pub cal_show_undated: bool,
+    pub cal_more_day: Option<chrono::NaiveDate>,
+    pub timeline_zoom: i8,
+    pub timeline_show_undated: bool,
+    pub custom_status_menu: bool,
+    pub cf_menu: Option<(String, String)>,
+    pub cf_edit: Option<(String, String, String)>,
+    pub composer_popup: Option<u8>,
+    pub project_overviews: HashMap<String, ipc::ProjectOverview>,
+    pub home_period: u8,
+    pub inbox_expanded: HashSet<String>,
+    pub settings_open: bool,
+    pub shortcuts_open: bool,
+    pub my_tasks_all_completed: bool,
+    /// 인앱 검색 결과 페이지 상태(None = 로딩 중)
+    pub search_page_tasks: Option<ipc::TaskList>,
+    pub search_page_error: Option<String>,
+    /// 인앱 프로젝트 전체 목록 페이지 상태(None = 로딩 중)
+    pub projects_list: Option<Vec<ipc::ProjectSummary>>,
+    pub projects_list_error: Option<String>,
+    pub projects_filter: String,
+    /// 인앱 포트폴리오 목록 및 개별 상세 페이지 상태
+    pub portfolios_list: Option<Vec<ipc::PortfolioRef>>,
+    pub portfolios_list_error: Option<String>,
+    pub portfolio_details: HashMap<String, ipc::PortfolioDetail>,
+    pub portfolio_detail_errors: HashMap<String, String>,
+    pub portfolio_add_open: bool,
+    /// 인앱 팀 Overview 페이지 상태
+    pub team_details: HashMap<String, ipc::TeamDetail>,
+    pub team_detail_errors: HashMap<String, String>,
+    /// 인앱 사용자 프로필 페이지 상태
+    pub user_profiles: HashMap<String, ipc::UserProfile>,
+    pub user_profile_lists: HashMap<String, ipc::TaskList>,
+    pub user_profile_errors: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -510,6 +602,9 @@ pub enum Message {
     NotesAction(text_editor::Action),
     /// 서식대로 그려 둔 설명을 눌러 편집 시작
     EditNotes,
+    FinishNotesEdit,
+    CheckNotesFocus,
+    NotesFocusChecked(bool),
     FlushDraft,
     CommentAction(text_editor::Action),
     CommentFormat(Fmt),
@@ -525,6 +620,8 @@ pub enum Message {
     StartRename(String),
     RenameEdited(String),
     RenameSubmit,
+    CheckRenameFocus,
+    RenameFocusChecked(bool),
     MoveSelection(i32),
     AssignMe,
     ToggleLike,
@@ -575,6 +672,7 @@ pub enum Message {
     Moved(Result<(), String>),
     OpenAssigneePicker(String),
     AssigneeQuery(String),
+    AssigneeSubmit,
     AssigneeResults(u64, Result<ipc::Typeahead, String>),
     PickAssignee(String, Option<ipc::UserRef>),
     CloseAssigneePicker,
@@ -603,6 +701,10 @@ pub enum Message {
     StoryEditAction(text_editor::Action),
     StoryEditSave,
     StoryEditCancel,
+    StoryReplyStart(String, String),
+    StoryReplyAction(text_editor::Action),
+    StoryReplySubmit,
+    StoryReplyCancel,
     StoryDelete(String, String),
     StoryDeleteUndo,
     /// 되돌리기 시간이 지나면 그 댓글 삭제를 보낸다
@@ -624,12 +726,33 @@ pub enum Message {
     DialogUsers(u64, Result<ipc::Typeahead, String>),
     DialogPick(String, String),
     DialogRemove(String),
+    DialogTeam(String),
+    DialogDefaultView(&'static str),
     DialogPrivacy(&'static str),
     DialogStatus(&'static str),
     DialogSubmit,
     DialogDone(Result<Option<ipc::Ref>, String>),
-    DialogPortfolios(Result<Vec<ipc::Ref>, String>),
+    DialogPortfolios(Result<Vec<ipc::PortfolioRef>, String>),
     DialogMemberDone(Result<(), String>),
+    ProjectsListLoaded(Result<Vec<ipc::ProjectSummary>, String>),
+    ProjectsFilter(String),
+    PortfoliosListLoaded(Result<Vec<ipc::PortfolioRef>, String>),
+    PortfolioDetailLoaded(String, Result<ipc::PortfolioDetail, String>),
+    PortfolioAddMenu(bool),
+    PortfolioAddItem(String, String),
+    PortfolioRemoveItem(String, String),
+    PortfolioMutated(String, Result<(), String>),
+    TeamDetailLoaded(String, Result<ipc::TeamDetail, String>),
+    TeamRemoveMember(String, String),
+    TeamMemberRemoved(String, Result<(), String>),
+    UserProfileLoaded(String, Result<ipc::UserProfile, String>),
+    DialogCustomizeLoaded(String, Result<ipc::ProjectCustomize, String>),
+    DialogFieldType(&'static str),
+    DialogAddCustomField(String),
+    DialogRemoveCustomField(String),
+    DialogCustomFieldDone(String, Result<(), String>),
+    DialogInstantiateTemplate(String, String),
+    DialogTemplateInstantiated(String, Result<ipc::TaskRow, String>),
     ProjectIcon(String, String),
     ShellMenu(Option<ShellMenu>),
     ShellProject(String, bool),
@@ -661,6 +784,7 @@ pub enum Message {
     CalMonth(i32),
     TimelineShift(i32),
     AssignedLoaded(Result<Vec<ipc::TaskRow>, String>),
+    SearchPageLoaded(String, bool, Result<Vec<ipc::TaskRow>, String>),
     AssignedTab(usize),
     HomeMenu(Option<u8>),
     HomeProjStarred(bool),
@@ -676,6 +800,7 @@ pub enum Message {
     /// 수신함 탭: false = Activity, true = @Mentioned
     InboxTab(bool),
     MentionResults(u64, Result<ipc::Typeahead, String>),
+    MentionMove(i32),
     /// 멘션 고르기(gid, 이름)
     PickMention(String, String),
     /// 댓글 칸 아래 "@" 버튼
@@ -688,9 +813,15 @@ pub enum Message {
     Uploaded(String, Result<ipc::Attachment, String>),
     DeleteAttachment(String, String),
     AttachmentDeleted(String, Result<(), String>),
+    /// Asana 호스팅 첨부 파일 로컬 열기(gid, 이름, 실패 시 폴백 view_url)
+    OpenAttachment(String, String, String),
+    AttachmentOpened(String, Result<std::path::PathBuf, String>),
+    /// 댓글 ⋯ '알림 끄기': 현재 사용자를 작업 팔로워에서 제거한다
+    StopNotifications(String),
     ActivityOrder(bool),
     OpenPanePicker(PickKind),
     PanePickerQuery(String),
+    PanePickerSubmit,
     PanePickerResults(u64, Result<ipc::Typeahead, String>),
     PanePick(PickKind, String),
     RemoveRel(PickKind, String),
@@ -716,7 +847,16 @@ pub enum Message {
     StartRenameSection(String),
     SectionRenameEdited(String),
     SectionRenameSubmit,
+    CheckSectionRenameFocus,
+    SectionRenameFocusChecked(bool),
     DeleteSection(String),
+    /// 섹션 복제(project_gid, section_gid, section_name)
+    DuplicateSection(String, String, String),
+    SectionDuplicated(Result<ipc::DuplicateSectionResult, String>),
+    /// 프로젝트 CSV 가져오기(project_gid)
+    ImportCsv(String),
+    CsvFilePicked(String, Option<String>),
+    CsvImported(String, Result<ipc::ImportCsvResult, String>),
     SectionDone(Result<(), String>),
     /// 섹션 ⋯ "Expand / Collapse all groups"
     CollapseAll(bool),
@@ -753,18 +893,81 @@ pub enum Message {
     ShotRun(usize),
     ShotTake(usize),
     ShotSaved(usize, window::Screenshot),
+    /// 1~3단계 신규 메시지
+    ForceRefresh,
+    LoadAllCompleted,
+    DuePickerMode(bool),
+    DuePickerToggleTime,
+    DueTimeEdited(String),
+    DueTimeApply(String),
+    DueTimePreset(String, &'static str),
+    SetStartDate(String, Option<String>),
+    BulkMenu(Option<u8>),
+    BulkMoveSection(String),
+    BulkAddProject(String),
+    BulkComplete(bool),
+    CtxAddSubtask(String),
+    CtxConvertMenu(bool),
+    SearchToggleFilters,
+    SearchToggleIncomplete,
+    SearchCompletedShortcut,
+    CalToggleWeek(bool),
+    CalWeekShift(i32),
+    CalToggleUndated,
+    CalMoreDay(Option<chrono::NaiveDate>),
+    CalAddOnDay(chrono::NaiveDate),
+    TimelineZoom(i8),
+    TimelineToggleUndated,
+    CustomStatusMenu(bool),
+    SetCustomStatus(String, String),
+    CfOpenMenu(Option<(String, String)>),
+    CfSetEnum(String, String, Option<String>),
+    CfToggleMultiEnum(String, String, String),
+    CfStartEdit(String, String, String),
+    CfEditChanged(String),
+    CfEditSubmit,
+    CfEditCancel,
+    CreateTagAndAttach(String),
+    TagCreated(String, Result<ipc::TagRef, String>),
+    NotesFormat(Fmt),
+    StoryEditFormat(Fmt),
+    StoryReplyFormat(Fmt),
+    ComposerPopup(Option<u8>),
+    InsertTextInComment(String),
+    ProjectOverviewLoaded(String, Result<ipc::ProjectOverview, String>),
+    HomePeriod(u8),
+    InboxToggleExpand(String),
+    InboxLikeStory(String, String),
+    InboxMarkUnread(String),
+    DialogStart(String),
+    ToggleSettings(bool),
+    ToggleShortcuts(bool),
+    SetThemeOverride(Option<String>),
+    SetLangOverride(Option<String>),
+    SwitchWorkspace(String),
 }
 
 impl App {
     fn new() -> (Self, Task<Message>) {
-        let lang = i18n::detect();
+        let local = if cfg!(test) || shots::dir().is_some() { localstore::Local::default() } else { localstore::load() };
+        let lang = match local.lang_override.as_deref() {
+            Some("ko") => i18n::Lang::Ko,
+            Some("en") => i18n::Lang::En,
+            _ => i18n::detect(),
+        };
+        let pal = match local.theme_override.as_deref() {
+            Some("dark") => theme::Palette::DARK,
+            _ => theme::Palette::LIGHT,
+        };
+        let home_half = local.home_half.unwrap_or([false, true, true]);
         let (tabs, active) = if cfg!(test) || shots::dir().is_some() {
             (vec![Tab::new(Page::MyTasks)], 0)
         } else {
             session::load().unwrap_or_else(|| (vec![Tab::new(Page::MyTasks)], 0))
         };
+        let today = dates::today();
         let app = Self {
-            pal: theme::Palette::LIGHT,
+            pal,
             system_dark: false,
             lang,
             s: i18n::strings(lang),
@@ -798,6 +1001,7 @@ impl App {
             story_hover: None,
             story_menu: None,
             story_edit: None,
+            story_reply: None,
             pending_delete: None,
             header_menu: None,
             dialog: None,
@@ -809,19 +1013,18 @@ impl App {
             inbox_view: inbox::View::default(),
             tray: None,
             counts: HashMap::new(),
-            local: if cfg!(test) || shots::dir().is_some() { localstore::Local::default() } else { localstore::load() },
+            local,
             home_tab: 0,
-            timeline_start: calendar::timeline_shift(dates::today(), 0),
+            timeline_start: calendar::timeline_shift(today, 0),
             calendar_month: {
                 use chrono::Datelike;
-                let d = dates::today();
-                d.with_day(1).unwrap_or(d)
+                today.with_day(1).unwrap_or(today)
             },
             assigned: None,
             assigned_tab: 0,
             home_menu: None,
             home_proj_starred: false,
-            home_half: [false, true, true],
+            home_half,
             activity_all: false,
             activity_oldest: false,
             pane_section_menu: None,
@@ -852,6 +1055,42 @@ impl App {
             zoom: 1.0,
             closed_tabs: Vec::new(),
             last_created: None,
+            bulk_menu: None,
+            ctx_convert_open: false,
+            search_cursor: None,
+            search_filters_open: false,
+            search_only_incomplete: false,
+            cal_week_mode: true,
+            cal_week_start: calendar::week_start(today),
+            cal_show_undated: false,
+            cal_more_day: None,
+            timeline_zoom: 0,
+            timeline_show_undated: false,
+            custom_status_menu: false,
+            cf_menu: None,
+            cf_edit: None,
+            composer_popup: None,
+            project_overviews: HashMap::new(),
+            home_period: 0,
+            inbox_expanded: HashSet::new(),
+            settings_open: false,
+            shortcuts_open: false,
+            my_tasks_all_completed: false,
+            search_page_tasks: None,
+            search_page_error: None,
+            projects_list: None,
+            projects_list_error: None,
+            projects_filter: String::new(),
+            portfolios_list: None,
+            portfolios_list_error: None,
+            portfolio_details: HashMap::new(),
+            portfolio_detail_errors: HashMap::new(),
+            portfolio_add_open: false,
+            team_details: HashMap::new(),
+            team_detail_errors: HashMap::new(),
+            user_profiles: HashMap::new(),
+            user_profile_lists: HashMap::new(),
+            user_profile_errors: HashMap::new(),
         };
         let boot = Task::batch([
             Task::perform(ipc::ensure_daemon(), Message::Booted),
@@ -865,7 +1104,13 @@ impl App {
             Page::Home => format!("{} - {APP}", self.s.home),
             Page::MyTasks => format!("{} - {APP}", self.s.my_tasks),
             Page::Inbox => format!("{} - {APP}", self.s.inbox),
+            Page::Projects => format!("{} - {APP}", self.s.projects),
             Page::Project { name, .. } => format!("{name} - {APP}"),
+            Page::Portfolios => format!("{} - {APP}", self.s.portfolios),
+            Page::Portfolio { name, .. } => format!("{name} - {APP}"),
+            Page::Team { name, .. } => format!("{name} - {APP}"),
+            Page::Profile { name, .. } => format!("{name} - {APP}"),
+            Page::Search { title, .. } => format!("{title} - {APP}"),
         }
     }
 
@@ -882,34 +1127,84 @@ impl App {
     }
 
     pub fn workspace(&self) -> String {
+        if let Some(ws) = self.local.workspace_gid.as_ref()
+            && self.me.as_ref().is_some_and(|m| m.workspaces.iter().any(|w| &w.gid == ws))
+        {
+            return ws.clone();
+        }
         self.me.as_ref().map(|m| m.workspace.gid.clone()).unwrap_or_default()
+    }
+
+    fn apply_theme_pal(&mut self) {
+        self.pal = match self.local.theme_override.as_deref() {
+            Some("dark") => theme::Palette::DARK,
+            Some("light") => theme::Palette::LIGHT,
+            _ => if self.system_dark { theme::Palette::DARK } else { theme::Palette::LIGHT },
+        };
     }
 
     /// 현재 탭이 보여 줄 데이터를 불러온다(캐시는 데몬 쪽 TTL 이 담당).
     fn load_page(&self) -> Task<Message> {
+        self.load_page_opt(false)
+    }
+
+    fn load_page_opt(&self, refresh: bool) -> Task<Message> {
         let ws = self.workspace();
         if ws.is_empty() {
             return Task::none();
         }
+        let all_done = self.my_tasks_all_completed;
         let page_task = match &self.tab().page {
-            Page::Home => Task::batch([Task::perform(ipc::my_tasks(ws.clone()), Message::MyTasksLoaded), Task::perform(ipc::assigned_by_me(ws.clone()), Message::AssignedLoaded)]),
-            Page::MyTasks => Task::perform(ipc::my_tasks(ws.clone()), Message::MyTasksLoaded),
-            Page::Inbox => Task::perform(ipc::inbox(ws.clone()), Message::InboxLoaded),
+            Page::Home => Task::batch([
+                Task::perform(ipc::my_tasks_opt(ws.clone(), refresh, all_done), Message::MyTasksLoaded),
+                Task::perform(ipc::assigned_by_me_opt(ws.clone(), refresh), Message::AssignedLoaded),
+            ]),
+            Page::MyTasks => Task::perform(ipc::my_tasks_opt(ws.clone(), refresh, all_done), Message::MyTasksLoaded),
+            Page::Inbox => Task::perform(ipc::inbox_opt(ws.clone(), refresh), Message::InboxLoaded),
+            Page::Projects => Task::perform(ipc::projects_list(ws.clone(), refresh), Message::ProjectsListLoaded),
+            Page::Portfolios => Task::perform(ipc::portfolios(ws.clone()), Message::PortfoliosListLoaded),
+            Page::Portfolio { gid, .. } => {
+                let g = gid.clone();
+                Task::perform(ipc::portfolio_detail(g.clone(), refresh), move |r| Message::PortfolioDetailLoaded(g.clone(), r))
+            }
+            Page::Team { gid, .. } => {
+                let g = gid.clone();
+                Task::perform(ipc::team_detail(g.clone(), refresh), move |r| Message::TeamDetailLoaded(g.clone(), r))
+            }
+            Page::Profile { gid, .. } => {
+                let g = gid.clone();
+                Task::perform(ipc::user_profile(g.clone(), ws.clone(), refresh), move |r| Message::UserProfileLoaded(g.clone(), r))
+            }
             Page::Project { gid, .. } => {
                 let g = gid.clone();
-                Task::perform(ipc::project(g.clone()), move |r| Message::ProjectLoaded(g.clone(), r))
+                let list_t = Task::perform(ipc::project_opt(g.clone(), refresh), move |r| Message::ProjectLoaded(g.clone(), r));
+                if self.tab().mode == ListMode::Overview {
+                    let g2 = gid.clone();
+                    Task::batch([list_t, Task::perform(ipc::project_overview(g2.clone(), refresh), move |r| Message::ProjectOverviewLoaded(g2.clone(), r))])
+                } else {
+                    list_t
+                }
+            }
+            Page::Search { query, created_by_me, .. } => {
+                let q = query.clone();
+                let cbm = *created_by_me;
+                Task::perform(ipc::search_tasks(ws.clone(), q.clone(), cbm, refresh), move |r| Message::SearchPageLoaded(q.clone(), cbm, r))
             }
         };
         let pane_task = match &self.tab().pane {
-            Some(gid) => self.load_task(gid.clone()),
+            Some(gid) => self.load_task_opt(gid.clone(), refresh),
             None => Task::none(),
         };
         Task::batch([page_task, pane_task])
     }
 
     fn load_task(&self, gid: String) -> Task<Message> {
+        self.load_task_opt(gid, false)
+    }
+
+    fn load_task_opt(&self, gid: String, refresh: bool) -> Task<Message> {
         let g = gid.clone();
-        Task::perform(ipc::task(gid), move |r| Message::TaskLoaded(g.clone(), r))
+        Task::perform(ipc::task_opt(gid, refresh), move |r| Message::TaskLoaded(g.clone(), r))
     }
 
     fn want_image(&mut self, url: Option<&str>) -> Task<Message> {
@@ -929,13 +1224,11 @@ impl App {
     }
 
     fn set_draft_from(&mut self, d: &ipc::TaskDetail) {
-        let keep_comment = self
-            .draft
-            .as_ref()
-            .filter(|x| x.gid == d.row.gid)
-            .map(|x| x.comment.text())
-            .unwrap_or_default();
-        let keep_mentions = self.draft.as_ref().filter(|x| x.gid == d.row.gid).map(|x| x.mentions.clone()).unwrap_or_default();
+        // 같은 작업이 SSE 등으로 다시 로드될 때 작성 중이던 댓글 Content 자체를 유지해 커서 위치가 (0, 0) 으로 초기화되지 않게 한다
+        let (keep_comment, keep_mentions) = match self.draft.take() {
+            Some(old) if old.gid == d.row.gid => (old.comment, old.mentions),
+            _ => (text_editor::Content::new(), Vec::new()),
+        };
         // 서식 있는 설명: 표시 문법으로 바꿔 편집(되돌려도 잃는 것이 없을 때만)
         let (notes_text, notes_rich, notes_locked, notes_mentions) = if d.has_rich_notes() {
             let (md, mentions, ok) = html::to_markup(&d.html_notes, &html::parse(&d.html_notes));
@@ -956,7 +1249,9 @@ impl App {
             title_dirty: false,
             notes: text_editor::Content::with_text(&notes_text),
             notes_dirty: false,
-            comment: text_editor::Content::with_text(keep_comment.trim_end_matches('\n')),
+            saving_title: None,
+            saving_notes: None,
+            comment: keep_comment,
             mentions: keep_mentions,
         });
     }
@@ -971,12 +1266,14 @@ impl App {
         }
         let mut patch = ipc::TaskPatch::default();
         if d.title_dirty && !d.title.trim().is_empty() && d.title != d.orig_title {
+            d.saving_title = Some(d.orig_title.clone());
             patch.name = Some(d.title.clone());
             d.orig_title = d.title.clone();
         }
         if d.notes_dirty && !d.notes_locked {
             let text = d.notes.text().trim_end_matches('\n').to_string();
             if text != d.orig_notes.trim_end_matches('\n') {
+                d.saving_notes = Some(d.orig_notes.clone());
                 d.orig_notes = text.clone();
                 // 서식 있는 설명이었거나 표시 문법을 쓰면 html_notes 로, 아니면 평문
                 match fmt::to_notes_html(&text, &d.notes_mentions) {
@@ -1009,13 +1306,59 @@ impl App {
         }
     }
 
+    /// 인라인 작업 이름 편집을 저장하고 종료한다. Enter(open_next=true) 일 때만 아래에 새 작업 줄을 연다.
+    fn commit_rename(&mut self, open_next: bool) -> Task<Message> {
+        let Some((gid, value)) = self.renaming.take() else { return Task::none() };
+        let section = self.find_row(&gid).and_then(|t| t.section_gid.clone()).unwrap_or_else(|| list::NO_SECTION.into());
+        let changed = self.find_row(&gid).is_some_and(|t| t.name != value) && !value.trim().is_empty();
+        // 보드 카드 연필 편집·바깥 클릭은 저장만(Enter 일 때만 웹처럼 아래 새 줄)
+        let focus = if !open_next || self.tab().mode == ListMode::Board {
+            Task::none()
+        } else {
+            self.adding = Some((section, String::new()));
+            self.adding_top = false;
+            self.adding_after = Some(gid.clone());
+            iced::widget::operation::focus(list::ADD_INPUT_ID)
+        };
+        if !changed {
+            return focus;
+        }
+        self.rename_everywhere(&gid, &value);
+        let g = gid.clone();
+        Task::batch([
+            focus,
+            Task::perform(ipc::patch_task(gid, ipc::TaskPatch { name: Some(value), ..Default::default() }), move |r| Message::Patched(g.clone(), r)),
+        ])
+    }
+
+    /// 인라인 섹션 이름 편집을 저장하고 종료한다. 변경이 없으면 API 를 호출하지 않는다.
+    fn commit_section_rename(&mut self) -> Task<Message> {
+        let Some((gid, name)) = self.renaming_section.take() else { return Task::none() };
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return Task::none();
+        }
+        let key = self.list_key();
+        let list = if key == "my" { self.my_tasks.as_mut() } else { self.projects.get_mut(&key) };
+        let mut changed = false;
+        if let Some(s) = list.and_then(|l| l.sections.iter_mut().find(|s| s.gid == gid))
+            && s.name != name
+        {
+            s.name = name.clone();
+            changed = true;
+        }
+        if !changed {
+            return Task::none();
+        }
+        Task::perform(ipc::rename_section(gid, name), Message::SectionDone)
+    }
+
     fn cache_rich(&mut self, d: &ipc::TaskDetail) {
         if d.has_rich_notes() {
             self.rich.insert(format!("notes:{}", d.row.gid), html::parse(&d.html_notes));
         }
         for s in &d.stories {
-            let inner = s.html_text.trim().trim_start_matches("<body>").trim_end_matches("</body>");
-            if s.kind == "comment" && inner.contains('<') {
+            if s.kind == "comment" && story_is_rich(&s.html_text) {
                 self.rich.entry(format!("story:{}", s.gid)).or_insert_with(|| html::parse(&s.html_text));
             }
         }
@@ -1023,8 +1366,20 @@ impl App {
 
     /// 받은 작업 상세를 넣는다. 되돌리기를 기다리는 삭제 댓글은 다시 받아도 숨긴다.
     fn store_detail(&mut self, gid: String, mut d: ipc::TaskDetail) {
+        const MAX_UI_DETAILS: usize = 128;
+        const MAX_UI_RICH: usize = 512;
         if let Some(p) = self.pending_delete.as_ref().filter(|p| p.task == gid) {
             d.stories.retain(|s| s.gid != p.story.gid);
+        }
+        if self.details.len() >= MAX_UI_DETAILS && !self.details.contains_key(&gid) {
+            let active_pane = self.tab().pane.as_deref().map(str::to_string);
+            if let Some(evict) = self.details.keys().find(|k| Some(k.as_str()) != active_pane.as_deref()).cloned() {
+                self.details.remove(&evict);
+            }
+        }
+        while self.rich.len() > MAX_UI_RICH {
+            let Some(evict) = self.rich.keys().next().cloned() else { break };
+            self.rich.remove(&evict);
         }
         self.details.insert(gid, d);
     }
@@ -1075,10 +1430,11 @@ impl App {
         self.workspace()
     }
 
-    /// 지금 탭 목록의 보기 설정 키(내 작업은 "my", 프로젝트는 gid)
+    /// 지금 탭 목록의 보기 설정 키(내 작업은 "my", 프로젝트는 gid, 검색은 "search")
     pub fn list_key(&self) -> String {
         match &self.tab().page {
             Page::Project { gid, .. } => gid.clone(),
+            Page::Search { .. } => "search".into(),
             _ => "my".into(),
         }
     }
@@ -1086,7 +1442,7 @@ impl App {
     pub fn view_opts(&self) -> viewopts::ViewOpts {
         let key = self.list_key();
         self.views.get(&key).cloned().unwrap_or_else(|| {
-            // 웹 기본값: 내 작업은 "Incomplete tasks"(Filters: 1), 프로젝트는 필터 없음
+            // 웹 기본값: 내 작업은 "Incomplete tasks"(Filters: 1), 프로젝트·검색은 필터 없음
             let mut o = viewopts::ViewOpts::default();
             if key != "my" {
                 o.completion = viewopts::Completion::All;
@@ -1100,7 +1456,9 @@ impl App {
         let list = match &self.tab().page {
             Page::MyTasks | Page::Home => self.my_tasks.as_ref(),
             Page::Project { gid, .. } => self.projects.get(gid),
-            Page::Inbox => None,
+            Page::Search { .. } => self.search_page_tasks.as_ref(),
+            Page::Profile { gid, .. } => self.user_profile_lists.get(gid),
+            Page::Inbox | Page::Projects | Page::Portfolios | Page::Portfolio { .. } | Page::Team { .. } => None,
         };
         let Some(list) = list else { return Vec::new() };
         list::grouped(self, list)
@@ -1119,11 +1477,13 @@ impl App {
         self.tab().pane.clone().or_else(|| self.tab().selected.clone())
     }
 
-    fn current_list(&self) -> Option<&ipc::TaskList> {
+    pub fn current_list(&self) -> Option<&ipc::TaskList> {
         match &self.tab().page {
             Page::MyTasks | Page::Home => self.my_tasks.as_ref(),
             Page::Project { gid, .. } => self.projects.get(gid),
-            Page::Inbox => None,
+            Page::Search { .. } => self.search_page_tasks.as_ref(),
+            Page::Profile { gid, .. } => self.user_profile_lists.get(gid),
+            Page::Inbox | Page::Projects | Page::Portfolios | Page::Portfolio { .. } | Page::Team { .. } => None,
         }
     }
 
@@ -1154,17 +1514,28 @@ impl App {
         Task::perform(ipc::move_task(gid, section, before, after), Message::Moved)
     }
 
-    /// 댓글 칸에서 커서 앞 "@검색어" 가 바뀌면 사람을 찾는다(없어지면 목록을 닫는다)
-    fn refresh_mention(&mut self) -> Task<Message> {
-        let q = self.draft.as_ref().and_then(|d| mention_query(&d.comment));
+    /// 편집기(댓글·설명·댓글 수정)에서 커서 앞 "@검색어" 가 바뀌면 사람을 찾는다(없어지면 목록을 닫는다)
+    fn refresh_mention_for(&mut self, target: MentionTarget) -> Task<Message> {
+        let q = match target {
+            MentionTarget::Comment => self.draft.as_ref().and_then(|d| mention_query(&d.comment)),
+            MentionTarget::Notes => self.draft.as_ref().filter(|d| !d.notes_locked).and_then(|d| mention_query(&d.notes)),
+            MentionTarget::StoryEdit => self.story_edit.as_ref().and_then(|e| mention_query(&e.content)),
+            MentionTarget::StoryReply => self.story_reply.as_ref().and_then(|r| mention_query(&r.content)),
+        };
         match q {
             None => {
-                self.mention = None;
+                if self.mention.as_ref().is_some_and(|m| m.target == target) {
+                    self.mention = None;
+                }
                 Task::none()
             }
-            Some(q) if self.mention.as_ref().is_some_and(|m| m.query == q) => Task::none(),
+            Some(q) if self.mention.as_ref().is_some_and(|m| m.target == target && m.query == q) => Task::none(),
             Some(q) => {
                 let m = self.mention.get_or_insert_with(Mention::default);
+                if m.target != target {
+                    m.target = target;
+                    m.results = None;
+                }
                 m.seq += 1;
                 m.query = q.clone();
                 let seq = m.seq;
@@ -1226,12 +1597,105 @@ impl App {
             }
             for s in d.subtasks.iter_mut().filter(|s| s.gid == gid) {
                 s.due_on = due.clone();
+                s.due_at = None;
+            }
+        }
+    }
+
+    fn set_due_at_everywhere(&mut self, gid: &str, due_at: Option<String>) {
+        let due_on = due_at.as_deref().and_then(dates::parse).map(|d| d.format("%Y-%m-%d").to_string());
+        for l in self.my_tasks.iter_mut().chain(self.projects.values_mut()) {
+            for t in l.tasks.iter_mut().filter(|t| t.gid == gid) {
+                t.due_at = due_at.clone();
+                if due_on.is_some() {
+                    t.due_on = due_on.clone();
+                }
+            }
+        }
+        for d in self.details.values_mut() {
+            if d.row.gid == gid {
+                d.row.due_at = due_at.clone();
+                if due_on.is_some() {
+                    d.row.due_on = due_on.clone();
+                }
+            }
+            for s in d.subtasks.iter_mut().filter(|s| s.gid == gid) {
+                s.due_at = due_at.clone();
+                if due_on.is_some() {
+                    s.due_on = due_on.clone();
+                }
+            }
+        }
+    }
+
+    fn set_start_everywhere(&mut self, gid: &str, start: Option<String>) {
+        for l in self.my_tasks.iter_mut().chain(self.projects.values_mut()) {
+            for t in l.tasks.iter_mut().filter(|t| t.gid == gid) {
+                t.start_on = start.clone();
+            }
+        }
+        for d in self.details.values_mut() {
+            if d.row.gid == gid {
+                d.row.start_on = start.clone();
+            }
+            for s in d.subtasks.iter_mut().filter(|s| s.gid == gid) {
+                s.start_on = start.clone();
+            }
+        }
+    }
+
+    fn apply_format(content: &mut text_editor::Content, f: Fmt) {
+        use iced::widget::text_editor::{Action, Edit, Motion};
+        let sel = content.selection().unwrap_or_default();
+        let paste = |c: &mut text_editor::Content, s: String| c.perform(Action::Edit(Edit::Paste(std::sync::Arc::new(s))));
+        match f {
+            Fmt::Normal | Fmt::H1 | Fmt::H2 | Fmt::H3 | Fmt::Bullet | Fmt::Numbered | Fmt::Quote | Fmt::CodeBlock => {
+                let line_no = content.cursor().position.line;
+                let text = content.text();
+                let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+                if lines.is_empty() {
+                    lines.push(String::new());
+                }
+                let i = line_no.min(lines.len() - 1);
+                let cur = lines[i].clone();
+                let body = strip_block_prefix(&cur).to_string();
+                let same = f != Fmt::Normal && f != Fmt::CodeBlock && cur.starts_with(f.prefix()) && (f != Fmt::Numbered || cur != body);
+                let mut extra = 0;
+                if f == Fmt::CodeBlock {
+                    lines.splice(i..=i, ["```".to_string(), body, "```".to_string()]);
+                    extra = 1;
+                } else {
+                    lines[i] = if same || f == Fmt::Normal { body } else { format!("{}{body}", f.prefix()) };
+                }
+                *content = text_editor::Content::with_text(&lines.join("\n"));
+                content.perform(Action::Move(Motion::DocumentStart));
+                for _ in 0..i + extra {
+                    content.perform(Action::Move(Motion::Down));
+                }
+                content.perform(Action::Move(Motion::End));
+            }
+            Fmt::Link => paste(content, format!("[{}](https://)", if sel.is_empty() { "링크" } else { &sel })),
+            _ => {
+                let m = match f {
+                    Fmt::Bold => "**",
+                    Fmt::Italic => "*",
+                    Fmt::Strike => "~~",
+                    Fmt::Underline => "__",
+                    Fmt::Highlight => "==",
+                    _ => "`",
+                };
+                paste(content, format!("{m}{sel}{m}"));
+                if sel.is_empty() {
+                    for _ in 0..m.chars().count() {
+                        content.perform(Action::Move(Motion::Left));
+                    }
+                }
             }
         }
     }
 
     fn set_completed_everywhere(&mut self, gid: &str, done: bool) {
-        let lists = self.my_tasks.iter_mut().chain(self.projects.values_mut());
+        let lists = self.my_tasks.iter_mut().chain(self.projects.values_mut()).chain(self.search_page_tasks.iter_mut()).chain(self.user_profile_lists.values_mut());
         for l in lists {
             for t in l.tasks.iter_mut().filter(|t| t.gid == gid) {
                 t.completed = done;
@@ -1249,6 +1713,13 @@ impl App {
 
     fn navigate(&mut self, page: Page) -> Task<Message> {
         let flush = self.flush_draft();
+        self.search_open = false;
+        self.search_cursor = None;
+        self.portfolio_add_open = false;
+        if matches!(page, Page::Search { .. }) {
+            self.search_page_tasks = None;
+            self.search_page_error = None;
+        }
         let tab = self.tab_mut();
         if tab.page != page {
             let prev = std::mem::replace(&mut tab.page, page);
@@ -1265,9 +1736,9 @@ impl App {
         match msg {
             Message::Booted(Ok(me)) => {
                 self.conn = Conn::Ready;
-                let ws = me.workspace.gid.clone();
                 let photo = me.photo.clone();
                 self.me = Some(me);
+                let ws = self.workspace();
                 let shots = if shots::dir().is_some() {
                     Task::perform(tokio::time::sleep(Duration::from_secs(4)), |_| Message::ShotRun(0))
                 } else {
@@ -1330,6 +1801,13 @@ impl App {
                 Ok(n) => {
                     let photos: Vec<Option<String>> =
                         n.iter().map(|x| x.created_by.as_ref().and_then(|u| u.photo.clone())).collect();
+                    // 수신함 댓글 서식·멘션 알약 파싱 캐시
+                    for x in &n {
+                        let inner = x.story_html_text.trim().trim_start_matches("<body>").trim_end_matches("</body>");
+                        if x.story_resource_subtype == "comment_added" && inner.contains('<') {
+                            self.rich.entry(format!("inbox:{}", x.gid)).or_insert_with(|| html::parse(&x.story_html_text));
+                        }
+                    }
                     // 새로 온 안 읽은 알림은 데스크톱 알림(맥 앱의 알림처럼). 처음 받은 목록은 기준으로만 쓴다.
                     if let Some(old) = self.inbox.as_ref() {
                         let fresh: Vec<&ipc::Notification> = n.iter().filter(|x| !x.is_read && !old.iter().any(|o| o.gid == x.gid)).collect();
@@ -1347,14 +1825,28 @@ impl App {
                 Ok(d) => {
                     let mut photos: Vec<Option<String>> = d.row.followers.iter().map(|u| u.photo.clone()).collect();
                     photos.extend(d.stories.iter().map(|s| s.created_by.as_ref().and_then(|u| u.photo.clone())));
+                    photos.extend(d.subtasks.iter().map(|s| s.assignee.as_ref().and_then(|a| a.photo.clone())));
                     photos.push(d.row.assignee.as_ref().and_then(|a| a.photo.clone()));
-                    // 첨부 이미지 미리보기
+                    // 첨부·인라인 이미지 미리보기
                     photos.extend(d.attachments.iter().filter(|a| a.is_image() && !a.download_url.is_empty()).map(|a| Some(a.download_url.clone())));
-                    let editing = self.draft.as_ref().is_some_and(|x| x.gid == gid && (x.title_dirty || x.notes_dirty));
+                    photos.extend(d.inline_images.values().filter(|u| !u.is_empty()).map(|u| Some(u.clone())));
+                    let editing = self.draft.as_ref().is_some_and(|x| x.gid == gid && (x.title_dirty || x.notes_dirty || x.notes_editing));
                     if self.tab().pane.as_deref() == Some(gid.as_str()) && !editing {
                         self.set_draft_from(&d);
                     }
                     self.cache_rich(&d);
+                    if let Some(blocks) = self.rich.get(&format!("notes:{}", d.row.gid)) {
+                        for u in html::image_urls(blocks, &d.inline_images) {
+                            photos.push(Some(u));
+                        }
+                    }
+                    for s in &d.stories {
+                        if let Some(blocks) = self.rich.get(&format!("story:{}", s.gid)) {
+                            for u in html::image_urls(blocks, &d.inline_images) {
+                                photos.push(Some(u));
+                            }
+                        }
+                    }
                     self.store_detail(gid, d);
                     self.want_images(photos.iter().map(|p| p.as_deref()))
                 }
@@ -1366,6 +1858,12 @@ impl App {
             Message::ImageLoaded(url, r) => {
                 self.pending_images.remove(&url);
                 if let Ok(bytes) = r {
+                    const MAX_UI_IMAGES: usize = 256;
+                    if self.images.len() >= MAX_UI_IMAGES
+                        && let Some(evict) = self.images.keys().next().cloned()
+                    {
+                        self.images.remove(&evict);
+                    }
                     self.images.insert(url, image::Handle::from_bytes(bytes));
                 }
                 Task::none()
@@ -1373,6 +1871,13 @@ impl App {
             Message::Navigate(page) => self.navigate(page),
             Message::SetMode(m) => {
                 self.tab_mut().mode = m;
+                if m == ListMode::Overview
+                    && let Page::Project { gid, .. } = self.tab().page.clone()
+                    && !self.project_overviews.contains_key(&gid)
+                {
+                    let g = gid.clone();
+                    return Task::perform(ipc::project_overview(gid, false), move |r| Message::ProjectOverviewLoaded(g.clone(), r));
+                }
                 Task::none()
             }
             Message::OpenTask(gid) => {
@@ -1381,8 +1886,13 @@ impl App {
                 }
                 let flush = self.flush_draft();
                 self.pane_menu = false;
+                self.custom_status_menu = false;
+                self.cf_menu = None;
+                self.cf_edit = None;
+                self.composer_popup = None;
                 self.story_menu = None;
                 self.story_edit = None;
+                self.story_reply = None;
                 self.subtask_input = None;
                 self.pane_picker = None;
                 self.pane_section_menu = None;
@@ -1399,6 +1909,8 @@ impl App {
                 let flush = self.flush_draft();
                 self.tab_mut().pane = None;
                 self.draft = None;
+                self.story_edit = None;
+                self.story_reply = None;
                 flush
             }
             Message::ToggleSidebar => {
@@ -1427,11 +1939,39 @@ impl App {
                     self.counts.remove(&gid);
                     self.set_completed_everywhere(&gid, d.row.completed);
                     self.cache_rich(&d);
+                    if let Some(dr) = self.draft.as_mut().filter(|x| x.gid == gid) {
+                        dr.saving_title = None;
+                        dr.saving_notes = None;
+                        if !dr.notes_dirty {
+                            dr.notes_rich = d.has_rich_notes();
+                        }
+                    }
                     self.store_detail(gid, d);
                     Task::none()
                 }
                 Err(e) => {
-                    self.error = Some(e);
+                    // 편집 저장이 실패했으면 dirty·이전 원본을 복구해 편집 내용이 유실되지 않게 한다
+                    let mut restored = false;
+                    if let Some(dr) = self.draft.as_mut().filter(|x| x.gid == gid) {
+                        if let Some(prev) = dr.saving_title.take() {
+                            dr.orig_title = prev;
+                            dr.title_dirty = true;
+                            restored = true;
+                        }
+                        if let Some(prev) = dr.saving_notes.take() {
+                            dr.orig_notes = prev;
+                            dr.notes_dirty = true;
+                            restored = true;
+                        }
+                    }
+                    self.error = Some(e.clone());
+                    if restored {
+                        self.toast = Some(if self.lang == i18n::Lang::Ko {
+                            format!("저장 실패(편집 내용 유지됨): {e}")
+                        } else {
+                            format!("Save failed (edits kept): {e}")
+                        });
+                    }
                     // 낙관적 반영을 되돌리기 위해 다시 불러온다
                     self.load_page()
                 }
@@ -1457,15 +1997,20 @@ impl App {
             Message::NotesAction(a) => {
                 if let Some(d) = self.draft.as_mut() {
                     let edit = a.is_edit();
+                    let click = matches!(a, text_editor::Action::Click(_));
                     if edit && d.notes_locked {
                         return Task::none();
                     }
                     d.notes.perform(a);
+                    if click && !d.notes_locked {
+                        d.notes_editing = true;
+                    }
                     if edit {
                         d.notes_dirty = true;
+                        d.notes_editing = true;
                     }
                 }
-                Task::none()
+                self.refresh_mention_for(MentionTarget::Notes)
             }
             Message::FlushDraft => self.flush_draft(),
             Message::EditNotes => {
@@ -1473,6 +2018,40 @@ impl App {
                     d.notes_editing = true;
                 }
                 iced::widget::operation::focus(pane::NOTES_ID)
+            }
+            Message::FinishNotesEdit => {
+                if self.mention.as_ref().is_some_and(|m| m.target == MentionTarget::Notes) {
+                    self.mention = None;
+                }
+                let flush = self.flush_draft();
+                if let Some(d) = self.draft.as_mut()
+                    && !d.notes_locked
+                {
+                    let gid = d.gid.clone();
+                    let text = d.notes.text().trim_end_matches('\n').to_string();
+                    match fmt::to_notes_html(&text, &d.notes_mentions) {
+                        Some(h) => {
+                            self.rich.insert(format!("notes:{gid}"), html::parse(&h));
+                            d.notes_rich = true;
+                        }
+                        None => {
+                            self.rich.remove(&format!("notes:{gid}"));
+                            d.notes_rich = false;
+                        }
+                    }
+                    d.notes_editing = false;
+                }
+                flush
+            }
+            Message::CheckNotesFocus => iced::widget::operation::is_focused(pane::NOTES_ID).map(Message::NotesFocusChecked),
+            Message::NotesFocusChecked(focused) => {
+                if !focused
+                    && !self.mention.as_ref().is_some_and(|m| m.target == MentionTarget::Notes)
+                    && self.draft.as_ref().is_some_and(|d| d.notes_editing || d.notes_dirty)
+                {
+                    return self.update(Message::FinishNotesEdit);
+                }
+                Task::none()
             }
             Message::FmtMenu(v) => {
                 self.fmt_menu = v;
@@ -1486,7 +2065,7 @@ impl App {
                 // 드롭다운에서 고르면 그 드롭다운만 닫고 부모 패널로 돌아간다(웹과 같음)
                 use viewopts::Menu;
                 self.view_menu = match self.view_menu {
-                    Some(Menu::FilterCompletion | Menu::FilterDue | Menu::FilterAdd) => Some(Menu::Filter),
+                    Some(Menu::FilterCompletion | Menu::FilterDue | Menu::FilterAssignee | Menu::FilterProject | Menu::FilterAdd) => Some(Menu::Filter),
                     Some(Menu::SortField | Menu::SortDir) => Some(Menu::Sort),
                     Some(Menu::GroupField | Menu::GroupDir) => Some(Menu::Group),
                     Some(Menu::Column(_)) => None,
@@ -1511,63 +2090,15 @@ impl App {
                 }
             }
             Message::CommentFormat(f) => {
-                use iced::widget::text_editor::{Action, Edit, Motion};
                 self.fmt_menu = None;
                 let Some(d) = self.draft.as_mut() else { return Task::none() };
-                let sel = d.comment.selection().unwrap_or_default();
-                let paste = |c: &mut text_editor::Content, s: String| c.perform(Action::Edit(Edit::Paste(std::sync::Arc::new(s))));
-                match f {
-                    Fmt::Normal | Fmt::H1 | Fmt::H2 | Fmt::H3 | Fmt::Bullet | Fmt::Numbered | Fmt::Quote | Fmt::CodeBlock => {
-                        // 커서가 있는 줄의 블록 표시를 바꾼다(같은 것을 다시 누르면 해제, 웹과 같음)
-                        let line_no = d.comment.cursor().position.line;
-                        let text = d.comment.text();
-                        let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-                        if lines.is_empty() {
-                            lines.push(String::new());
-                        }
-                        let i = line_no.min(lines.len() - 1);
-                        let cur = lines[i].clone();
-                        let body = strip_block_prefix(&cur).to_string();
-                        let same = f != Fmt::Normal && f != Fmt::CodeBlock && cur.starts_with(f.prefix()) && (f != Fmt::Numbered || cur != body);
-                        let mut extra = 0;
-                        if f == Fmt::CodeBlock {
-                            lines.splice(i..=i, ["```".to_string(), body, "```".to_string()]);
-                            extra = 1;
-                        } else {
-                            lines[i] = if same || f == Fmt::Normal { body } else { format!("{}{body}", f.prefix()) };
-                        }
-                        d.comment = text_editor::Content::with_text(&lines.join("\n"));
-                        d.comment.perform(Action::Move(Motion::DocumentStart));
-                        for _ in 0..i + extra {
-                            d.comment.perform(Action::Move(Motion::Down));
-                        }
-                        d.comment.perform(Action::Move(Motion::End));
-                    }
-                    Fmt::Link => paste(&mut d.comment, format!("[{}](https://)", if sel.is_empty() { "링크" } else { &sel })),
-                    _ => {
-                        let m = match f {
-                            Fmt::Bold => "**",
-                            Fmt::Italic => "*",
-                            Fmt::Strike => "~~",
-                            Fmt::Underline => "__",
-                            Fmt::Highlight => "==",
-                            _ => "`",
-                        };
-                        paste(&mut d.comment, format!("{m}{sel}{m}"));
-                        // 선택 없이 누르면 표시 사이에 커서(바로 이어서 입력)
-                        if sel.is_empty() {
-                            for _ in 0..m.chars().count() {
-                                d.comment.perform(Action::Move(Motion::Left));
-                            }
-                        }
-                    }
-                }
+                Self::apply_format(&mut d.comment, f);
                 iced::widget::operation::focus(pane::COMMENT_ID)
             }
             Message::CommentAction(a) => {
                 let Some(d) = self.draft.as_mut() else { return Task::none() };
                 d.comment.perform(a);
-                self.refresh_mention()
+                self.refresh_mention_for(MentionTarget::Comment)
             }
             Message::CloseMention => {
                 self.mention = None;
@@ -1578,32 +2109,99 @@ impl App {
                 if let Some(d) = self.draft.as_mut() {
                     d.comment.perform(Action::Edit(Edit::Insert('@')));
                 }
-                Task::batch([self.refresh_mention(), iced::widget::operation::focus(pane::COMMENT_ID)])
+                Task::batch([iced::widget::operation::focus(pane::COMMENT_ID), self.refresh_mention_for(MentionTarget::Comment)])
             }
             Message::MentionResults(seq, r) => {
                 if let Some(m) = self.mention.as_mut()
                     && m.seq == seq
                     && let Ok(t) = r
                 {
+                    let target = m.target;
+                    let was_empty = m.results.as_ref().is_none_or(Vec::is_empty);
+                    let has_items = !t.users.is_empty();
                     let photos: Vec<Option<String>> = t.users.iter().map(|u| u.photo.clone()).collect();
                     m.results = Some(t.users);
-                    return self.want_images(photos.iter().map(|x| x.as_deref()));
+                    m.selected = 0;
+                    let imgs = self.want_images(photos.iter().map(|x| x.as_deref()));
+                    if was_empty && has_items {
+                        let focus_id = match target {
+                            MentionTarget::Comment => pane::COMMENT_ID,
+                            MentionTarget::Notes => pane::NOTES_ID,
+                            MentionTarget::StoryEdit => pane::STORY_EDIT_ID,
+                            MentionTarget::StoryReply => pane::STORY_REPLY_ID,
+                        };
+                        return Task::batch([iced::widget::operation::focus(focus_id), imgs]);
+                    }
+                    return imgs;
+                }
+                Task::none()
+            }
+            Message::MentionMove(dir) => {
+                if let Some(m) = self.mention.as_mut()
+                    && let Some(r) = m.results.as_ref()
+                {
+                    let len = r.len().min(6);
+                    if len > 0 {
+                        let cur = m.selected.min(len - 1) as i32;
+                        m.selected = (cur + dir).rem_euclid(len as i32) as usize;
+                    }
                 }
                 Task::none()
             }
             Message::PickMention(gid, name) => {
                 use iced::widget::text_editor::{Action, Edit};
                 let Some(m) = self.mention.take() else { return Task::none() };
-                let Some(d) = self.draft.as_mut() else { return Task::none() };
-                // "@검색어" 를 지우고 "@이름 " 을 넣는다
-                for _ in 0..m.query.chars().count() + 1 {
-                    d.comment.perform(Action::Edit(Edit::Backspace));
+                let del_chars = m.query.chars().count() + 1;
+                let pasted = std::sync::Arc::new(format!("@{name} "));
+                match m.target {
+                    MentionTarget::Comment => {
+                        let Some(d) = self.draft.as_mut() else { return Task::none() };
+                        for _ in 0..del_chars {
+                            d.comment.perform(Action::Edit(Edit::Backspace));
+                        }
+                        d.comment.perform(Action::Edit(Edit::Paste(pasted)));
+                        if !d.mentions.iter().any(|(_, g)| *g == gid) {
+                            d.mentions.push((name, gid));
+                        }
+                        iced::widget::operation::focus(pane::COMMENT_ID)
+                    }
+                    MentionTarget::Notes => {
+                        let Some(d) = self.draft.as_mut() else { return Task::none() };
+                        for _ in 0..del_chars {
+                            d.notes.perform(Action::Edit(Edit::Backspace));
+                        }
+                        d.notes.perform(Action::Edit(Edit::Paste(pasted)));
+                        if !d.notes_mentions.iter().any(|(_, g)| *g == gid) {
+                            d.notes_mentions.push((name, gid));
+                        }
+                        d.notes_dirty = true;
+                        d.notes_editing = true;
+                        iced::widget::operation::focus(pane::NOTES_ID)
+                    }
+                    MentionTarget::StoryEdit => {
+                        let Some(e) = self.story_edit.as_mut() else { return Task::none() };
+                        for _ in 0..del_chars {
+                            e.content.perform(Action::Edit(Edit::Backspace));
+                        }
+                        e.content.perform(Action::Edit(Edit::Paste(pasted)));
+                        if !e.mentions.iter().any(|(_, g)| *g == gid) {
+                            e.mentions.push((name, gid));
+                        }
+                        e.plain_only = false;
+                        iced::widget::operation::focus(pane::STORY_EDIT_ID)
+                    }
+                    MentionTarget::StoryReply => {
+                        let Some(r) = self.story_reply.as_mut() else { return Task::none() };
+                        for _ in 0..del_chars {
+                            r.content.perform(Action::Edit(Edit::Backspace));
+                        }
+                        r.content.perform(Action::Edit(Edit::Paste(pasted)));
+                        if !r.mentions.iter().any(|(_, g)| *g == gid) {
+                            r.mentions.push((name, gid));
+                        }
+                        iced::widget::operation::focus(pane::STORY_REPLY_ID)
+                    }
                 }
-                d.comment.perform(Action::Edit(Edit::Paste(std::sync::Arc::new(format!("@{name} ")))));
-                if !d.mentions.iter().any(|(_, g)| *g == gid) {
-                    d.mentions.push((name, gid));
-                }
-                iced::widget::operation::focus(pane::COMMENT_ID)
             }
             Message::CommentSubmit => {
                 let Some(d) = self.draft.as_mut() else { return Task::none() };
@@ -1615,14 +2213,16 @@ impl App {
                 let g = d.gid.clone();
                 let html = fmt::to_html_with(&text, &std::mem::take(&mut d.mentions));
                 self.mention = None;
-                Task::perform(ipc::add_comment(g.clone(), text, html), move |r| Message::CommentAdded(g.clone(), r))
+                Task::perform(ipc::add_comment(g.clone(), text, html, None), move |r| Message::CommentAdded(g.clone(), r))
             }
             Message::CommentAdded(gid, r) => match r {
                 Ok(story) => {
-                    if story.html_text.contains('<') {
+                    if story_is_rich(&story.html_text) {
                         self.rich.insert(format!("story:{}", story.gid), html::parse(&story.html_text));
                     }
-                    if let Some(d) = self.details.get_mut(&gid) {
+                    if let Some(d) = self.details.get_mut(&gid)
+                        && !d.stories.iter().any(|s| s.gid == story.gid)
+                    {
                         d.stories.push(story);
                     }
                     Task::none()
@@ -1672,7 +2272,10 @@ impl App {
                 self.pane_menu = false;
                 self.context_menu = None;
                 self.dialog = Some(dialogs::open(self, kind, gid.clone()));
-                let load = if !gid.is_empty() && !self.projects.contains_key(&gid) {
+                let load = if !gid.is_empty()
+                    && !matches!(kind, dialogs::Kind::NewProject | dialogs::Kind::NewTeam | dialogs::Kind::Invite)
+                    && !self.projects.contains_key(&gid)
+                {
                     let g = gid.clone();
                     Task::perform(ipc::project(g.clone()), move |r| Message::ProjectLoaded(g.clone(), r))
                 } else {
@@ -1680,6 +2283,14 @@ impl App {
                 };
                 let extra = match kind {
                     dialogs::Kind::Portfolio => Task::perform(ipc::portfolios(self.workspace()), Message::DialogPortfolios),
+                    dialogs::Kind::Customize => {
+                        let g = gid.clone();
+                        let ws = self.workspace();
+                        Task::batch([
+                            Task::perform(ipc::project_customize(g.clone(), ws), move |r| Message::DialogCustomizeLoaded(g.clone(), r)),
+                            iced::widget::operation::focus(dialogs::NAME_ID),
+                        ])
+                    }
                     dialogs::Kind::Members => iced::widget::operation::focus(dialogs::QUERY_ID),
                     _ => iced::widget::operation::focus(dialogs::NAME_ID),
                 };
@@ -1756,12 +2367,29 @@ impl App {
                 Some(d) => Task::perform(ipc::project_member(d.gid.clone(), user, false), Message::DialogMemberDone),
                 None => Task::none(),
             },
-            Message::DialogPrivacy(v) => match self.dialog.as_ref() {
+            Message::DialogTeam(gid) => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.team_gid = (!gid.is_empty()).then_some(gid);
+                }
+                Task::none()
+            }
+            Message::DialogDefaultView(v) => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.default_view = v;
+                }
+                Task::none()
+            }
+            Message::DialogPrivacy(v) => match self.dialog.as_mut() {
+                Some(d) if matches!(d.kind, dialogs::Kind::NewProject | dialogs::Kind::NewTeam) => {
+                    d.privacy = v;
+                    Task::none()
+                }
                 Some(d) => {
-                    if let Some(p) = self.projects.get_mut(&d.gid) {
+                    let gid = d.gid.clone();
+                    if let Some(p) = self.projects.get_mut(&gid) {
                         p.privacy_setting = v.to_string();
                     }
-                    Task::perform(ipc::patch_project(d.gid.clone(), serde_json::json!({ "privacy_setting": v })), Message::DialogMemberDone)
+                    Task::perform(ipc::patch_project(gid, serde_json::json!({ "privacy_setting": v })), Message::DialogMemberDone)
                 }
                 None => Task::none(),
             },
@@ -1793,19 +2421,58 @@ impl App {
                     }
                     Ok(new) => {
                         let ko = self.lang == i18n::Lang::Ko;
-                        let (kind, gid) = (d.kind, d.gid.clone());
+                        let (kind, gid, default_view, team_gid) = (d.kind, d.gid.clone(), d.default_view, d.team_gid.clone());
                         self.dialog = None;
                         if self.toast.is_none() {
                             self.toast = Some(match kind {
                                 dialogs::Kind::Template => if ko { "템플릿으로 저장했습니다".into() } else { "Saved as template".into() },
+                                dialogs::Kind::NewProject => if ko { "프로젝트를 만들었습니다".into() } else { "Project created".into() },
                                 dialogs::Kind::NewPortfolio => if ko { "포트폴리오를 만들었습니다".into() } else { "Portfolio created".into() },
                                 dialogs::Kind::NewGoal => if ko { "목표를 만들었습니다".into() } else { "Goal created".into() },
+                                dialogs::Kind::NewTeam => if ko { "팀을 만들었습니다".into() } else { "Team created".into() },
+                                dialogs::Kind::Invite => if ko { "초대를 보냈습니다".into() } else { "Invitation sent".into() },
                                 dialogs::Kind::Status => if ko { "상태 업데이트를 게시했습니다".into() } else { "Status update published".into() },
                                 _ => if ko { "저장했습니다".into() } else { "Saved".into() },
                             });
                         }
-                        let side = Task::perform(ipc::sidebar(self.workspace()), Message::SidebarLoaded);
+                        let ws = self.workspace();
+                        let side = Task::perform(ipc::sidebar(ws.clone()), Message::SidebarLoaded);
                         let dismiss = Task::perform(async { tokio::time::sleep(Duration::from_secs(3)).await }, |_| Message::DismissToast);
+                        // 새 팀 생성 시 사이드바 새로고침 후 팀 Overview 페이지로 이동한다.
+                        if kind == dialogs::Kind::NewTeam
+                            && let Some(tm) = new.clone().filter(|t| !t.gid.is_empty())
+                        {
+                            return Task::batch([side, dismiss, self.navigate(Page::Team { gid: tm.gid, name: tm.name })]);
+                        }
+                        // 초대 완료 시 토스트 표시 후 대상 팀 상세를 재조회한다.
+                        if kind == dialogs::Kind::Invite {
+                            let team_reload = match team_gid.filter(|s| !s.is_empty()) {
+                                Some(tg) => {
+                                    let g = tg.clone();
+                                    Task::perform(ipc::team_detail(tg, true), move |res| Message::TeamDetailLoaded(g.clone(), res))
+                                }
+                                None => Task::none(),
+                            };
+                            return Task::batch([dismiss, team_reload]);
+                        }
+                        // 새 프로젝트 생성 시 사이드바·프로젝트 목록을 갱신하고 생성된 프로젝트 페이지로 이동한다.
+                        if kind == dialogs::Kind::NewProject
+                            && let Some(p) = new.clone().filter(|p| !p.gid.is_empty())
+                        {
+                            let list_refresh = if !ws.is_empty() {
+                                Task::perform(ipc::projects_list(ws, true), Message::ProjectsListLoaded)
+                            } else {
+                                Task::none()
+                            };
+                            let nav = self.navigate(Page::Project { gid: p.gid, name: p.name });
+                            self.tab_mut().mode = match default_view {
+                                "board" => ListMode::Board,
+                                "timeline" => ListMode::Timeline,
+                                "calendar" => ListMode::Calendar,
+                                _ => ListMode::List,
+                            };
+                            return Task::batch([side, list_refresh, dismiss, nav]);
+                        }
                         // 후속 작업은 새 작업을 패널로, 복제하면 새 프로젝트로(웹과 같음)
                         if kind == dialogs::Kind::FollowUp
                             && let Some(t) = new.clone().filter(|p| !p.gid.is_empty())
@@ -1815,6 +2482,10 @@ impl App {
                         }
                         if let Some(p) = new.filter(|p| !p.gid.is_empty()) {
                             return Task::batch([side, dismiss, self.navigate(Page::Project { gid: p.gid, name: p.name })]);
+                        }
+                        if kind == dialogs::Kind::NewPortfolio && !ws.is_empty() {
+                            let pf_refresh = Task::perform(ipc::portfolios(ws), Message::PortfoliosListLoaded);
+                            return Task::batch([side, dismiss, pf_refresh]);
                         }
                         let reload = if gid.is_empty() {
                             Task::none()
@@ -1826,6 +2497,262 @@ impl App {
                     }
                 }
             }
+            Message::ProjectsListLoaded(r) => {
+                match r {
+                    Ok(v) => {
+                        let photos: Vec<Option<String>> = v.iter().map(|p| p.owner.as_ref().and_then(|o| o.photo.clone())).collect();
+                        self.projects_list = Some(v);
+                        self.projects_list_error = None;
+                        return self.want_images(photos.iter().map(|x| x.as_deref()));
+                    }
+                    Err(e) => {
+                        self.projects_list_error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            Message::ProjectsFilter(v) => {
+                self.projects_filter = v;
+                Task::none()
+            }
+            Message::PortfoliosListLoaded(r) => {
+                match r {
+                    Ok(v) => {
+                        self.portfolios_list = Some(v);
+                        self.portfolios_list_error = None;
+                    }
+                    Err(e) => {
+                        self.portfolios_list_error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            Message::PortfolioDetailLoaded(gid, r) => {
+                match r {
+                    Ok(d) => {
+                        let mut photos: Vec<Option<String>> = Vec::new();
+                        if let Some(o) = &d.owner {
+                            photos.push(o.photo.clone());
+                        }
+                        for it in &d.items {
+                            if let Some(o) = &it.owner {
+                                photos.push(o.photo.clone());
+                            }
+                        }
+                        // 탭 제목이 비어 있으면 서버 이름으로 채운다
+                        if let Page::Portfolio { gid: pg, name } = &mut self.tab_mut().page
+                            && *pg == gid
+                            && !d.name.is_empty()
+                        {
+                            *name = d.name.clone();
+                        }
+                        self.portfolio_details.insert(gid.clone(), d);
+                        self.portfolio_detail_errors.remove(&gid);
+                        return self.want_images(photos.iter().map(|x| x.as_deref()));
+                    }
+                    Err(e) => {
+                        self.portfolio_detail_errors.insert(gid, e);
+                    }
+                }
+                Task::none()
+            }
+            Message::PortfolioAddMenu(open) => {
+                self.portfolio_add_open = open;
+                Task::none()
+            }
+            Message::PortfolioAddItem(pf_gid, proj_gid) => {
+                self.portfolio_add_open = false;
+                let g = pf_gid.clone();
+                Task::perform(ipc::portfolio_add(pf_gid, proj_gid), move |r| Message::PortfolioMutated(g.clone(), r))
+            }
+            Message::PortfolioRemoveItem(pf_gid, item_gid) => {
+                let g = pf_gid.clone();
+                Task::perform(ipc::portfolio_remove_item(pf_gid, item_gid), move |r| Message::PortfolioMutated(g.clone(), r))
+            }
+            Message::PortfolioMutated(pf_gid, r) => match r {
+                Ok(()) => {
+                    let g = pf_gid.clone();
+                    Task::perform(ipc::portfolio_detail(pf_gid, true), move |res| Message::PortfolioDetailLoaded(g.clone(), res))
+                }
+                Err(e) => {
+                    self.toast = Some(e);
+                    Task::perform(async { tokio::time::sleep(Duration::from_secs(3)).await }, |_| Message::DismissToast)
+                }
+            },
+            Message::TeamDetailLoaded(gid, r) => {
+                match r {
+                    Ok(d) => {
+                        let mut photos: Vec<Option<String>> = d.members.iter().map(|m| m.photo.clone()).collect();
+                        for p in &d.projects {
+                            if let Some(o) = &p.owner {
+                                photos.push(o.photo.clone());
+                            }
+                        }
+                        if let Page::Team { gid: tg, name } = &mut self.tab_mut().page
+                            && *tg == gid
+                            && !d.name.is_empty()
+                        {
+                            *name = d.name.clone();
+                        }
+                        self.team_details.insert(gid.clone(), d);
+                        self.team_detail_errors.remove(&gid);
+                        return self.want_images(photos.iter().map(|x| x.as_deref()));
+                    }
+                    Err(e) => {
+                        self.team_detail_errors.insert(gid, e);
+                    }
+                }
+                Task::none()
+            }
+            Message::UserProfileLoaded(gid, r) => {
+                match r {
+                    Ok(p) => {
+                        let mut photos: Vec<Option<String>> = vec![p.photo.clone()];
+                        for tk in &p.tasks {
+                            if let Some(a) = &tk.assignee {
+                                photos.push(a.photo.clone());
+                            }
+                        }
+                        if let Page::Profile { gid: pg, name } = &mut self.tab_mut().page
+                            && *pg == gid
+                            && !p.name.is_empty()
+                        {
+                            *name = p.name.clone();
+                        }
+                        let list = ipc::TaskList {
+                            gid: format!("profile:{gid}"),
+                            name: p.name.clone(),
+                            sections: Vec::new(),
+                            tasks: p.tasks.clone(),
+                            ..Default::default()
+                        };
+                        self.user_profile_lists.insert(gid.clone(), list);
+                        self.user_profiles.insert(gid.clone(), p);
+                        self.user_profile_errors.remove(&gid);
+                        return self.want_images(photos.iter().map(|x| x.as_deref()));
+                    }
+                    Err(e) => {
+                        self.user_profile_errors.insert(gid, e);
+                    }
+                }
+                Task::none()
+            }
+            Message::DialogCustomizeLoaded(gid, r) => {
+                if let Some(d) = self.dialog.as_mut()
+                    && d.kind == dialogs::Kind::Customize
+                    && d.gid == gid
+                {
+                    match r {
+                        Ok(c) => {
+                            d.customize = Some(c);
+                            d.error = None;
+                        }
+                        Err(e) => d.error = Some(e),
+                    }
+                }
+                Task::none()
+            }
+            Message::DialogFieldType(ft) => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.field_type = ft;
+                }
+                Task::none()
+            }
+            Message::DialogAddCustomField(field_gid) => {
+                let Some(d) = self.dialog.as_mut() else { return Task::none() };
+                if d.kind != dialogs::Kind::Customize || d.busy {
+                    return Task::none();
+                }
+                d.busy = true;
+                d.error = None;
+                let proj = d.gid.clone();
+                let p2 = proj.clone();
+                Task::perform(ipc::project_add_custom_field(proj, field_gid), move |r| Message::DialogCustomFieldDone(p2.clone(), r))
+            }
+            Message::DialogRemoveCustomField(field_gid) => {
+                let Some(d) = self.dialog.as_mut() else { return Task::none() };
+                if d.kind != dialogs::Kind::Customize || d.busy {
+                    return Task::none();
+                }
+                d.busy = true;
+                d.error = None;
+                let proj = d.gid.clone();
+                let p2 = proj.clone();
+                Task::perform(ipc::project_remove_custom_field(proj, field_gid), move |r| Message::DialogCustomFieldDone(p2.clone(), r))
+            }
+            Message::DialogCustomFieldDone(proj_gid, r) => {
+                if let Some(d) = self.dialog.as_mut()
+                    && d.kind == dialogs::Kind::Customize
+                    && d.gid == proj_gid
+                {
+                    d.busy = false;
+                    match &r {
+                        Ok(()) => {
+                            d.name.clear();
+                            d.error = None;
+                        }
+                        Err(e) => {
+                            d.error = Some(e.clone());
+                            return Task::none();
+                        }
+                    }
+                }
+                let ws = self.workspace();
+                let p1 = proj_gid.clone();
+                let p2 = proj_gid.clone();
+                Task::batch([
+                    Task::perform(ipc::project_opt(proj_gid.clone(), true), move |res| Message::ProjectLoaded(p1.clone(), res)),
+                    Task::perform(ipc::project_customize(proj_gid, ws), move |res| Message::DialogCustomizeLoaded(p2.clone(), res)),
+                ])
+            }
+            Message::DialogInstantiateTemplate(tpl_gid, _tpl_name) => {
+                let Some(d) = self.dialog.as_mut() else { return Task::none() };
+                if d.kind != dialogs::Kind::Customize || d.busy {
+                    return Task::none();
+                }
+                d.busy = true;
+                d.error = None;
+                let proj = d.gid.clone();
+                Task::perform(ipc::instantiate_task_template(tpl_gid, None), move |r| Message::DialogTemplateInstantiated(proj.clone(), r))
+            }
+            Message::DialogTemplateInstantiated(proj_gid, r) => match r {
+                Ok(row) => {
+                    self.dialog = None;
+                    let new_gid = row.gid.clone();
+                    let p1 = proj_gid.clone();
+                    self.toast = Some(if self.lang == i18n::Lang::Ko {
+                        format!("템플릿으로 \"{}\" 작업을 만들었습니다", row.name)
+                    } else {
+                        format!("Created \"{}\" from template", row.name)
+                    });
+                    Task::batch([
+                        Task::perform(ipc::project_opt(proj_gid, true), move |res| Message::ProjectLoaded(p1.clone(), res)),
+                        self.update(Message::OpenTask(new_gid)),
+                        Task::perform(async { tokio::time::sleep(Duration::from_secs(3)).await }, |_| Message::DismissToast),
+                    ])
+                }
+                Err(e) => {
+                    if let Some(d) = self.dialog.as_mut() {
+                        d.busy = false;
+                        d.error = Some(e);
+                    }
+                    Task::none()
+                }
+            },
+            Message::TeamRemoveMember(team_gid, user_gid) => {
+                let g = team_gid.clone();
+                Task::perform(ipc::remove_team_member(team_gid, user_gid), move |r| Message::TeamMemberRemoved(g.clone(), r))
+            }
+            Message::TeamMemberRemoved(team_gid, r) => match r {
+                Ok(()) => {
+                    let g = team_gid.clone();
+                    Task::perform(ipc::team_detail(team_gid, true), move |res| Message::TeamDetailLoaded(g.clone(), res))
+                }
+                Err(e) => {
+                    self.toast = Some(e);
+                    Task::perform(async { tokio::time::sleep(Duration::from_secs(3)).await }, |_| Message::DismissToast)
+                }
+            },
             Message::DialogPortfolios(r) => {
                 if let Some(d) = self.dialog.as_mut() {
                     match r {
@@ -1999,26 +2926,51 @@ impl App {
                 Task::batch([iced::clipboard::write(url), Task::perform(async { tokio::time::sleep(Duration::from_secs(3)).await }, |_| Message::DismissToast)])
             }
             Message::StoryEditStart(task, sg) => {
+                let pinned_copy = self.story_menu.as_deref().is_some_and(|k| k.starts_with("pin:"));
                 self.story_menu = None;
                 let Some(st) = self.details.get(&task).and_then(|d| d.stories.iter().find(|s| s.gid == sg)) else { return Task::none() };
-                // 표시 문법으로 옮겼다 되돌리면 달라지는 댓글(표·이미지, 글자 그대로의 * 등)은 잃지 않게 웹에서 고친다
-                let Some((text, mentions)) = html::comment_markup(&st.html_text, &st.text, self.rich.get(&format!("story:{sg}")).map(|b| b.as_slice())) else {
-                    return self.update(Message::OpenUrl(st.permalink_url.clone()));
+                // 표·이미지처럼 표시 문법으로 되돌릴 수 없는 댓글만 손실 방지를 위해 브라우저에서 연다
+                let Some(ed) = html::comment_markup(&st.html_text, &st.text, self.rich.get(&format!("story:{sg}")).map(|b| b.as_slice())) else {
+                    let url = st.permalink_url.clone();
+                    self.toast = Some(if self.lang == i18n::Lang::Ko {
+                        "표·이미지 등 복잡한 서식이 포함된 댓글은 브라우저에서 수정합니다"
+                    } else {
+                        "Comments with tables or images open in browser to preserve formatting"
+                    }
+                    .to_string());
+                    return Task::batch([
+                        self.update(Message::OpenUrl(url)),
+                        Task::perform(async { tokio::time::sleep(Duration::from_secs(3)).await }, |_| Message::DismissToast),
+                    ]);
                 };
-                self.story_edit = Some(StoryEdit { task, gid: sg, orig: text.clone(), content: text_editor::Content::with_text(&text), mentions });
+                self.story_edit = Some(StoryEdit {
+                    task,
+                    gid: sg,
+                    orig: ed.text.clone(),
+                    content: text_editor::Content::with_text(&ed.text),
+                    mentions: ed.mentions,
+                    plain_only: ed.plain_only,
+                    pinned_copy,
+                });
                 iced::widget::operation::focus(pane::STORY_EDIT_ID)
             }
             Message::StoryEditAction(a) => {
                 if let Some(e) = self.story_edit.as_mut() {
                     e.content.perform(a);
                 }
-                Task::none()
+                self.refresh_mention_for(MentionTarget::StoryEdit)
             }
             Message::StoryEditCancel => {
                 self.story_edit = None;
+                if self.mention.as_ref().is_some_and(|m| m.target == MentionTarget::StoryEdit) {
+                    self.mention = None;
+                }
                 Task::none()
             }
             Message::StoryEditSave => {
+                if self.mention.as_ref().is_some_and(|m| m.target == MentionTarget::StoryEdit) {
+                    self.mention = None;
+                }
                 let Some(e) = self.story_edit.take() else { return Task::none() };
                 let text = e.content.text().trim().to_string();
                 if text.is_empty() {
@@ -2028,7 +2980,7 @@ impl App {
                 if text == e.orig.trim() {
                     return Task::none();
                 }
-                let html = fmt::to_html_with(&text, &e.mentions);
+                let html = if e.plain_only { None } else { fmt::to_html_with(&text, &e.mentions) };
                 match &html {
                     Some(h) => {
                         self.rich.insert(format!("story:{}", e.gid), html::parse(h));
@@ -2039,6 +2991,7 @@ impl App {
                 }
                 if let Some(st) = self.story_mut(&e.task, &e.gid) {
                     st.text = text.clone();
+                    st.html_text = html.clone().unwrap_or_default();
                     st.is_edited = true;
                 }
                 let body = match html {
@@ -2048,8 +3001,66 @@ impl App {
                 let t = e.task.clone();
                 Task::perform(ipc::patch_story(e.gid, e.task, body), move |r| Message::StoryUpdated(t.clone(), r))
             }
+            Message::StoryReplyStart(task, sg) => {
+                self.story_menu = None;
+                let Some(d) = self.details.get(&task) else { return Task::none() };
+                let Some(st) = d.stories.iter().find(|s| s.gid == sg) else { return Task::none() };
+                // 대댓글에서 Reply 를 누르면 1단계 중첩 규칙에 따라 부모 댓글 스레드에 답글을 단다
+                let target = st
+                    .anchor_gid
+                    .as_deref()
+                    .filter(|a| !a.is_empty() && st.comment_gid.as_deref() != Some(*a))
+                    .and_then(|a| d.stories.iter().find(|p| p.kind == "comment" && p.comment_gid.as_deref() == Some(a)))
+                    .unwrap_or(st);
+                let Some(comment_gid) = target.comment_gid.as_deref().filter(|s| !s.is_empty()).map(str::to_string) else {
+                    let url = target.permalink_url.clone();
+                    return self.update(Message::OpenUrl(url));
+                };
+                let parent_story_gid = target.gid.clone();
+                self.story_edit = None;
+                if !self.story_reply.as_ref().is_some_and(|r| r.task == task && r.parent_story_gid == parent_story_gid) {
+                    self.story_reply = Some(StoryReply {
+                        task,
+                        parent_story_gid,
+                        parent_comment_gid: comment_gid,
+                        content: text_editor::Content::new(),
+                        mentions: Vec::new(),
+                    });
+                }
+                iced::widget::operation::focus(pane::STORY_REPLY_ID)
+            }
+            Message::StoryReplyAction(a) => {
+                if let Some(r) = self.story_reply.as_mut() {
+                    r.content.perform(a);
+                }
+                self.refresh_mention_for(MentionTarget::StoryReply)
+            }
+            Message::StoryReplyCancel => {
+                self.story_reply = None;
+                if self.mention.as_ref().is_some_and(|m| m.target == MentionTarget::StoryReply) {
+                    self.mention = None;
+                }
+                Task::none()
+            }
+            Message::StoryReplySubmit => {
+                if self.mention.as_ref().is_some_and(|m| m.target == MentionTarget::StoryReply) {
+                    self.mention = None;
+                }
+                let Some(r) = self.story_reply.take() else { return Task::none() };
+                let text = r.content.text().trim().to_string();
+                if text.is_empty() {
+                    self.story_reply = Some(r);
+                    return Task::none();
+                }
+                let html = fmt::to_html_with(&text, &r.mentions);
+                let g = r.task.clone();
+                Task::perform(ipc::add_comment(g.clone(), text, html, Some(r.parent_comment_gid)), move |res| Message::CommentAdded(g.clone(), res))
+            }
             Message::StoryDelete(task, sg) => {
                 self.story_menu = None;
+                if self.story_reply.as_ref().is_some_and(|r| r.task == task && r.parent_story_gid == sg) {
+                    self.story_reply = None;
+                }
                 // 앞서 미뤄 둔 삭제가 있으면 지금 보낸다
                 let earlier = match self.pending_delete.as_ref() {
                     Some(p) => self.update(Message::StoryDeleteCommit(p.story.gid.clone())),
@@ -2084,8 +3095,7 @@ impl App {
             }
             Message::StoryUpdated(task, r) => match r {
                 Ok(st) => {
-                    let inner = st.html_text.trim().trim_start_matches("<body>").trim_end_matches("</body>");
-                    if inner.contains('<') {
+                    if story_is_rich(&st.html_text) {
                         self.rich.insert(format!("story:{}", st.gid), html::parse(&st.html_text));
                     } else {
                         self.rich.remove(&format!("story:{}", st.gid));
@@ -2121,6 +3131,49 @@ impl App {
                     self.load_task(task)
                 }
             },
+            Message::OpenAttachment(gid, name, view_url) => {
+                let fallback = view_url.clone();
+                Task::perform(
+                    async move {
+                        let (hdr_name, bytes) = ipc::attachment_file(gid.clone()).await?;
+                        let final_name = if hdr_name.is_empty() { name } else { hdr_name };
+                        if ipc::is_executable_attachment(&final_name) {
+                            return Err("executable attachment opens in browser".into());
+                        }
+                        ipc::save_attachment_cache(&gid, &final_name, &bytes).await
+                    },
+                    move |r| Message::AttachmentOpened(fallback.clone(), r),
+                )
+            }
+            Message::AttachmentOpened(view_url, r) => match r {
+                Ok(path) => {
+                    #[cfg(not(test))]
+                    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+                    #[cfg(test)]
+                    let _ = path;
+                    Task::none()
+                }
+                Err(_) => self.update(Message::OpenUrl(view_url)),
+            },
+            Message::StopNotifications(task) => {
+                self.story_menu = None;
+                let Some(me) = self.me.as_ref().map(|m| m.gid.clone()).filter(|g| !g.is_empty()) else {
+                    return Task::none();
+                };
+                if let Some(d) = self.details.get_mut(&task) {
+                    d.row.followers.retain(|f| f.gid != me);
+                }
+                self.toast = Some(
+                    if self.lang == i18n::Lang::Ko {
+                        "이 작업의 알림을 껐습니다"
+                    } else {
+                        "Stopped notifications for this task"
+                    }
+                    .into(),
+                );
+                let g = task.clone();
+                Task::perform(ipc::task_rel_remove(task, "followers", me), move |r| Message::PatchedReload(g.clone(), r))
+            }
             Message::OpenNotification(task) => {
                 let ws = self.workspace();
                 let mut gids: Vec<String> = Vec::new();
@@ -2156,6 +3209,8 @@ impl App {
                 if let Some(x) = self.home_half.get_mut(i) {
                     *x = half;
                 }
+                self.local.home_half = Some(self.home_half);
+                self.save_local();
                 self.home_menu = None;
                 Task::none()
             }
@@ -2221,7 +3276,9 @@ impl App {
             }
             Message::CountsLoaded(r) => {
                 if let Ok(m) = r {
+                    let covers: Vec<Option<String>> = m.values().filter(|c| !c.cover_image.is_empty()).map(|c| Some(c.cover_image.clone())).collect();
                     self.counts.extend(m);
+                    return self.want_images(covers.iter().map(|u| u.as_deref()));
                 }
                 Task::none()
             }
@@ -2293,14 +3350,28 @@ impl App {
                 if self.tab().pane.is_none() {
                     return Task::none();
                 }
-                self.pane_picker = Some(PanePicker { kind, query: String::new(), results: None, seq: 0 });
+                self.pane_picker = Some(PanePicker { kind, query: String::new(), results: None, selected: 0, seq: 0 });
                 Task::batch([self.fetch_pane_picker(), iced::widget::operation::focus(pane::PICKER_ID)])
             }
             Message::PanePickerQuery(q) => {
                 if let Some(p) = self.pane_picker.as_mut() {
                     p.query = q;
+                    p.selected = 0;
                 }
                 self.fetch_pane_picker()
+            }
+            Message::PanePickerSubmit => {
+                let picked = self.tab().pane.as_deref()
+                    .and_then(|g| self.details.get(g))
+                    .and_then(|d| {
+                        let p = self.pane_picker.as_ref()?;
+                        let msgs = pane::pane_picker_messages(d, p);
+                        if msgs.is_empty() { None } else { Some(msgs[p.selected.min(msgs.len() - 1)].clone()) }
+                    });
+                match picked {
+                    Some(msg) => self.update(msg),
+                    None => Task::none(),
+                }
             }
             Message::PanePickerResults(seq, r) => {
                 if let Some(p) = self.pane_picker.as_mut()
@@ -2309,6 +3380,7 @@ impl App {
                 {
                     let photos: Vec<Option<String>> = t.users.iter().map(|u| u.photo.clone()).collect();
                     p.results = Some(t);
+                    p.selected = 0;
                     return self.want_images(photos.iter().map(|x| x.as_deref()));
                 }
                 Task::none()
@@ -2453,8 +3525,15 @@ impl App {
             }
             Message::HtmlLink(l) => match l {
                 html::Link::Task(g) => self.update(Message::OpenTask(g)),
-                html::Link::User(g) => self.update(Message::OpenUrl(format!("https://app.asana.com/0/profile/{g}"))),
-                html::Link::Url(u) => self.update(Message::OpenUrl(u)),
+                html::Link::Project(g) => {
+                    let name = self.sidebar.projects.iter().chain(self.sidebar.favorites.iter()).find(|p| p.gid == g).map(|p| p.name.clone()).unwrap_or_default();
+                    self.navigate(Page::Project { gid: g, name })
+                }
+                html::Link::User(g) => {
+                    let name = self.user_profiles.get(&g).map(|p| p.name.clone()).unwrap_or_default();
+                    self.navigate(Page::Profile { gid: g, name })
+                }
+                html::Link::Story(_, u) | html::Link::Url(u) => self.update(Message::OpenUrl(u)),
             },
             Message::ResizeStart(d) => {
                 self.resizing = Some(d);
@@ -2535,10 +3614,11 @@ impl App {
                 }
             }
             Message::StartRename(gid) => {
+                let prev = Task::batch([self.commit_rename(false), self.commit_section_rename()]);
                 let name = self.find_row(&gid).map(|t| t.name.clone()).unwrap_or_default();
                 self.tab_mut().selected = Some(gid.clone());
                 self.renaming = Some((gid, name));
-                iced::widget::operation::focus(list::RENAME_ID)
+                Task::batch([prev, iced::widget::operation::focus(list::RENAME_ID)])
             }
             Message::RenameEdited(v) => {
                 if let Some(r) = self.renaming.as_mut() {
@@ -2546,29 +3626,13 @@ impl App {
                 }
                 Task::none()
             }
-            Message::RenameSubmit => {
-                // 웹: 이름 저장 + 바로 아래에 새 작업 줄
-                let Some((gid, value)) = self.renaming.take() else { return Task::none() };
-                let section = self.find_row(&gid).and_then(|t| t.section_gid.clone()).unwrap_or_else(|| list::NO_SECTION.into());
-                let changed = self.find_row(&gid).is_some_and(|t| t.name != value) && !value.trim().is_empty();
-                // 보드 카드 연필 편집은 저장만(웹과 같음)
-                let focus = if self.tab().mode == ListMode::Board {
-                    Task::none()
-                } else {
-                    self.adding = Some((section, String::new()));
-                    self.adding_top = false;
-                    self.adding_after = Some(gid.clone());
-                    iced::widget::operation::focus(list::ADD_INPUT_ID)
-                };
-                if !changed {
-                    return focus;
+            Message::RenameSubmit => self.commit_rename(true),
+            Message::CheckRenameFocus => iced::widget::operation::is_focused(list::RENAME_ID).map(Message::RenameFocusChecked),
+            Message::RenameFocusChecked(focused) => {
+                if !focused && self.renaming.is_some() {
+                    return self.commit_rename(false);
                 }
-                self.rename_everywhere(&gid, &value);
-                let g = gid.clone();
-                Task::batch([
-                    focus,
-                    Task::perform(ipc::patch_task(gid, ipc::TaskPatch { name: Some(value), ..Default::default() }), move |r| Message::Patched(g.clone(), r)),
-                ])
+                Task::none()
             }
             Message::MoveSelection(dir) => {
                 let order = self.visible_order();
@@ -2707,9 +3771,10 @@ impl App {
                 }
             }
             Message::OpenContextMenu(gid) => {
+                let prev = Task::batch([self.commit_rename(false), self.commit_section_rename()]);
                 self.tab_mut().selected = Some(gid.clone());
                 self.context_menu = Some(gid);
-                Task::none()
+                prev
             }
             Message::CloseContextMenu => {
                 self.context_menu = None;
@@ -2845,8 +3910,24 @@ impl App {
             Message::AssigneeQuery(q) => {
                 if let Some(p) = self.assignee_picker.as_mut() {
                     p.query = q;
+                    p.selected = 0;
                 }
                 self.fetch_assignees()
+            }
+            Message::AssigneeSubmit => {
+                let picked = self.assignee_picker.as_ref().and_then(|p| {
+                    let users = p.results.as_ref()?;
+                    let count = users.len().min(8);
+                    if count == 0 {
+                        return None;
+                    }
+                    let u = &users[p.selected.min(count - 1)];
+                    Some((p.gid.clone(), ipc::UserRef { gid: u.gid.clone(), name: u.name.clone(), photo: u.photo.clone() }))
+                });
+                match picked {
+                    Some((gid, user)) => self.update(Message::PickAssignee(gid, Some(user))),
+                    None => Task::none(),
+                }
             }
             Message::AssigneeResults(seq, r) => {
                 if let Some(p) = self.assignee_picker.as_mut()
@@ -2863,6 +3944,7 @@ impl App {
                     }
                     let photos: Vec<Option<String>> = users.iter().map(|u| u.photo.clone()).collect();
                     p.results = Some(users);
+                    p.selected = 0;
                     return self.want_images(photos.iter().map(|x| x.as_deref()));
                 }
                 Task::none()
@@ -2886,10 +3968,19 @@ impl App {
                 Task::perform(ipc::patch_task(gid, ipc::TaskPatch { assignee: Some(value), ..Default::default() }), move |r| Message::Patched(g.clone(), r))
             }
             Message::OpenDuePicker(gid, anchor) => {
-                let current = self.details.get(&gid).and_then(|d| d.row.due_on.clone()).or_else(|| self.find_row(&gid).and_then(|t| t.due_on.clone()));
-                let base = current.as_deref().and_then(dates::parse).unwrap_or_else(dates::today);
+                let row_ref = self.details.get(&gid).map(|d| &d.row).or_else(|| self.find_row(&gid));
+                let current_due = row_ref.and_then(|r| r.due_at.clone().or_else(|| r.due_on.clone()));
+                let current_due_at = row_ref.and_then(|r| r.due_at.clone());
+                let base = current_due.as_deref().and_then(dates::parse).unwrap_or_else(dates::today);
                 self.tab_mut().selected = Some(gid.clone());
-                self.due_picker = Some(picker::DuePicker { gid, month: picker::first_of_month(base), anchor });
+                self.due_picker = Some(picker::DuePicker {
+                    gid,
+                    month: picker::first_of_month(base),
+                    anchor,
+                    picking_start: false,
+                    show_time: current_due_at.is_some(),
+                    time_text: current_due_at.as_deref().and_then(dates::time_hhmm).unwrap_or_else(|| "12:00".into()),
+                });
                 Task::none()
             }
             Message::DuePickerMonth(by) => {
@@ -2979,10 +4070,11 @@ impl App {
                 Task::none()
             }
             Message::StartRenameSection(gid) => {
+                let prev = Task::batch([self.commit_rename(false), self.commit_section_rename()]);
                 self.section_menu = None;
                 let name = self.current_list().and_then(|l| l.sections.iter().find(|s| s.gid == gid)).map(|s| s.name.clone()).unwrap_or_default();
                 self.renaming_section = Some((gid, name));
-                iced::widget::operation::focus(list::SECTION_RENAME_ID)
+                Task::batch([prev, iced::widget::operation::focus(list::SECTION_RENAME_ID)])
             }
             Message::SectionRenameEdited(v) => {
                 if let Some(r) = self.renaming_section.as_mut() {
@@ -2990,24 +4082,67 @@ impl App {
                 }
                 Task::none()
             }
-            Message::SectionRenameSubmit => {
-                let Some((gid, name)) = self.renaming_section.take() else { return Task::none() };
-                let name = name.trim().to_string();
-                if name.is_empty() {
-                    return Task::none();
+            Message::SectionRenameSubmit => self.commit_section_rename(),
+            Message::CheckSectionRenameFocus => iced::widget::operation::is_focused(list::SECTION_RENAME_ID).map(Message::SectionRenameFocusChecked),
+            Message::SectionRenameFocusChecked(focused) => {
+                if !focused && self.renaming_section.is_some() {
+                    return self.commit_section_rename();
                 }
-                // 화면은 바로 바꾸고 서버에 반영(실패하면 다시 읽는다)
-                let key = self.list_key();
-                let list = if key == "my" { self.my_tasks.as_mut() } else { self.projects.get_mut(&key) };
-                if let Some(s) = list.and_then(|l| l.sections.iter_mut().find(|s| s.gid == gid)) {
-                    s.name = name.clone();
-                }
-                Task::perform(ipc::rename_section(gid, name), Message::SectionDone)
+                Task::none()
             }
             Message::DeleteSection(gid) => {
                 self.section_menu = None;
                 Task::perform(ipc::delete_section(gid), Message::SectionDone)
             }
+            Message::DuplicateSection(project_gid, section_gid, section_name) => {
+                self.section_menu = None;
+                let ko = self.lang == i18n::Lang::Ko;
+                self.toast = Some(if ko { "섹션을 복제하는 중…".into() } else { "Duplicating section…".into() });
+                let name = if section_name.trim().is_empty() { None } else { Some(format!("Copy of {}", section_name.trim())) };
+                Task::perform(ipc::duplicate_section(section_gid, project_gid, name), Message::SectionDuplicated)
+            }
+            Message::SectionDuplicated(r) => match r {
+                Ok(res) => {
+                    let ko = self.lang == i18n::Lang::Ko;
+                    self.toast = Some(if ko {
+                        format!("섹션을 복제했습니다 ({}개 작업)", res.copied)
+                    } else {
+                        format!("Section duplicated ({} tasks)", res.copied)
+                    });
+                    self.load_page()
+                }
+                Err(e) => {
+                    self.toast = Some(e);
+                    Task::none()
+                }
+            },
+            Message::ImportCsv(project_gid) => {
+                self.header_menu = None;
+                Task::perform(ipc::pick_csv_file(), move |path| Message::CsvFilePicked(project_gid.clone(), path))
+            }
+            Message::CsvFilePicked(project_gid, path) => match path {
+                Some(p) => {
+                    let ko = self.lang == i18n::Lang::Ko;
+                    self.toast = Some(if ko { "CSV 가져오는 중…".into() } else { "Importing CSV…".into() });
+                    Task::perform(ipc::import_project_csv(project_gid.clone(), p), move |r| Message::CsvImported(project_gid.clone(), r))
+                }
+                None => Task::none(),
+            },
+            Message::CsvImported(_project_gid, r) => match r {
+                Ok(res) => {
+                    let ko = self.lang == i18n::Lang::Ko;
+                    self.toast = Some(if ko {
+                        format!("{}개 작업을 가져왔습니다", res.created)
+                    } else {
+                        format!("Imported {} tasks", res.created)
+                    });
+                    self.load_page()
+                }
+                Err(e) => {
+                    self.toast = Some(e);
+                    Task::none()
+                }
+            },
             Message::SectionDone(r) => {
                 if let Err(e) = r {
                     self.toast = Some(e);
@@ -3107,23 +4242,26 @@ impl App {
             },
             Message::SearchEdited(v) => {
                 self.search = v;
+                self.search_cursor = None;
                 self.search_open = true;
                 self.fetch_search()
             }
             Message::OpenSearch => {
                 self.search_open = true;
+                self.search_cursor = None;
                 Task::batch([iced::widget::operation::focus(shell::SEARCH_ID), self.fetch_search()])
             }
             Message::CloseSearch => {
                 self.search_open = false;
+                self.search_cursor = None;
                 Task::none()
             }
             Message::SearchKind(k) => {
                 self.search_kind = k;
+                self.search_cursor = None;
                 self.fetch_search()
             }
             Message::SearchResults(seq, r) => {
-                // 늦게 도착한 이전 입력의 결과는 버린다
                 if seq == self.search_seq {
                     match r {
                         Ok(t) => {
@@ -3137,10 +4275,75 @@ impl App {
                 Task::none()
             }
             Message::SearchSubmit => {
-                // 전체 검색은 유료 플랜 API 라 웹 검색 결과 화면을 연다
+                if let Some(idx) = self.search_cursor
+                    && let Some(entry) = search::visible_entries(self).into_iter().nth(idx)
+                {
+                    self.search_open = false;
+                    self.search_cursor = None;
+                    let msg = match entry {
+                        search::Entry::Task(g) => Message::SearchPickTask(g),
+                        search::Entry::Project(g, n) => Message::SearchPickProject(g, n),
+                        search::Entry::User(g, name) => Message::Navigate(Page::Profile { gid: g, name }),
+                    };
+                    return self.update(msg);
+                }
                 self.search_open = false;
                 let q = self.search.trim().to_string();
-                self.update(Message::OpenUrl(format!("https://app.asana.com/0/search?q={}", q.replace(' ', "%20"))))
+                if q.is_empty() {
+                    return Task::none();
+                }
+                let title = if self.lang == i18n::Lang::Ko {
+                    format!("검색: {q}")
+                } else {
+                    format!("Search: {q}")
+                };
+                self.navigate(Page::Search { title, query: q, created_by_me: false })
+            }
+            Message::SearchPageLoaded(q, cbm, r) => {
+                // 이미 다른 검색 조건이나 페이지로 이동했으면 늦게 온 응답은 무시한다
+                if !matches!(&self.tab().page, Page::Search { query, created_by_me, .. } if *query == q && *created_by_me == cbm) {
+                    return Task::none();
+                }
+                match r {
+                    Ok(tasks) => {
+                        let photos: Vec<Option<String>> = tasks
+                            .iter()
+                            .flat_map(|t| {
+                                t.assignee
+                                    .as_ref()
+                                    .map(|a| a.photo.clone())
+                                    .into_iter()
+                                    .chain(t.followers.iter().map(|f| f.photo.clone()))
+                            })
+                            .collect();
+                        let list = ipc::TaskList { gid: "search".into(), tasks, ..Default::default() };
+                        let counts = self.fetch_counts(&list);
+                        self.search_page_tasks = Some(list);
+                        self.search_page_error = None;
+                        Task::batch([self.want_images(photos.iter().map(|x| x.as_deref())), counts])
+                    }
+                    Err(e) if ipc::error_status(&e) == Some(402) => {
+                        // 검색 API 는 유료 요금제 전용 — 402 면 웹 검색 URL 로 자동 폴백 + 토스트 안내
+                        let url = search::web_url(&q, cbm);
+                        let msg = if self.lang == i18n::Lang::Ko {
+                            "검색 API 는 유료 요금제 전용이라 브라우저에서 열었습니다."
+                        } else {
+                            "Search API requires a paid plan — opened in browser."
+                        };
+                        self.search_page_tasks = None;
+                        self.search_page_error = Some(msg.into());
+                        self.toast = Some(msg.into());
+                        Task::batch([
+                            self.update(Message::OpenUrl(url)),
+                            Task::perform(async { tokio::time::sleep(Duration::from_secs(4)).await }, |_| Message::DismissToast),
+                        ])
+                    }
+                    Err(e) => {
+                        self.search_page_error = Some(e.clone());
+                        self.error = Some(e);
+                        Task::none()
+                    }
+                }
             }
             Message::SearchPickTask(g) => {
                 self.search_open = false;
@@ -3163,6 +4366,10 @@ impl App {
                 }
                 let flush = if i == self.active { self.flush_draft() } else { Task::none() };
                 let closed = self.tabs.remove(i);
+                const MAX_CLOSED_TABS: usize = 20;
+                if self.closed_tabs.len() >= MAX_CLOSED_TABS {
+                    self.closed_tabs.remove(0);
+                }
                 self.closed_tabs.push(closed);
                 if self.active >= self.tabs.len() || (i < self.active) {
                     self.active = self.active.saturating_sub(1).min(self.tabs.len() - 1);
@@ -3190,14 +4397,17 @@ impl App {
                 Task::perform(ipc::sidebar(self.workspace()), Message::SidebarLoaded),
             ]),
             Message::OpenUrl(url) => {
+                #[cfg(not(test))]
                 if url.starts_with("https://") || url.starts_with("http://") {
                     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
                 }
+                #[cfg(test)]
+                let _ = url;
                 Task::none()
             }
             Message::SystemTheme(mode) => {
                 self.system_dark = matches!(mode, iced::theme::Mode::Dark);
-                self.pal = if self.system_dark { theme::Palette::DARK } else { theme::Palette::LIGHT };
+                self.apply_theme_pal();
                 Task::none()
             }
             Message::Resized(size) => {
@@ -3669,6 +4879,454 @@ impl App {
                 }
                 self.update(Message::ShotRun(i + 1))
             }
+            // ---------- 1~3단계 신규 핸들러 ----------
+            Message::ForceRefresh => {
+                let ws = self.workspace();
+                self.counts.clear();
+                self.toast = Some(if self.lang == i18n::Lang::Ko { "새로고침 중…".into() } else { "Refreshing…".into() });
+                Task::batch([
+                    self.load_page_opt(true),
+                    Task::perform(ipc::sidebar_opt(ws.clone(), true), Message::SidebarLoaded),
+                    Task::perform(ipc::inbox_opt(ws, true), Message::InboxLoaded),
+                    Task::perform(async { tokio::time::sleep(Duration::from_secs(2)).await }, |_| Message::DismissToast),
+                ])
+            }
+            Message::LoadAllCompleted => {
+                self.my_tasks_all_completed = true;
+                self.toast = Some(if self.lang == i18n::Lang::Ko { "완료된 작업을 모두 불러오는 중…".into() } else { "Loading all completed tasks…".into() });
+                Task::batch([
+                    Task::perform(ipc::my_tasks_opt(self.workspace(), true, true), Message::MyTasksLoaded),
+                    Task::perform(async { tokio::time::sleep(Duration::from_secs(2)).await }, |_| Message::DismissToast),
+                ])
+            }
+            Message::DuePickerMode(start) => {
+                if let Some(p) = self.due_picker.as_mut() {
+                    p.picking_start = start;
+                }
+                Task::none()
+            }
+            Message::DuePickerToggleTime => {
+                if let Some(p) = self.due_picker.as_mut() {
+                    p.show_time = !p.show_time;
+                }
+                Task::none()
+            }
+            Message::DueTimeEdited(v) => {
+                if let Some(p) = self.due_picker.as_mut() {
+                    p.time_text = v;
+                }
+                Task::none()
+            }
+            Message::DueTimeApply(gid) => {
+                let hhmm = self.due_picker.as_ref().map(|p| p.time_text.clone()).unwrap_or_default();
+                let base = self
+                    .details
+                    .get(&gid)
+                    .and_then(|d| d.row.due_at.as_deref().or(d.row.due_on.as_deref()))
+                    .or_else(|| self.find_row(&gid).and_then(|t| t.due_at.as_deref().or(t.due_on.as_deref())))
+                    .and_then(dates::parse)
+                    .unwrap_or_else(dates::today);
+                let Some(rfc) = dates::combine_due_at(base, &hhmm) else {
+                    self.toast = Some(if self.lang == i18n::Lang::Ko { "시각 형식은 HH:MM (예: 14:30) 입니다".into() } else { "Use HH:MM format (e.g. 14:30)".into() });
+                    return Task::none();
+                };
+                self.due_picker = None;
+                self.set_due_at_everywhere(&gid, Some(rfc.clone()));
+                let g = gid.clone();
+                Task::perform(ipc::patch_task(gid, ipc::TaskPatch { due_at: Some(rfc), ..Default::default() }), move |r| Message::Patched(g.clone(), r))
+            }
+            Message::DueTimePreset(gid, hhmm) => {
+                if let Some(p) = self.due_picker.as_mut() {
+                    p.time_text = hhmm.to_string();
+                }
+                self.update(Message::DueTimeApply(gid))
+            }
+            Message::SetStartDate(gid, value) => {
+                if let Some(p) = self.due_picker.as_mut() {
+                    p.picking_start = false;
+                }
+                self.set_start_everywhere(&gid, value.clone());
+                let g = gid.clone();
+                Task::perform(
+                    ipc::patch_task(gid, ipc::TaskPatch { start_on: Some(value.unwrap_or_default()), ..Default::default() }),
+                    move |r| Message::Patched(g.clone(), r),
+                )
+            }
+            Message::BulkMenu(m) => {
+                self.bulk_menu = m;
+                Task::none()
+            }
+            Message::BulkMoveSection(sec) => {
+                self.bulk_menu = None;
+                let targets = self.multi.clone();
+                Task::batch(targets.into_iter().map(|g| self.move_task(g, sec.clone(), None, None)).collect::<Vec<_>>())
+            }
+            Message::BulkAddProject(proj) => {
+                self.bulk_menu = None;
+                let targets = self.multi.clone();
+                Task::batch(
+                    targets
+                        .into_iter()
+                        .map(|g| {
+                            let gg = g.clone();
+                            Task::perform(ipc::task_rel_add(g, "projects", proj.clone()), move |r| Message::PatchedReload(gg.clone(), r))
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            }
+            Message::BulkComplete(done) => {
+                self.bulk_menu = None;
+                let targets = self.multi.clone();
+                Task::batch(targets.into_iter().map(|g| self.update(Message::ToggleComplete(g, done))).collect::<Vec<_>>())
+            }
+            Message::CtxAddSubtask(gid) => {
+                self.context_menu = None;
+                self.ctx_convert_open = false;
+                let open = self.update(Message::OpenTask(gid));
+                let start = self.update(Message::StartSubtask);
+                Task::batch([open, start])
+            }
+            Message::CtxConvertMenu(open) => {
+                self.ctx_convert_open = open;
+                Task::none()
+            }
+            Message::SearchToggleFilters => {
+                self.search_filters_open = !self.search_filters_open;
+                Task::none()
+            }
+            Message::SearchToggleIncomplete => {
+                self.search_only_incomplete = !self.search_only_incomplete;
+                self.search_cursor = None;
+                Task::none()
+            }
+            Message::SearchCompletedShortcut => {
+                self.search_open = false;
+                let nav = self.navigate(Page::MyTasks);
+                let set = self.update(Message::ViewSet(viewopts::Change::Completion(viewopts::Completion::Completed)));
+                Task::batch([nav, set])
+            }
+            Message::CalToggleWeek(week) => {
+                self.cal_week_mode = week;
+                self.cal_more_day = None;
+                Task::none()
+            }
+            Message::CalWeekShift(dir) => {
+                let today = dates::today();
+                self.cal_week_start = if dir == 0 {
+                    use chrono::Datelike;
+                    self.calendar_month = today.with_day(1).unwrap_or(today);
+                    calendar::week_start(today)
+                } else {
+                    self.cal_week_start + chrono::Duration::days(7 * dir as i64)
+                };
+                self.cal_more_day = None;
+                Task::none()
+            }
+            Message::CalToggleUndated => {
+                self.cal_show_undated = !self.cal_show_undated;
+                Task::none()
+            }
+            Message::CalMoreDay(d) => {
+                self.cal_more_day = d;
+                Task::none()
+            }
+            Message::CalAddOnDay(day) => {
+                let project_gid = match &self.tab().page {
+                    Page::Project { gid, .. } => Some(gid.clone()),
+                    _ => None,
+                };
+                let section_gid = self.current_list().and_then(|l| l.sections.first()).map(|s| s.gid.clone());
+                let name = if self.lang == i18n::Lang::Ko { "새 작업".into() } else { "New task".into() };
+                let iso = day.format("%Y-%m-%d").to_string();
+                let ws = self.workspace();
+                Task::perform(
+                    async move {
+                        let created = ipc::create_task(ipc::NewTask {
+                            workspace: ws,
+                            name,
+                            section_gid,
+                            project_gid,
+                            assignee_me: true,
+                            insert_after: None,
+                            resource_subtype: None,
+                            html_notes: None,
+                        })
+                        .await?;
+                        let patched = ipc::patch_task(created.gid.clone(), ipc::TaskPatch { due_on: Some(iso), ..Default::default() }).await?;
+                        Ok(patched.row)
+                    },
+                    Message::Created,
+                )
+            }
+            Message::TimelineZoom(delta) => {
+                self.timeline_zoom = (self.timeline_zoom + delta).clamp(-1, 1);
+                Task::none()
+            }
+            Message::TimelineToggleUndated => {
+                self.timeline_show_undated = !self.timeline_show_undated;
+                Task::none()
+            }
+            Message::CustomStatusMenu(open) => {
+                self.custom_status_menu = open;
+                Task::none()
+            }
+            Message::SetCustomStatus(gid, opt_gid) => {
+                self.custom_status_menu = false;
+                if let Some(d) = self.details.get_mut(&gid)
+                    && let Some(opt) = d.custom_status_options.iter().find(|o| o.gid == opt_gid).cloned()
+                {
+                    let st = ipc::CustomStatus { gid: opt.gid.clone(), name: opt.name.clone(), color: opt.color.clone(), abbr: opt.abbr.clone() };
+                    d.row.custom_status = Some(st.clone());
+                    for l in self.my_tasks.iter_mut().chain(self.projects.values_mut()) {
+                        for t in l.tasks.iter_mut().filter(|t| t.gid == gid) {
+                            t.custom_status = Some(st.clone());
+                        }
+                    }
+                }
+                let g = gid.clone();
+                Task::perform(
+                    ipc::patch_task(gid, ipc::TaskPatch { custom_type_status_option: Some(opt_gid), ..Default::default() }),
+                    move |r| Message::PatchedReload(g.clone(), r),
+                )
+            }
+            Message::CfOpenMenu(m) => {
+                self.cf_menu = m;
+                Task::none()
+            }
+            Message::CfSetEnum(task_gid, field_gid, enum_gid) => {
+                self.cf_menu = None;
+                let mut map = serde_json::Map::new();
+                map.insert(field_gid.clone(), match &enum_gid {
+                    Some(g) => serde_json::Value::String(g.clone()),
+                    None => serde_json::Value::Null,
+                });
+                let g = task_gid.clone();
+                Task::perform(ipc::patch_task(task_gid, ipc::TaskPatch { custom_fields: Some(map), ..Default::default() }), move |r| Message::PatchedReload(g.clone(), r))
+            }
+            Message::CfToggleMultiEnum(task_gid, field_gid, enum_gid) => {
+                let mut cur: Vec<String> = self
+                    .details
+                    .get(&task_gid)
+                    .and_then(|d| d.custom_fields.iter().find(|f| f.gid == field_gid))
+                    .or_else(|| self.find_row(&task_gid).and_then(|r| r.custom_fields.iter().find(|f| f.gid == field_gid)))
+                    .map(|f| f.multi_enum_values.iter().map(|v| v.gid.clone()).collect())
+                    .unwrap_or_default();
+                if let Some(pos) = cur.iter().position(|x| x == &enum_gid) {
+                    cur.remove(pos);
+                } else {
+                    cur.push(enum_gid);
+                }
+                let mut map = serde_json::Map::new();
+                map.insert(field_gid, serde_json::Value::Array(cur.into_iter().map(serde_json::Value::String).collect()));
+                let g = task_gid.clone();
+                Task::perform(ipc::patch_task(task_gid, ipc::TaskPatch { custom_fields: Some(map), ..Default::default() }), move |r| Message::PatchedReload(g.clone(), r))
+            }
+            Message::CfStartEdit(task_gid, field_gid, val) => {
+                self.cf_edit = Some((task_gid, field_gid, val));
+                iced::widget::operation::focus(list::CF_EDIT_ID)
+            }
+            Message::CfEditChanged(v) => {
+                if let Some(e) = self.cf_edit.as_mut() {
+                    e.2 = v;
+                }
+                Task::none()
+            }
+            Message::CfEditCancel => {
+                self.cf_edit = None;
+                Task::none()
+            }
+            Message::CfEditSubmit => {
+                let Some((task_gid, field_gid, raw)) = self.cf_edit.take() else { return Task::none() };
+                let kind = self
+                    .details
+                    .get(&task_gid)
+                    .and_then(|d| d.custom_fields.iter().find(|f| f.gid == field_gid))
+                    .or_else(|| self.find_row(&task_gid).and_then(|r| r.custom_fields.iter().find(|f| f.gid == field_gid)))
+                    .map(|f| f.kind.clone())
+                    .unwrap_or_else(|| "text".into());
+                let trimmed = raw.trim();
+                let val = if trimmed.is_empty() {
+                    serde_json::Value::Null
+                } else if kind == "number" {
+                    match trimmed.parse::<f64>() {
+                        Ok(n) => serde_json::json!(n),
+                        Err(_) => {
+                            self.toast = Some(if self.lang == i18n::Lang::Ko { "숫자를 입력해 주세요".into() } else { "Enter a valid number".into() });
+                            return Task::none();
+                        }
+                    }
+                } else if kind == "date" {
+                    serde_json::json!({ "date": trimmed })
+                } else {
+                    serde_json::Value::String(trimmed.to_string())
+                };
+                let mut map = serde_json::Map::new();
+                map.insert(field_gid, val);
+                let g = task_gid.clone();
+                Task::perform(ipc::patch_task(task_gid, ipc::TaskPatch { custom_fields: Some(map), ..Default::default() }), move |r| Message::PatchedReload(g.clone(), r))
+            }
+            Message::CreateTagAndAttach(name) => {
+                self.pane_picker = None;
+                let Some(task_gid) = self.tab().pane.clone() else { return Task::none() };
+                let ws = self.workspace();
+                Task::perform(ipc::create_tag(ws, name, None), move |r| Message::TagCreated(task_gid.clone(), r))
+            }
+            Message::TagCreated(task_gid, r) => match r {
+                Ok(tag) => {
+                    let g = task_gid.clone();
+                    Task::perform(ipc::task_rel_add(task_gid, "tags", tag.gid), move |res| Message::PatchedReload(g.clone(), res))
+                }
+                Err(e) => {
+                    self.toast = Some(e);
+                    Task::none()
+                }
+            },
+            Message::NotesFormat(f) => {
+                let Some(d) = self.draft.as_mut() else { return Task::none() };
+                if !d.notes_locked {
+                    Self::apply_format(&mut d.notes, f);
+                    d.notes_dirty = true;
+                }
+                iced::widget::operation::focus(pane::NOTES_ID)
+            }
+            Message::StoryEditFormat(f) => {
+                let Some(e) = self.story_edit.as_mut() else { return Task::none() };
+                e.plain_only = false;
+                Self::apply_format(&mut e.content, f);
+                iced::widget::operation::focus(pane::STORY_EDIT_ID)
+            }
+            Message::StoryReplyFormat(f) => {
+                let Some(r) = self.story_reply.as_mut() else { return Task::none() };
+                Self::apply_format(&mut r.content, f);
+                iced::widget::operation::focus(pane::STORY_REPLY_ID)
+            }
+            Message::ComposerPopup(p) => {
+                self.composer_popup = p;
+                Task::none()
+            }
+            Message::InsertTextInComment(txt) => {
+                use iced::widget::text_editor::{Action, Edit};
+                self.composer_popup = None;
+                if let Some(d) = self.draft.as_mut() {
+                    d.comment.perform(Action::Edit(Edit::Paste(std::sync::Arc::new(txt))));
+                }
+                iced::widget::operation::focus(pane::COMMENT_ID)
+            }
+            Message::ProjectOverviewLoaded(gid, r) => match r {
+                Ok(ov) => {
+                    let mut photos: Vec<Option<String>> = ov.members.iter().map(|m| m.photo.clone()).collect();
+                    photos.push(ov.owner.as_ref().and_then(|o| o.photo.clone()));
+                    photos.extend(ov.status_updates.iter().map(|s| s.created_by.as_ref().and_then(|u| u.photo.clone())));
+                    if let Some(b) = ov.brief.as_ref()
+                        && b.html_text.contains('<')
+                    {
+                        self.rich.insert(format!("brief:{gid}"), html::parse(&b.html_text));
+                    }
+                    self.project_overviews.insert(gid, ov);
+                    self.want_images(photos.iter().map(|p| p.as_deref()))
+                }
+                Err(e) => {
+                    self.toast = Some(e);
+                    Task::none()
+                }
+            },
+            Message::HomePeriod(p) => {
+                self.home_period = p;
+                self.home_menu = None;
+                Task::none()
+            }
+            Message::InboxToggleExpand(gid) => {
+                if !self.inbox_expanded.remove(&gid) {
+                    self.inbox_expanded.insert(gid);
+                }
+                Task::none()
+            }
+            Message::InboxLikeStory(notif_gid, story_gid) => {
+                let mut task_gid = String::new();
+                let mut next_liked = true;
+                if let Some(items) = self.inbox.as_mut()
+                    && let Some(n) = items.iter_mut().find(|x| x.gid == notif_gid)
+                {
+                    next_liked = !n.story_liked;
+                    n.story_liked = next_liked;
+                    n.story_num_likes = if next_liked { n.story_num_likes + 1 } else { n.story_num_likes.saturating_sub(1) };
+                    task_gid = n.work_objects.first().map(|o| o.gid.clone()).unwrap_or_default();
+                }
+                let t = task_gid.clone();
+                Task::perform(ipc::patch_story(story_gid, task_gid, serde_json::json!({ "liked": next_liked })), move |r| Message::StoryUpdated(t.clone(), r))
+            }
+            Message::InboxMarkUnread(task) => {
+                let ws = self.workspace();
+                let mut gids = Vec::new();
+                if let Some(items) = self.inbox.as_mut() {
+                    for n in items.iter_mut().filter(|n| n.is_read && n.work_objects.first().is_some_and(|o| o.gid == task)) {
+                        n.is_read = false;
+                        gids.push(n.gid.clone());
+                    }
+                }
+                gids.truncate(50);
+                if gids.is_empty() {
+                    return Task::none();
+                }
+                Task::batch([self.sync_tray(), Task::perform(ipc::inbox_read(ws, gids, true), Message::InboxReadDone)])
+            }
+            Message::DialogStart(v) => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.start = v;
+                }
+                Task::none()
+            }
+            Message::ToggleSettings(open) => {
+                self.shell_menu = None;
+                self.settings_open = open;
+                if open {
+                    self.shortcuts_open = false;
+                }
+                Task::none()
+            }
+            Message::ToggleShortcuts(open) => {
+                self.shell_menu = None;
+                self.shortcuts_open = open;
+                if open {
+                    self.settings_open = false;
+                }
+                Task::none()
+            }
+            Message::SetThemeOverride(v) => {
+                self.local.theme_override = v;
+                self.apply_theme_pal();
+                self.save_local();
+                Task::none()
+            }
+            Message::SetLangOverride(v) => {
+                self.local.lang_override = v;
+                self.lang = match self.local.lang_override.as_deref() {
+                    Some("ko") => i18n::Lang::Ko,
+                    Some("en") => i18n::Lang::En,
+                    _ => i18n::detect(),
+                };
+                self.s = i18n::strings(self.lang);
+                self.save_local();
+                Task::none()
+            }
+            Message::SwitchWorkspace(ws_gid) => {
+                self.shell_menu = None;
+                self.local.workspace_gid = Some(ws_gid.clone());
+                self.save_local();
+                self.my_tasks = None;
+                self.projects.clear();
+                self.project_overviews.clear();
+                self.inbox = None;
+                self.details.clear();
+                self.counts.clear();
+                self.assigned = None;
+                let nav = self.navigate(Page::MyTasks);
+                Task::batch([
+                    nav,
+                    Task::perform(ipc::sidebar(ws_gid.clone()), Message::SidebarLoaded),
+                    Task::perform(ipc::inbox(ws_gid), Message::InboxLoaded),
+                ])
+            }
         }
     }
 
@@ -3687,12 +5345,17 @@ impl App {
         let ws = self.workspace();
         match c.resource.as_str() {
             "inbox" => Task::perform(ipc::inbox(ws), Message::InboxLoaded),
-            "my-tasks" => Task::perform(ipc::my_tasks(ws), Message::MyTasksLoaded),
+            "my-tasks" => Task::perform(ipc::my_tasks_opt(ws, false, self.my_tasks_all_completed), Message::MyTasksLoaded),
             "project" => {
                 let g = c.gid.clone();
+                self.project_overviews.remove(&g);
                 Task::perform(ipc::project(c.gid), move |r| Message::ProjectLoaded(g.clone(), r))
             }
-            "task" => self.load_task(c.gid),
+            "task" => {
+                // 작업이 외부에서 바뀌면 상세·배지 카운트·현재 목록을 함께 갱신
+                self.counts.remove(&c.gid);
+                Task::batch([self.load_task(c.gid), self.load_page()])
+            }
             _ => Task::none(),
         }
     }
@@ -3717,12 +5380,108 @@ impl App {
             },
             Page::Inbox => "https://app.asana.com/0/inbox".into(),
             Page::Home => "https://app.asana.com/0/home".into(),
+            Page::Projects => "https://app.asana.com/0/projects".into(),
+            Page::Portfolios => "https://app.asana.com/0/portfolios".into(),
+            Page::Portfolio { gid, .. } => self
+                .portfolio_details
+                .get(gid)
+                .map(|p| p.permalink_url.clone())
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| format!("https://app.asana.com/0/portfolio/{gid}/list")),
+            Page::Team { gid, .. } => self
+                .team_details
+                .get(gid)
+                .map(|t| t.permalink_url.clone())
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| format!("https://app.asana.com/0/{gid}/overview")),
+            Page::Profile { gid, .. } => format!("https://app.asana.com/0/profile/{gid}"),
+            Page::Search { query, created_by_me, .. } => search::web_url(query, *created_by_me),
         }
     }
 
     /// 맥 Asana.app 메뉴의 단축키(CmdOrCtrl → Ctrl). docs/PARITY.md 의 단축키 표 참조.
     fn on_key(&mut self, key: keyboard::Key, m: keyboard::Modifiers, captured: bool) -> Task<Message> {
         use keyboard::key::Named;
+        // 검색 팝업이 열려 있을 때 ↑/↓ 로 결과 탐색
+        if self.search_open && !m.control() && !m.alt() {
+            match key.as_ref() {
+                keyboard::Key::Named(Named::ArrowDown) => {
+                    let len = search::visible_entries(self).len();
+                    if len > 0 {
+                        self.search_cursor = Some(match self.search_cursor {
+                            Some(i) => (i + 1).min(len - 1),
+                            None => 0,
+                        });
+                    }
+                    return Task::none();
+                }
+                keyboard::Key::Named(Named::ArrowUp) => {
+                    let len = search::visible_entries(self).len();
+                    if len > 0 {
+                        self.search_cursor = Some(match self.search_cursor {
+                            Some(i) => i.saturating_sub(1),
+                            None => 0,
+                        });
+                    }
+                    return Task::none();
+                }
+                _ => {}
+            }
+        }
+        // 담당자 피커가 열려 있을 때 ↑/↓ 로 후보 탐색(좌측 목록으로 전파 금지)
+        if let Some(p) = self.assignee_picker.as_mut()
+            && !m.control()
+            && !m.alt()
+        {
+            let len = p.results.as_ref().map(|u| u.len().min(8)).unwrap_or(0);
+            match key.as_ref() {
+                keyboard::Key::Named(Named::ArrowDown) => {
+                    if len > 0 {
+                        p.selected = (p.selected + 1) % len;
+                    }
+                    return Task::none();
+                }
+                keyboard::Key::Named(Named::ArrowUp) => {
+                    if len > 0 {
+                        p.selected = p.selected.checked_sub(1).unwrap_or(len - 1);
+                    }
+                    return Task::none();
+                }
+                keyboard::Key::Named(Named::Enter) if !captured => return self.update(Message::AssigneeSubmit),
+                _ => {}
+            }
+        }
+        // 패널 피커(프로젝트·태그·종속성·협업자)가 열려 있을 때 ↑/↓ 로 후보 탐색
+        if self.pane_picker.is_some() && !m.control() && !m.alt() {
+            let len = self
+                .tab()
+                .pane
+                .as_deref()
+                .and_then(|g| self.details.get(g))
+                .zip(self.pane_picker.as_ref())
+                .map(|(d, p)| pane::pane_picker_messages(d, p).len())
+                .unwrap_or(0);
+            match key.as_ref() {
+                keyboard::Key::Named(Named::ArrowDown) => {
+                    if let Some(p) = self.pane_picker.as_mut()
+                        && len > 0
+                    {
+                        p.selected = (p.selected + 1) % len;
+                    }
+                    return Task::none();
+                }
+                keyboard::Key::Named(Named::ArrowUp) => {
+                    if let Some(p) = self.pane_picker.as_mut()
+                        && len > 0
+                    {
+                        p.selected = p.selected.checked_sub(1).unwrap_or(len - 1);
+                    }
+                    return Task::none();
+                }
+                keyboard::Key::Named(Named::Enter) if !captured => return self.update(Message::PanePickerSubmit),
+                _ => {}
+            }
+        }
         // 웹 Asana 의 Tab 조합 단축키(docs/SHORTCUTS.md). 입력 칸이 키를 소비했으면 건너뛴다.
         if self.tab_down && !captured && !m.control() {
             let chord = match key.as_ref() {
@@ -3757,7 +5516,30 @@ impl App {
                 return self.update(msg);
             }
         }
-        if !captured && !m.control() && !m.alt() {
+        let list_nav_blocked = self.search_open
+            || self.assignee_picker.is_some()
+            || self.pane_picker.is_some()
+            || self.due_picker.is_some()
+            || self.context_menu.is_some()
+            || self.renaming.is_some()
+            || self.renaming_section.is_some()
+            || self.adding.is_some()
+            || self.adding_section.is_some()
+            || self.cf_edit.is_some()
+            || self.cf_menu.is_some()
+            || self.subtask_input.is_some()
+            || self.settings_open
+            || self.shortcuts_open
+            || self.dup.is_some()
+            || self.view_menu.is_some()
+            || self.mention.is_some()
+            || self.story_edit.is_some()
+            || self.story_reply.is_some()
+            || self.composer_popup.is_some()
+            || self.custom_status_menu
+            || self.bulk_menu.is_some()
+            || self.pane_section_menu.is_some();
+        if !captured && !m.control() && !m.alt() && !list_nav_blocked {
             match key.as_ref() {
                 keyboard::Key::Named(Named::ArrowUp | Named::ArrowDown) if m.shift() => {
                     let dir = if matches!(key.as_ref(), keyboard::Key::Named(Named::ArrowUp)) { -1 } else { 1 };
@@ -3811,20 +5593,48 @@ impl App {
             keyboard::Key::Named(Named::PageDown) if m.control() && m.shift() => self.update(Message::MoveTab(1)),
             keyboard::Key::Named(Named::PageUp) if m.control() && m.shift() => self.update(Message::MoveTab(-1)),
             keyboard::Key::Named(Named::Escape) => {
-                if self.fmt_menu.is_some() {
+                if self.settings_open || self.shortcuts_open {
+                    self.settings_open = false;
+                    self.shortcuts_open = false;
+                    Task::none()
+                } else if self.composer_popup.is_some() {
+                    self.composer_popup = None;
+                    Task::none()
+                } else if self.custom_status_menu {
+                    self.custom_status_menu = false;
+                    Task::none()
+                } else if self.cf_menu.is_some() || self.cf_edit.is_some() {
+                    self.cf_menu = None;
+                    self.cf_edit = None;
+                    Task::none()
+                } else if self.bulk_menu.is_some() {
+                    self.bulk_menu = None;
+                    Task::none()
+                } else if self.cal_more_day.is_some() {
+                    self.cal_more_day = None;
+                    Task::none()
+                } else if self.fmt_menu.is_some() {
                     self.fmt_menu = None;
                     Task::none()
                 } else if self.story_menu.is_some() {
                     self.story_menu = None;
                     Task::none()
+                } else if self.mention.is_some() {
+                    self.mention = None;
+                    Task::none()
                 } else if self.story_edit.is_some() {
                     self.story_edit = None;
                     Task::none()
+                } else if self.story_reply.is_some() {
+                    self.story_reply = None;
+                    Task::none()
+                } else if self.draft.as_ref().is_some_and(|d| d.notes_editing || d.notes_dirty) {
+                    self.update(Message::FinishNotesEdit)
                 } else if let Some(m) = self.view_menu {
                     // 안쪽 드롭다운이면 패널로, 패널이면 닫기
                     use viewopts::Menu;
                     self.view_menu = match m {
-                        Menu::FilterCompletion | Menu::FilterDue | Menu::FilterAdd => Some(Menu::Filter),
+                        Menu::FilterCompletion | Menu::FilterDue | Menu::FilterAssignee | Menu::FilterProject | Menu::FilterAdd => Some(Menu::Filter),
                         Menu::SortField | Menu::SortDir => Some(Menu::Sort),
                         Menu::GroupField | Menu::GroupDir => Some(Menu::Group),
                         Menu::OptionsColumns => Some(Menu::Options),
@@ -3840,9 +5650,11 @@ impl App {
                     Task::none()
                 } else if self.context_menu.is_some() {
                     self.context_menu = None;
+                    self.ctx_convert_open = false;
                     Task::none()
                 } else if self.search_open {
                     self.search_open = false;
+                    self.search_cursor = None;
                     Task::none()
                 } else if self.assignee_picker.is_some() {
                     self.assignee_picker = None;
@@ -3859,9 +5671,6 @@ impl App {
                 } else if self.inbox_view.menu.is_some() {
                     self.inbox_view.menu = None;
                     Task::none()
-                } else if self.mention.is_some() {
-                    self.mention = None;
-                    Task::none()
                 } else if self.pane_picker.is_some() || self.pane_section_menu.is_some() {
                     self.pane_picker = None;
                     self.pane_section_menu = None;
@@ -3877,6 +5686,9 @@ impl App {
                     Task::none()
                 } else if self.header_menu.is_some() {
                     self.header_menu = None;
+                    Task::none()
+                } else if self.portfolio_add_open {
+                    self.portfolio_add_open = false;
                     Task::none()
                 } else if self.pane_menu {
                     self.pane_menu = false;
@@ -3906,7 +5718,8 @@ impl App {
                 "w" if m.shift() => iced::exit(),
                 "w" => self.update(Message::CloseTab(self.active)),
                 "n" => self.update(Message::NewWindow),
-                "r" => self.update(Message::Refresh),
+                "r" => self.update(Message::ForceRefresh),
+                "," => self.update(Message::ToggleSettings(!self.settings_open)),
                 "f" => self.update(Message::Find),
                 // 입력 칸이 Ctrl+K 를 쓰면(댓글 링크) 검색을 열지 않는다
                 "k" if !captured => self.update(Message::Find),
@@ -3963,7 +5776,8 @@ impl App {
                     let wanted = match key.as_ref() {
                         keyboard::Key::Named(Named::Escape) => true,
                         _ if modifiers.control() => true,
-                        keyboard::Key::Named(Named::ArrowUp | Named::ArrowDown | Named::Enter | Named::Backspace | Named::Delete) => !captured,
+                        keyboard::Key::Named(Named::ArrowUp | Named::ArrowDown) => true,
+                        keyboard::Key::Named(Named::Enter | Named::Backspace | Named::Delete) => !captured,
                         keyboard::Key::Character(_) => !captured,
                         _ => false,
                     };
@@ -3987,6 +5801,26 @@ impl App {
             subs.push(event::listen_with(|ev, _, _| match ev {
                 Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Message::ResizeMove(position.x)),
                 Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => Some(Message::ResizeEnd),
+                _ => None,
+            }));
+        }
+        // 설명 편집 중에만 바깥 클릭 감지(유휴 이벤트 0 원칙): 바깥 클릭 시 즉시 저장·프리뷰 전환
+        if self.draft.as_ref().is_some_and(|d| d.notes_editing || d.notes_dirty) {
+            subs.push(event::listen_with(|ev, status, _| match ev {
+                Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) if status != event::Status::Captured => Some(Message::CheckNotesFocus),
+                _ => None,
+            }));
+        }
+        // 작업·섹션 인라인 이름 편집 중에만 바깥 클릭 감지(유휴 이벤트 0 원칙): 다른 행·버튼 클릭도 text_input 포커스를 해제하므로 status 와 무관하게 확인
+        if self.renaming.is_some() {
+            subs.push(event::listen_with(|ev, _, _| match ev {
+                Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => Some(Message::CheckRenameFocus),
+                _ => None,
+            }));
+        }
+        if self.renaming_section.is_some() {
+            subs.push(event::listen_with(|ev, _, _| match ev {
+                Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => Some(Message::CheckSectionRenameFocus),
                 _ => None,
             }));
         }

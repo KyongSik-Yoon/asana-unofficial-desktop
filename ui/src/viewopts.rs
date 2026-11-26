@@ -18,6 +18,8 @@ pub enum Completion {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DueWindow {
+    Overdue,
+    Today,
     ThisWeek,
     NextWeek,
 }
@@ -26,6 +28,7 @@ pub enum DueWindow {
 pub enum SortKey {
     StartDate,
     DueDate,
+    Assignee,
     CreatedBy,
     CreatedOn,
     Modified,
@@ -36,9 +39,10 @@ pub enum SortKey {
 }
 
 impl SortKey {
-    pub const ALL: [SortKey; 9] = [
+    pub const ALL: [SortKey; 10] = [
         SortKey::StartDate,
         SortKey::DueDate,
+        SortKey::Assignee,
         SortKey::CreatedBy,
         SortKey::CreatedOn,
         SortKey::Modified,
@@ -54,6 +58,7 @@ impl SortKey {
 pub enum GroupKey {
     #[default]
     Sections,
+    Assignee,
     StartDate,
     DueDate,
     CreatedBy,
@@ -64,8 +69,9 @@ pub enum GroupKey {
 }
 
 impl GroupKey {
-    pub const ALL: [GroupKey; 8] = [
+    pub const ALL: [GroupKey; 9] = [
         GroupKey::Sections,
+        GroupKey::Assignee,
         GroupKey::StartDate,
         GroupKey::DueDate,
         GroupKey::CreatedBy,
@@ -83,6 +89,10 @@ pub struct ViewOpts {
     #[serde(default)]
     pub due: Option<DueWindow>,
     #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
     pub sort: Option<SortKey>,
     #[serde(default = "yes")]
     pub sort_asc: bool,
@@ -93,6 +103,9 @@ pub struct ViewOpts {
     /// 보이는 열(순서대로). None 이면 목록 종류의 기본 열.
     #[serde(default)]
     pub cols: Option<Vec<ColId>>,
+    /// 프로젝트 커스텀 필드 열 중 숨긴 gid 목록
+    #[serde(default)]
+    pub hidden_cf: Vec<String>,
     /// 섹션 ⋯ "Hide all empty groups"
     #[serde(default)]
     pub hide_empty: bool,
@@ -102,8 +115,11 @@ pub struct ViewOpts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ColId {
     Due,
+    StartDate,
     Collab,
     Projects,
+    Tags,
+    Likes,
     Visibility,
     Assignee,
     CreatedBy,
@@ -116,11 +132,14 @@ impl ColId {
     pub fn sort_key(self) -> Option<SortKey> {
         match self {
             ColId::Due => Some(SortKey::DueDate),
+            ColId::StartDate => Some(SortKey::StartDate),
+            ColId::Assignee => Some(SortKey::Assignee),
             ColId::CreatedBy => Some(SortKey::CreatedBy),
             ColId::CreatedOn => Some(SortKey::CreatedOn),
             ColId::Modified => Some(SortKey::Modified),
             ColId::CompletedOn => Some(SortKey::CompletedOn),
             ColId::Projects => Some(SortKey::Project),
+            ColId::Likes => Some(SortKey::Likes),
             _ => None,
         }
     }
@@ -128,6 +147,8 @@ impl ColId {
     pub fn group_key(self) -> Option<GroupKey> {
         match self {
             ColId::Due => Some(GroupKey::DueDate),
+            ColId::StartDate => Some(GroupKey::StartDate),
+            ColId::Assignee => Some(GroupKey::Assignee),
             ColId::CreatedBy => Some(GroupKey::CreatedBy),
             ColId::CreatedOn => Some(GroupKey::CreatedOn),
             ColId::Modified => Some(GroupKey::Modified),
@@ -141,13 +162,13 @@ impl ColId {
         if my_tasks { vec![ColId::Due, ColId::Collab, ColId::Projects, ColId::Visibility] } else { vec![ColId::Assignee, ColId::Due] }
     }
 
-    /// Show/hide columns 목록 순서(웹 내 작업: 기본 4개 → 만든 사람·만든 날짜·마지막 수정·완료 날짜)
+    /// Show/hide columns 목록 순서
     pub fn choices(my_tasks: bool) -> Vec<ColId> {
         let mut v = Self::defaults(my_tasks);
         if !my_tasks {
             v.extend([ColId::Collab, ColId::Projects]);
         }
-        v.extend([ColId::CreatedBy, ColId::CreatedOn, ColId::Modified, ColId::CompletedOn]);
+        v.extend([ColId::StartDate, ColId::Tags, ColId::Likes, ColId::CreatedBy, ColId::CreatedOn, ColId::Modified, ColId::CompletedOn]);
         v
     }
 }
@@ -158,14 +179,29 @@ fn yes() -> bool {
 
 impl Default for ViewOpts {
     fn default() -> Self {
-        Self { completion: Completion::Incomplete, due: None, sort: None, sort_asc: true, group: GroupKey::Sections, group_asc: true, cols: None, hide_empty: false }
+        Self {
+            completion: Completion::Incomplete,
+            due: None,
+            assignee: None,
+            project: None,
+            sort: None,
+            sort_asc: true,
+            group: GroupKey::Sections,
+            group_asc: true,
+            cols: None,
+            hidden_cf: Vec::new(),
+            hide_empty: false,
+        }
     }
 }
 
 impl ViewOpts {
     /// 웹 "Filters: N" 의 N
     pub fn filter_count(&self) -> usize {
-        usize::from(self.completion != Completion::All) + usize::from(self.due.is_some())
+        usize::from(self.completion != Completion::All)
+            + usize::from(self.due.is_some())
+            + usize::from(self.assignee.is_some())
+            + usize::from(self.project.is_some())
     }
 
     /// 섹션 순서 그대로(끌어서 옮기기·Ctrl+↑↓·섹션 안 작업 추가가 뜻이 있음)
@@ -184,6 +220,8 @@ pub enum Menu {
     Filter,
     FilterCompletion,
     FilterDue,
+    FilterAssignee,
+    FilterProject,
     FilterAdd,
     Sort,
     SortField,
@@ -204,6 +242,8 @@ pub enum Menu {
 pub enum Change {
     Completion(Completion),
     Due(Option<DueWindow>),
+    Assignee(Option<String>),
+    Project(Option<String>),
     ClearFilters,
     Sort(Option<SortKey>),
     SortAsc(bool),
@@ -213,6 +253,8 @@ pub enum Change {
     GroupAsc(bool),
     /// 열 보이기/숨기기(내 작업이면 true)
     ToggleCol(ColId, bool),
+    /// 프로젝트 커스텀 필드 열 보이기/숨기기
+    ToggleCustomField(String),
     /// 열을 왼쪽(-1)·오른쪽(+1)으로
     MoveCol(ColId, i32, bool),
     HideEmpty(bool),
@@ -223,9 +265,13 @@ impl ViewOpts {
         match c {
             Change::Completion(v) => self.completion = v,
             Change::Due(v) => self.due = v,
+            Change::Assignee(v) => self.assignee = v,
+            Change::Project(v) => self.project = v,
             Change::ClearFilters => {
                 self.completion = Completion::All;
                 self.due = None;
+                self.assignee = None;
+                self.project = None;
             }
             Change::Sort(v) => {
                 self.sort = v;
@@ -242,6 +288,13 @@ impl ViewOpts {
             }
             Change::GroupAsc(v) => self.group_asc = v,
             Change::HideEmpty(v) => self.hide_empty = v,
+            Change::ToggleCustomField(gid) => {
+                if let Some(i) = self.hidden_cf.iter().position(|x| x == &gid) {
+                    self.hidden_cf.remove(i);
+                } else {
+                    self.hidden_cf.push(gid);
+                }
+            }
             Change::MoveCol(c, dir, my) => {
                 let mut cols = self.columns(my);
                 if let Some(i) = cols.iter().position(|x| *x == c) {
@@ -313,20 +366,36 @@ fn passes(o: &ViewOpts, t: &TaskRow, keep: &dyn Fn(&TaskRow) -> bool, today: Nai
         Completion::Completed => t.completed,
         Completion::All => true,
     };
+    let due_d = t.due_at.as_deref().or(t.due_on.as_deref()).and_then(dates::parse);
     let due_ok = match o.due {
         None => true,
-        Some(w) => {
-            let start = week_start(today) + chrono::Duration::days(if w == DueWindow::NextWeek { 7 } else { 0 });
-            t.due_on.as_deref().or(t.due_at.as_deref()).and_then(dates::parse).is_some_and(|d| d >= start && d < start + chrono::Duration::days(7))
+        Some(DueWindow::Overdue) => due_d.is_some_and(|d| d < today),
+        Some(DueWindow::Today) => due_d == Some(today),
+        Some(DueWindow::ThisWeek) => {
+            let start = week_start(today);
+            due_d.is_some_and(|d| d >= start && d < start + chrono::Duration::days(7))
+        }
+        Some(DueWindow::NextWeek) => {
+            let start = week_start(today) + chrono::Duration::days(7);
+            due_d.is_some_and(|d| d >= start && d < start + chrono::Duration::days(7))
         }
     };
-    done_ok && due_ok
+    let assignee_ok = match o.assignee.as_deref() {
+        None => true,
+        Some("__none__") => t.assignee.is_none(),
+        Some(g) => t.assignee.as_ref().is_some_and(|a| a.gid == g),
+    };
+    let project_ok = match o.project.as_deref() {
+        None => true,
+        Some(g) => t.projects.iter().chain(t.parent_projects.iter()).any(|p| p.gid == g),
+    };
+    done_ok && due_ok && assignee_ok && project_ok
 }
 
 fn date_of(t: &TaskRow, k: SortKey) -> Option<NaiveDate> {
     match k {
         SortKey::StartDate => t.start_on.as_deref().and_then(dates::parse),
-        SortKey::DueDate => t.due_on.as_deref().or(t.due_at.as_deref()).and_then(dates::parse),
+        SortKey::DueDate => t.due_at.as_deref().or(t.due_on.as_deref()).and_then(dates::parse),
         SortKey::CreatedOn => dates::parse(&t.created_at),
         SortKey::Modified => dates::parse(&t.modified_at),
         SortKey::CompletedOn => t.completed_at.as_deref().and_then(dates::parse),
@@ -339,13 +408,15 @@ fn sort_rows(rows: &mut [&TaskRow], k: SortKey, asc: bool) {
     // 값이 없는 작업은 방향과 상관없이 뒤로(웹과 같음)
     let key = |t: &TaskRow| -> Option<String> {
         match k {
-            SortKey::StartDate | SortKey::DueDate | SortKey::CompletedOn => date_of(t, k).map(|d| d.to_string()),
+            SortKey::DueDate => t.due_at.clone().or_else(|| t.due_on.as_ref().map(|d| format!("{d}T23:59:59Z"))),
+            SortKey::StartDate | SortKey::CompletedOn => date_of(t, k).map(|d| d.to_string()),
             SortKey::CreatedOn => Some(t.created_at.clone()).filter(|s| !s.is_empty()),
             SortKey::Modified => Some(t.modified_at.clone()).filter(|s| !s.is_empty()),
+            SortKey::Assignee => t.assignee.as_ref().map(|u| u.name.to_lowercase()),
             SortKey::CreatedBy => t.created_by.as_ref().map(|u| u.name.to_lowercase()),
             SortKey::Likes => (t.num_likes > 0).then(|| format!("{:010}", t.num_likes)),
             SortKey::Alphabetical => Some(t.name.to_lowercase()),
-            SortKey::Project => t.projects.first().map(|p| p.name.to_lowercase()),
+            SortKey::Project => t.projects.first().or_else(|| t.parent_projects.first()).map(|p| p.name.to_lowercase()),
         }
     };
     // 좋아요는 많은 것부터가 "오름차순"(웹: Likes 를 고르면 많은 순)
@@ -361,9 +432,7 @@ fn sort_rows(rows: &mut [&TaskRow], k: SortKey, asc: bool) {
     });
 }
 
-/// 날짜 묶음(웹 실측 2026-11-24, 오늘 11/24 기준): Before September 2026 · September 2026 · October 2026 · Last 30 days ·
-/// Last 7 days · Yesterday · Today · Tomorrow · Next 7 days · Next 30 days · December 2026 · January 2027 · After January 2027 · No date.
-/// 반환: (정렬 순번, 이름)
+/// 날짜 묶음(웹 실측 2026-11-24)
 pub fn date_bucket(d: Option<NaiveDate>, today: NaiveDate, ko: bool) -> (i32, String) {
     let Some(d) = d else { return (100, String::new()) };
     let month = |m: NaiveDate| if ko { format!("{}년 {}월", m.year(), m.month()) } else { m.format("%B %Y").to_string() };
@@ -406,6 +475,7 @@ pub fn date_bucket(d: Option<NaiveDate>, today: NaiveDate, ko: bool) -> (i32, St
 
 fn no_value_label(g: GroupKey, ko: bool) -> String {
     let (en, k) = match g {
+        GroupKey::Assignee => ("Unassigned", "담당자 없음"),
         GroupKey::StartDate => ("No start date", "시작일 없음"),
         GroupKey::DueDate => ("No due date", "마감일 없음"),
         GroupKey::CompletedOn => ("Not completed", "완료되지 않음"),
@@ -422,7 +492,7 @@ pub const GROUP_PREFIX: &str = "group:";
 /// 필터 → 묶기 → 정렬. 웹처럼 날짜 묶음은 빈 묶음도 보인다(작업 추가 줄은 없음).
 pub fn arrange<'a>(o: &ViewOpts, list: &'a TaskList, keep: &dyn Fn(&TaskRow) -> bool, today: NaiveDate, ko: bool, no_section: &str) -> Vec<(Ref, Vec<&'a TaskRow>)> {
     let tasks: Vec<&TaskRow> = list.tasks.iter().filter(|t| passes(o, t, keep, today)).collect();
-    let mut out: Vec<(Ref, Vec<&TaskRow>)> = match o.group {
+    let mut out: Vec<(Ref, Vec<&'a TaskRow>)> = match o.group {
         GroupKey::Sections => {
             let mut out = Vec::new();
             let loose: Vec<&TaskRow> =
@@ -435,11 +505,12 @@ pub fn arrange<'a>(o: &ViewOpts, list: &'a TaskList, keep: &dyn Fn(&TaskRow) -> 
             }
             out
         }
-        GroupKey::CreatedBy | GroupKey::Project => {
+        GroupKey::Assignee | GroupKey::CreatedBy | GroupKey::Project => {
             let name = |t: &TaskRow| -> Option<String> {
                 match o.group {
+                    GroupKey::Assignee => t.assignee.as_ref().map(|u| u.name.clone()),
                     GroupKey::CreatedBy => t.created_by.as_ref().map(|u| u.name.clone()),
-                    _ => t.projects.first().map(|p| p.name.clone()),
+                    _ => t.projects.first().or_else(|| t.parent_projects.first()).map(|p| p.name.clone()),
                 }
             };
             let mut names: Vec<String> = tasks.iter().filter_map(|t| name(t)).collect();
@@ -469,7 +540,6 @@ pub fn arrange<'a>(o: &ViewOpts, list: &'a TaskList, keep: &dyn Fn(&TaskRow) -> 
                 GroupKey::CompletedOn => SortKey::CompletedOn,
                 _ => SortKey::DueDate,
             };
-            // 빈 묶음까지 모두(웹 기본값). 만든 날짜·수정 날짜·완료 날짜는 미래가 없으니 지난 쪽만.
             let past_only = matches!(g, GroupKey::CreatedOn | GroupKey::Modified | GroupKey::CompletedOn);
             let probe: Vec<NaiveDate> = {
                 let first = today.with_day(1).unwrap_or(today);
@@ -508,7 +578,6 @@ pub fn arrange<'a>(o: &ViewOpts, list: &'a TaskList, keep: &dyn Fn(&TaskRow) -> 
                     slot.2.push(t);
                 }
             }
-            // 묶음 안은 날짜순
             for (_, _, rows) in out.iter_mut() {
                 sort_rows(rows, k, true);
             }
@@ -554,7 +623,6 @@ mod tests {
         let raw = serde_json::to_vec(&all).unwrap();
         let back: HashMap<String, ViewOpts> = serde_json::from_slice(&raw).unwrap();
         assert_eq!(back["my"], o);
-        // 필드가 적은 옛 파일도 읽힌다(빠진 값은 기본)
         let old: HashMap<String, ViewOpts> = serde_json::from_str(r#"{"p1":{"completion":"All"}}"#).unwrap();
         assert_eq!(old["p1"].completion, Completion::All);
         assert!(old["p1"].sort_asc && old["p1"].cols.is_none());

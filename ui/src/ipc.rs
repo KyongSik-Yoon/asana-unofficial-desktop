@@ -11,7 +11,63 @@ use tokio::net::UnixStream;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const LONG_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_BODY: usize = 32 << 20;
+const MAX_ATTACHMENT_CACHE_FILES: usize = 50;
+
+/// 구조화된 IPC 오류(HTTP 상태 코드 + 메시지).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IpcError {
+    pub status: Option<u16>,
+    pub message: String,
+}
+
+impl IpcError {
+    pub fn from_response(status: u16, bytes: &[u8]) -> Self {
+        let message = serde_json::from_slice::<serde_json::Value>(bytes)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
+            .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned());
+        Self { status: Some(status), message }
+    }
+}
+
+impl std::fmt::Display for IpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.status {
+            Some(code) => write!(f, "{} ({code})", self.message),
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
+impl From<IpcError> for String {
+    fn from(e: IpcError) -> Self {
+        e.to_string()
+    }
+}
+
+/// 오류 문자열에서 HTTP 상태 코드(`(402)` 또는 선두 `402 `)를 구조적으로 추출한다.
+pub fn error_status(err: &str) -> Option<u16> {
+    if let Some(rest) = err.rsplit('(').next()
+        && let Some(num) = rest.strip_suffix(')')
+        && let Ok(code) = num.parse::<u16>()
+        && (100..=599).contains(&code)
+    {
+        return Some(code);
+    }
+    let first = err.split_whitespace().next()?;
+    first.parse::<u16>().ok().filter(|c| (100..=599).contains(c))
+}
+
+/// 실행 위험이 있는 첨부 파일 확장자인지 판별한다(로컬 xdg-open 대신 브라우저 폴백용).
+pub fn is_executable_attachment(name: &str) -> bool {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "desktop" | "sh" | "bash" | "zsh" | "fish" | "csh" | "ksh" | "py" | "pl" | "rb" | "exe" | "msi" | "bat" | "cmd" | "com" | "appimage" | "run" | "bin" | "command" | "jar"
+    )
+}
 
 // ---------- 타입 ----------
 
@@ -21,6 +77,26 @@ pub struct Ref {
     pub gid: String,
     #[serde(default)]
     pub name: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct TagRef {
+    #[serde(default)]
+    pub gid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct TaskLinkRef {
+    #[serde(default)]
+    pub gid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub completed: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -47,12 +123,42 @@ pub struct ProjectRef {
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct CustomStatus {
     #[serde(default)]
+    pub gid: String,
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub color: String,
     /// 웹 배지 글자(데몬이 같은 유형의 다른 상태와 겹치지 않는 단어로 고른다)
     #[serde(default)]
     pub abbr: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct CustomStatusOption {
+    #[serde(default)]
+    pub gid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub abbr: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct EnumOption {
+    #[serde(default)]
+    pub gid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -77,7 +183,13 @@ pub struct TaskRow {
     #[serde(default)]
     pub section_gid: Option<String>,
     #[serde(default)]
+    pub my_section_gid: Option<String>,
+    #[serde(default)]
     pub projects: Vec<ProjectRef>,
+    #[serde(default)]
+    pub parent_projects: Vec<ProjectRef>,
+    #[serde(default)]
+    pub visibility: String,
     #[serde(default)]
     pub num_subtasks: u32,
     #[serde(default)]
@@ -90,6 +202,10 @@ pub struct TaskRow {
     pub custom_status: Option<CustomStatus>,
     #[serde(default)]
     pub followers: Vec<UserRef>,
+    #[serde(default)]
+    pub tags: Vec<TagRef>,
+    #[serde(default)]
+    pub custom_fields: Vec<CustomField>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -125,6 +241,11 @@ pub struct Story {
     pub is_edited: bool,
     #[serde(default)]
     pub permalink_url: String,
+    /// 대댓글 스레드 식별자: 최상위 댓글은 anchor_gid=작업 gid, 대댓글은 anchor_gid=부모 댓글의 comment_gid
+    #[serde(default)]
+    pub comment_gid: Option<String>,
+    #[serde(default)]
+    pub anchor_gid: Option<String>,
     /// 이모지 반응 묶음. 👍 는 num_likes·liked 로 그린다(Asana 가 묶음을 늦게 채운다)
     #[serde(default)]
     pub reaction_summary: Vec<Reaction>,
@@ -183,6 +304,20 @@ pub struct CustomField {
     pub display_value: Option<String>,
     #[serde(default)]
     pub enum_color: Option<String>,
+    #[serde(default)]
+    pub enum_value_gid: Option<String>,
+    #[serde(default)]
+    pub multi_enum_values: Vec<EnumOption>,
+    #[serde(default)]
+    pub enum_options: Vec<EnumOption>,
+    #[serde(default)]
+    pub number_value: Option<f64>,
+    #[serde(default)]
+    pub text_value: Option<String>,
+    #[serde(default)]
+    pub date_value: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -198,17 +333,23 @@ pub struct TaskDetail {
     #[serde(default)]
     pub attachments: Vec<Attachment>,
     #[serde(default)]
+    pub inline_images: std::collections::HashMap<String, String>,
+    #[serde(default)]
     pub custom_type: Option<Ref>,
+    #[serde(default)]
+    pub custom_status_options: Vec<CustomStatusOption>,
     #[serde(default)]
     pub permalink_url: String,
     #[serde(default)]
     pub memberships: Vec<Membership>,
     #[serde(default)]
-    pub tags: Vec<Ref>,
+    pub tags: Vec<TagRef>,
     #[serde(default)]
     pub custom_fields: Vec<CustomField>,
     #[serde(default)]
-    pub dependencies: Vec<Ref>,
+    pub dependencies: Vec<TaskLinkRef>,
+    #[serde(default)]
+    pub dependents: Vec<TaskLinkRef>,
     #[serde(default)]
     pub subtasks: Vec<TaskRow>,
     #[serde(default)]
@@ -248,6 +389,8 @@ pub struct Sidebar {
     pub projects: Vec<ProjectRef>,
     #[serde(default)]
     pub teams: Vec<Ref>,
+    #[serde(default)]
+    pub portfolios: Vec<ProjectRef>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -272,6 +415,8 @@ pub struct TaskList {
     #[serde(default)]
     pub due_on: Option<String>,
     #[serde(default)]
+    pub start_on: Option<String>,
+    #[serde(default)]
     pub owner: Option<UserRef>,
     #[serde(default)]
     pub team: Option<Ref>,
@@ -281,6 +426,10 @@ pub struct TaskList {
     pub members: Vec<UserRef>,
     #[serde(default)]
     pub status: Option<ProjectStatus>,
+    #[serde(default)]
+    pub custom_field_settings: Vec<CustomField>,
+    #[serde(default)]
+    pub default_custom_type: Option<Ref>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -291,6 +440,201 @@ pub struct ProjectStatus {
     pub title: String,
 }
 
+/// 워크스페이스 전체 프로젝트 목록(GET /v1/projects)의 한 항목
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ProjectSummary {
+    #[serde(default)]
+    pub gid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub owner: Option<UserRef>,
+    #[serde(default)]
+    pub team: Option<Ref>,
+    #[serde(default)]
+    pub privacy_setting: String,
+    #[serde(default)]
+    pub modified_at: String,
+    #[serde(default)]
+    pub status: Option<ProjectStatus>,
+}
+
+/// 포트폴리오 목록(GET /v1/portfolios)의 한 항목
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct PortfolioRef {
+    #[serde(default)]
+    pub gid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+/// 포트폴리오 안에 포함된 프로젝트 또는 하위 포트폴리오 항목
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct PortfolioItem {
+    #[serde(default)]
+    pub gid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub resource_type: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub owner: Option<UserRef>,
+    #[serde(default)]
+    pub due_on: Option<String>,
+    #[serde(default)]
+    pub status: Option<ProjectStatus>,
+}
+
+/// 개별 포트폴리오 상세(GET /v1/portfolios/{gid}) 응답
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct PortfolioDetail {
+    #[serde(default)]
+    pub gid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub permalink_url: String,
+    #[serde(default)]
+    pub owner: Option<UserRef>,
+    #[serde(default)]
+    pub status: Option<ProjectStatus>,
+    #[serde(default)]
+    pub items: Vec<PortfolioItem>,
+}
+
+/// 개별 팀 상세(GET /v1/teams/{gid}) 응답
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct TeamDetail {
+    #[serde(default)]
+    pub gid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub html_description: String,
+    #[serde(default)]
+    pub visibility: String,
+    #[serde(default)]
+    pub permalink_url: String,
+    #[serde(default)]
+    pub members: Vec<UserRef>,
+    #[serde(default)]
+    pub projects: Vec<ProjectSummary>,
+}
+
+/// 개별 사용자 프로필(GET /v1/users/{gid}) 응답
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct UserProfile {
+    #[serde(default)]
+    pub gid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub photo: Option<String>,
+    #[serde(default)]
+    pub teams: Vec<Ref>,
+    #[serde(default)]
+    pub tasks: Vec<TaskRow>,
+}
+
+/// 프로젝트 Customize 다이얼로그용 응답(GET /v1/projects/{gid}/customize)
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ProjectCustomize {
+    #[serde(default)]
+    pub task_templates: Vec<Ref>,
+    #[serde(default)]
+    pub workspace_fields: Vec<CustomField>,
+}
+
+/// 새 프로젝트 생성 요청(POST /v1/projects)
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct NewProject {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub workspace: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team_gid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_view: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privacy_setting: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ProjectBrief {
+    #[serde(default)]
+    pub gid: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub html_text: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct StatusUpdate {
+    #[serde(default)]
+    pub gid: String,
+    #[serde(default)]
+    pub status_type: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub html_text: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub created_by: Option<UserRef>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ProjectOverview {
+    #[serde(default)]
+    pub gid: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub due_on: Option<String>,
+    #[serde(default)]
+    pub start_on: Option<String>,
+    #[serde(default)]
+    pub owner: Option<UserRef>,
+    #[serde(default)]
+    pub team: Option<Ref>,
+    #[serde(default)]
+    pub privacy_setting: String,
+    #[serde(default)]
+    pub members: Vec<UserRef>,
+    #[serde(default)]
+    pub brief: Option<ProjectBrief>,
+    #[serde(default)]
+    pub status_updates: Vec<StatusUpdate>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct WorkObject {
     pub gid: String,
@@ -298,6 +642,14 @@ pub struct WorkObject {
     pub name: String,
     #[serde(default)]
     pub resource_type: String,
+    #[serde(default)]
+    pub completed: bool,
+    #[serde(default)]
+    pub resource_subtype: String,
+    #[serde(default)]
+    pub custom_status: Option<CustomStatus>,
+    #[serde(default)]
+    pub num_likes: u32,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -312,7 +664,17 @@ pub struct Notification {
     #[serde(default)]
     pub story_resource_subtype: String,
     #[serde(default)]
+    pub story_gid: Option<String>,
+    #[serde(default)]
     pub story_text: String,
+    #[serde(default)]
+    pub story_html_text: String,
+    #[serde(default)]
+    pub story_num_likes: u32,
+    #[serde(default)]
+    pub story_liked: bool,
+    #[serde(default)]
+    pub story_reactions: Vec<Reaction>,
     #[serde(default)]
     pub project: Option<ProjectRef>,
     #[serde(default)]
@@ -338,6 +700,12 @@ pub struct TaskPatch {
     pub html_notes: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub due_on: Option<String>,
+    /// RFC3339 마감 시각 ("" = 지움)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub due_at: Option<String>,
+    /// YYYY-MM-DD 시작일 ("" = 지움)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_on: Option<String>,
     /// "me" | "" (해제) | 사용자 gid
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
@@ -349,6 +717,12 @@ pub struct TaskPatch {
     /// 승인 작업: pending | approved | rejected | changes_requested
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval_status: Option<String>,
+    /// 커스텀 상태 옵션 gid ("" = 지움)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_type_status_option: Option<String>,
+    /// 사용자 정의 필드 값 갱신: {field_gid: value}
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_fields: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -392,6 +766,10 @@ pub struct TypeaheadTask {
     pub projects: Vec<ProjectRef>,
     #[serde(default)]
     pub assignee: Option<UserRef>,
+    #[serde(default)]
+    pub custom_status: Option<CustomStatus>,
+    #[serde(default)]
+    pub custom_id: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -403,7 +781,7 @@ pub struct Typeahead {
     #[serde(default)]
     pub tasks: Vec<TypeaheadTask>,
     #[serde(default)]
-    pub tags: Vec<Ref>,
+    pub tags: Vec<TagRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -479,6 +857,7 @@ struct Response {
     status: u16,
     chunked: bool,
     content_len: Option<usize>,
+    attachment_name: Option<String>,
     reader: BufReader<UnixStream>,
 }
 
@@ -509,6 +888,7 @@ async fn send(method: &str, path: &str, body: Option<&[u8]>) -> Result<Response,
         .ok_or_else(|| format!("bad status line: {line}"))?;
     let mut chunked = false;
     let mut content_len = None;
+    let mut attachment_name = None;
     loop {
         let mut h = String::new();
         let n = reader.read_line(&mut h).await.map_err(|e| e.to_string())?;
@@ -522,13 +902,15 @@ async fn send(method: &str, path: &str, body: Option<&[u8]>) -> Result<Response,
                 chunked = true;
             } else if k == "content-length" {
                 content_len = v.parse().ok();
+            } else if k == "x-attachment-name" && !v.is_empty() {
+                attachment_name = Some(v.to_string());
             }
         }
     }
-    Ok(Response { status, chunked, content_len, reader })
+    Ok(Response { status, chunked, content_len, attachment_name, reader })
 }
 
-async fn read_chunk(reader: &mut BufReader<UnixStream>) -> Result<Option<Vec<u8>>, String> {
+async fn read_chunk(reader: &mut BufReader<UnixStream>, max_chunk: usize) -> Result<Option<Vec<u8>>, String> {
     let mut size = String::new();
     if reader.read_line(&mut size).await.map_err(|e| e.to_string())? == 0 {
         return Ok(None);
@@ -538,7 +920,7 @@ async fn read_chunk(reader: &mut BufReader<UnixStream>) -> Result<Option<Vec<u8>
     if n == 0 {
         return Ok(None);
     }
-    if n > MAX_BODY {
+    if n > max_chunk {
         return Err("chunk too large".into());
     }
     let mut buf = vec![0u8; n];
@@ -548,18 +930,18 @@ async fn read_chunk(reader: &mut BufReader<UnixStream>) -> Result<Option<Vec<u8>
     Ok(Some(buf))
 }
 
-async fn read_body(resp: &mut Response) -> Result<Vec<u8>, String> {
+async fn read_body_limit(resp: &mut Response, max_body: usize) -> Result<Vec<u8>, String> {
     if resp.chunked {
         let mut out = Vec::new();
-        while let Some(c) = read_chunk(&mut resp.reader).await? {
-            if out.len() + c.len() > MAX_BODY {
+        while let Some(c) = read_chunk(&mut resp.reader, max_body).await? {
+            if out.len() + c.len() > max_body {
                 return Err("response too large".into());
             }
             out.extend_from_slice(&c);
         }
         Ok(out)
     } else if let Some(n) = resp.content_len {
-        if n > MAX_BODY {
+        if n > max_body {
             return Err("response too large".into());
         }
         let mut buf = vec![0u8; n];
@@ -568,7 +950,7 @@ async fn read_body(resp: &mut Response) -> Result<Vec<u8>, String> {
     } else {
         let mut out = Vec::new();
         (&mut resp.reader)
-            .take(MAX_BODY as u64)
+            .take(max_body as u64)
             .read_to_end(&mut out)
             .await
             .map_err(|e| e.to_string())?;
@@ -576,16 +958,91 @@ async fn read_body(resp: &mut Response) -> Result<Vec<u8>, String> {
     }
 }
 
-async fn request(method: &str, path: &str, body: Option<&[u8]>) -> Result<Vec<u8>, String> {
-    tokio::time::timeout(REQUEST_TIMEOUT, async {
+async fn read_body(resp: &mut Response) -> Result<Vec<u8>, String> {
+    read_body_limit(resp, MAX_BODY).await
+}
+
+/// Asana 호스팅 첨부 파일 바이트와 원본 파일명을 데몬에서 내려받는다(최대 100MB).
+pub async fn attachment_file(gid: String) -> Result<(String, Vec<u8>), String> {
+    const MAX_ATT: usize = 100 << 20;
+    let path = format!("/v1/attachments/{}/file", enc(&gid));
+    tokio::time::timeout(LONG_REQUEST_TIMEOUT, async {
+        let mut resp = send("GET", &path, None).await?;
+        let bytes = read_body_limit(&mut resp, MAX_ATT).await?;
+        if resp.status >= 400 {
+            return Err(IpcError::from_response(resp.status, &bytes).to_string());
+        }
+        Ok((resp.attachment_name.unwrap_or_default(), bytes))
+    })
+    .await
+    .map_err(|_| format!("timeout: GET {path}"))?
+}
+
+/// 첨부 파일명에서 경로 구분자와 상위 경로 토큰을 제거한다.
+pub fn sanitize_attachment_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if c == '/' || c == '\\' || c == '\0' { '_' } else { c })
+        .collect();
+    let cleaned = cleaned.replace("..", "_");
+    let cleaned = cleaned.trim().trim_matches('.');
+    if cleaned.is_empty() { "file".into() } else { cleaned.into() }
+}
+
+async fn prune_attachment_cache(dir: &std::path::Path) {
+    let Ok(mut rd) = tokio::fs::read_dir(dir).await else { return };
+    let mut entries = Vec::new();
+    while let Ok(Some(ent)) = rd.next_entry().await {
+        if let Ok(meta) = ent.metadata().await
+            && meta.is_file()
+        {
+            let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            entries.push((mtime, ent.path()));
+        }
+    }
+    if entries.len() <= MAX_ATTACHMENT_CACHE_FILES {
+        return;
+    }
+    entries.sort_by_key(|(t, _)| *t);
+    let drop_n = entries.len() - MAX_ATTACHMENT_CACHE_FILES;
+    for (_, p) in entries.into_iter().take(drop_n) {
+        let _ = tokio::fs::remove_file(p).await;
+    }
+}
+
+/// 내려받은 첨부 파일을 `$XDG_CACHE_HOME/asana-desktop/attachments/{gid}-{name}` 에 사용자 전용 권한(0700/0600)으로 비동기 저장한다.
+pub async fn save_attachment_cache(gid: &str, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("asana-desktop").join("attachments");
+    tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = tokio::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).await;
+    }
+    let clean_gid: String = gid.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
+    let clean_name = sanitize_attachment_name(name);
+    let path = dir.join(format!("{clean_gid}-{clean_name}"));
+    tokio::fs::write(&path, bytes).await.map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).await;
+    }
+    prune_attachment_cache(&dir).await;
+    Ok(path)
+}
+
+async fn request_with_timeout(method: &str, path: &str, body: Option<&[u8]>, timeout: Duration) -> Result<Vec<u8>, String> {
+    tokio::time::timeout(timeout, async {
         let mut resp = send(method, path, body).await?;
         let bytes = read_body(&mut resp).await?;
         if resp.status >= 400 {
-            let msg = serde_json::from_slice::<serde_json::Value>(&bytes)
-                .ok()
-                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
-                .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned());
-            return Err(format!("{} ({})", msg, resp.status));
+            return Err(IpcError::from_response(resp.status, &bytes).to_string());
         }
         Ok(bytes)
     })
@@ -593,12 +1050,20 @@ async fn request(method: &str, path: &str, body: Option<&[u8]>) -> Result<Vec<u8
     .map_err(|_| format!("timeout: {method} {path}"))?
 }
 
-async fn json<T: for<'de> Deserialize<'de>>(method: &str, path: &str, body: Option<&[u8]>) -> Result<T, String> {
-    let bytes = request(method, path, body).await?;
+async fn request(method: &str, path: &str, body: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    request_with_timeout(method, path, body, REQUEST_TIMEOUT).await
+}
+
+async fn json_with_timeout<T: for<'de> Deserialize<'de>>(method: &str, path: &str, body: Option<&[u8]>, timeout: Duration) -> Result<T, String> {
+    let bytes = request_with_timeout(method, path, body, timeout).await?;
     serde_json::from_slice(&bytes).map_err(|e| format!("decode {path}: {e}"))
 }
 
-fn enc(s: &str) -> String {
+async fn json<T: for<'de> Deserialize<'de>>(method: &str, path: &str, body: Option<&[u8]>) -> Result<T, String> {
+    json_with_timeout(method, path, body, REQUEST_TIMEOUT).await
+}
+
+pub(crate) fn enc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
@@ -632,19 +1097,51 @@ pub async fn ensure_daemon() -> Result<Me, String> {
 }
 
 pub async fn sidebar(ws: String) -> Result<Sidebar, String> {
-    json("GET", &format!("/v1/sidebar?workspace={}", enc(&ws)), None).await
+    sidebar_opt(ws, false).await
 }
 
-pub async fn my_tasks(ws: String) -> Result<TaskList, String> {
-    json("GET", &format!("/v1/my-tasks?workspace={}", enc(&ws)), None).await
+pub async fn sidebar_opt(ws: String, refresh: bool) -> Result<Sidebar, String> {
+    let q = if refresh { "&refresh=1" } else { "" };
+    json("GET", &format!("/v1/sidebar?workspace={}{q}", enc(&ws)), None).await
+}
+
+pub async fn my_tasks_opt(ws: String, refresh: bool, all_completed: bool) -> Result<TaskList, String> {
+    let mut url = format!("/v1/my-tasks?workspace={}", enc(&ws));
+    if refresh {
+        url.push_str("&refresh=1");
+    }
+    if all_completed {
+        url.push_str("&completed=all");
+    }
+    json("GET", &url, None).await
 }
 
 pub async fn project(gid: String) -> Result<TaskList, String> {
-    json("GET", &format!("/v1/projects/{}", enc(&gid)), None).await
+    project_opt(gid, false).await
 }
 
-pub async fn task(gid: String) -> Result<TaskDetail, String> {
-    json("GET", &format!("/v1/tasks/{}", enc(&gid)), None).await
+pub async fn project_opt(gid: String, refresh: bool) -> Result<TaskList, String> {
+    let q = if refresh { "?refresh=1" } else { "" };
+    json("GET", &format!("/v1/projects/{}{q}", enc(&gid)), None).await
+}
+
+pub async fn project_overview(gid: String, refresh: bool) -> Result<ProjectOverview, String> {
+    let q = if refresh { "?refresh=1" } else { "" };
+    json("GET", &format!("/v1/projects/{}/overview{q}", enc(&gid)), None).await
+}
+
+pub async fn task_opt(gid: String, refresh: bool) -> Result<TaskDetail, String> {
+    let q = if refresh { "?refresh=1" } else { "" };
+    json("GET", &format!("/v1/tasks/{}{q}", enc(&gid)), None).await
+}
+
+pub async fn create_tag(workspace: String, name: String, color: Option<String>) -> Result<TagRef, String> {
+    let mut body = serde_json::json!({ "workspace": workspace, "name": name });
+    if let Some(c) = color {
+        body["color"] = c.into();
+    }
+    let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
+    json("POST", "/v1/tags", Some(&bytes)).await
 }
 
 pub async fn patch_task(gid: String, patch: TaskPatch) -> Result<TaskDetail, String> {
@@ -679,10 +1176,10 @@ pub async fn task_rel_remove(gid: String, rel: &'static str, other: String) -> R
     json("DELETE", &format!("/v1/tasks/{}/rel/{rel}/{}", enc(&gid), enc(&other)), None).await
 }
 
-/// 로컬 파일을 작업에 첨부(데몬이 파일을 읽어 올린다)
+/// 로컬 파일을 작업에 첨부(데몬이 파일을 스트리밍으로 읽어 올린다)
 pub async fn upload(gid: String, path: String) -> Result<Attachment, String> {
     let bytes = serde_json::to_vec(&serde_json::json!({ "path": path })).map_err(|e| e.to_string())?;
-    json("POST", &format!("/v1/tasks/{}/attachments", enc(&gid)), Some(&bytes)).await
+    json_with_timeout("POST", &format!("/v1/tasks/{}/attachments", enc(&gid)), Some(&bytes), LONG_REQUEST_TIMEOUT).await
 }
 
 /// 댓글 바꾸기: body 는 {text|html_text, is_pinned, liked} 중 일부
@@ -699,17 +1196,26 @@ pub async fn delete_attachment(gid: String, task: String) -> Result<(), String> 
     request("DELETE", &format!("/v1/attachments/{}?task={}", enc(&gid), enc(&task)), None).await.map(|_| ())
 }
 
-/// xdg 데스크톱 포털 저장 대화상자 → 고른 경로에 쓴다(취소면 Ok(None))
+/// xdg 데스크톱 포털 저장 대화상자 → 고른 경로에 비동기로 쓴다(취소면 Ok(None))
 pub async fn save_file(default_name: String, content: Vec<u8>) -> Result<Option<String>, String> {
     let Some(f) = rfd::AsyncFileDialog::new().set_file_name(&default_name).save_file().await else { return Ok(None) };
     let path = f.path().to_path_buf();
-    std::fs::write(&path, content).map_err(|e| e.to_string())?;
+    tokio::fs::write(&path, content).await.map_err(|e| e.to_string())?;
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 /// xdg 데스크톱 포털 파일 선택기(여러 개)
 pub async fn pick_files() -> Vec<String> {
     rfd::AsyncFileDialog::new().pick_files().await.unwrap_or_default().into_iter().map(|f| f.path().to_string_lossy().into_owned()).collect()
+}
+
+/// xdg 데스크톱 포털 CSV 파일 선택기(단일)
+pub async fn pick_csv_file() -> Option<String> {
+    rfd::AsyncFileDialog::new()
+        .add_filter("CSV", &["csv"])
+        .pick_file()
+        .await
+        .map(|f| f.path().to_string_lossy().into_owned())
 }
 
 /// 알림 읽음(unread 면 안 읽음) 처리, 1..50개
@@ -744,6 +1250,28 @@ pub async fn project_member(gid: String, user: String, add: bool) -> Result<(), 
     }
 }
 
+/// 워크스페이스 전체 프로젝트 목록 조회(GET /v1/projects)
+#[derive(Debug, Clone, Default, Deserialize)]
+struct ProjectsListResponse {
+    #[serde(default)]
+    projects: Vec<ProjectSummary>,
+}
+
+pub async fn projects_list(ws: String, refresh: bool) -> Result<Vec<ProjectSummary>, String> {
+    let mut path = format!("/v1/projects?workspace={}", enc(&ws));
+    if refresh {
+        path.push_str("&refresh=1");
+    }
+    let r: ProjectsListResponse = json("GET", &path, None).await?;
+    Ok(r.projects)
+}
+
+/// 새 프로젝트 생성(POST /v1/projects)
+pub async fn create_project(body: NewProject) -> Result<ProjectRef, String> {
+    let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
+    json("POST", "/v1/projects", Some(&bytes)).await
+}
+
 /// path = "/v1/portfolios" | "/v1/goals"
 pub async fn create_named(path: &'static str, workspace: String, name: String) -> Result<Ref, String> {
     let bytes = serde_json::to_vec(&serde_json::json!({ "workspace": workspace, "name": name })).map_err(|e| e.to_string())?;
@@ -753,17 +1281,74 @@ pub async fn create_named(path: &'static str, workspace: String, name: String) -
 #[derive(Debug, Clone, Default, Deserialize)]
 struct PortfoliosResponse {
     #[serde(default)]
-    portfolios: Vec<Ref>,
+    portfolios: Vec<PortfolioRef>,
 }
 
-pub async fn portfolios(ws: String) -> Result<Vec<Ref>, String> {
+pub async fn portfolios(ws: String) -> Result<Vec<PortfolioRef>, String> {
     let r: PortfoliosResponse = json("GET", &format!("/v1/portfolios?workspace={}", enc(&ws)), None).await?;
     Ok(r.portfolios)
+}
+
+/// 개별 포트폴리오 상세 조회(GET /v1/portfolios/{gid})
+pub async fn portfolio_detail(gid: String, refresh: bool) -> Result<PortfolioDetail, String> {
+    let mut path = format!("/v1/portfolios/{}", enc(&gid));
+    if refresh {
+        path.push_str("?refresh=1");
+    }
+    json("GET", &path, None).await
 }
 
 pub async fn portfolio_add(portfolio: String, project: String) -> Result<(), String> {
     let bytes = serde_json::to_vec(&serde_json::json!({ "gid": project })).map_err(|e| e.to_string())?;
     request("POST", &format!("/v1/portfolios/{}/items", enc(&portfolio)), Some(&bytes)).await.map(|_| ())
+}
+
+/// 포트폴리오에서 항목 제거(DELETE /v1/portfolios/{gid}/items/{item})
+pub async fn portfolio_remove_item(gid: String, item: String) -> Result<(), String> {
+    request("DELETE", &format!("/v1/portfolios/{}/items/{}", enc(&gid), enc(&item)), None).await.map(|_| ())
+}
+
+/// 개별 팀 상세 조회(GET /v1/teams/{gid})
+pub async fn team_detail(gid: String, refresh: bool) -> Result<TeamDetail, String> {
+    let mut path = format!("/v1/teams/{}", enc(&gid));
+    if refresh {
+        path.push_str("?refresh=1");
+    }
+    json("GET", &path, None).await
+}
+
+/// 새 팀 생성(POST /v1/teams)
+pub async fn create_team(workspace: String, name: String, description: Option<String>, visibility: Option<String>) -> Result<Ref, String> {
+    let mut body = serde_json::json!({ "name": name });
+    if !workspace.is_empty() {
+        body["workspace"] = workspace.into();
+    }
+    if let Some(desc) = description.filter(|s| !s.is_empty()) {
+        body["description"] = desc.into();
+    }
+    if let Some(vis) = visibility.filter(|s| !s.is_empty()) {
+        body["visibility"] = vis.into();
+    }
+    let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
+    json("POST", "/v1/teams", Some(&bytes)).await
+}
+
+/// 워크스페이스 또는 특정 팀에 사용자 초대(POST /v1/invite)
+pub async fn invite_user(ws: String, team_gid: Option<String>, user: String) -> Result<(), String> {
+    let mut body = serde_json::json!({ "user": user });
+    if !ws.is_empty() {
+        body["workspace"] = ws.into();
+    }
+    if let Some(tg) = team_gid.filter(|s| !s.is_empty()) {
+        body["team_gid"] = tg.into();
+    }
+    let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
+    request("POST", "/v1/invite", Some(&bytes)).await.map(|_| ())
+}
+
+/// 팀 멤버 제거(DELETE /v1/teams/{gid}/members/{user})
+pub async fn remove_team_member(team_gid: String, user: String) -> Result<(), String> {
+    request("DELETE", &format!("/v1/teams/{}/members/{}", enc(&team_gid), enc(&user)), None).await.map(|_| ())
 }
 
 pub async fn delete_project(gid: String) -> Result<(), String> {
@@ -776,13 +1361,7 @@ struct TasksResponse {
     tasks: Vec<TaskRow>,
 }
 
-/// 홈 "Tasks I've assigned"(검색 API, 유료 요금제)
-pub async fn assigned_by_me(ws: String) -> Result<Vec<TaskRow>, String> {
-    let r: TasksResponse = json("GET", &format!("/v1/assigned-by-me?workspace={}", enc(&ws)), None).await?;
-    Ok(r.tasks)
-}
-
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct Counts {
     #[serde(default)]
     pub comments: u32,
@@ -790,11 +1369,18 @@ pub struct Counts {
     pub attachments: u32,
     #[serde(default)]
     pub open_subtasks: u32,
+    #[serde(default)]
+    pub cover_image: String,
 }
 
-/// 목록 행의 댓글·첨부·미완료 하위 작업 수(데몬이 batch API·10분 캐시로 모은다)
+/// 목록 행의 댓글·첨부·미완료 하위 작업 수 + 보드 커버 이미지(데몬이 batch API·10분 캐시로 모은다)
 pub async fn counts(gids: Vec<String>) -> Result<std::collections::HashMap<String, Counts>, String> {
-    json("GET", &format!("/v1/counts?gids={}", enc(&gids.join(","))), None).await
+    counts_opt(gids, false).await
+}
+
+pub async fn counts_opt(gids: Vec<String>, refresh: bool) -> Result<std::collections::HashMap<String, Counts>, String> {
+    let q = if refresh { "&refresh=1" } else { "" };
+    json("GET", &format!("/v1/counts?gids={}{q}", enc(&gids.join(","))), None).await
 }
 
 pub async fn create_subtask(parent: String, name: String) -> Result<TaskRow, String> {
@@ -809,6 +1395,42 @@ pub async fn rename_section(gid: String, name: String) -> Result<(), String> {
 
 pub async fn delete_section(gid: String) -> Result<(), String> {
     request("DELETE", &format!("/v1/sections/{}", enc(&gid)), None).await.map(|_| ())
+}
+
+/// 섹션 복제 결과(POST /v1/sections/{gid}/duplicate)
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct DuplicateSectionResult {
+    #[serde(default)]
+    pub section: Ref,
+    #[serde(default)]
+    pub copied: usize,
+    #[serde(default)]
+    pub failed: usize,
+}
+
+/// 프로젝트 CSV 가져오기 결과(POST /v1/projects/{gid}/import-csv)
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ImportCsvResult {
+    #[serde(default)]
+    pub created: usize,
+    #[serde(default)]
+    pub failed: usize,
+}
+
+/// 섹션과 작업 복제(POST /v1/sections/{section_gid}/duplicate)
+pub async fn duplicate_section(section_gid: String, project_gid: String, name: Option<String>) -> Result<DuplicateSectionResult, String> {
+    let mut body = serde_json::json!({ "project_gid": project_gid });
+    if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
+        body["name"] = n.into();
+    }
+    let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
+    json_with_timeout("POST", &format!("/v1/sections/{}/duplicate", enc(&section_gid)), Some(&bytes), LONG_REQUEST_TIMEOUT).await
+}
+
+/// 로컬 CSV 파일에서 프로젝트 작업 가져오기(POST /v1/projects/{project_gid}/import-csv)
+pub async fn import_project_csv(project_gid: String, path: String) -> Result<ImportCsvResult, String> {
+    let bytes = serde_json::to_vec(&serde_json::json!({ "path": path })).map_err(|e| e.to_string())?;
+    json_with_timeout("POST", &format!("/v1/projects/{}/import-csv", enc(&project_gid)), Some(&bytes), LONG_REQUEST_TIMEOUT).await
 }
 
 pub async fn move_task(gid: String, section_gid: String, insert_before: Option<String>, insert_after: Option<String>) -> Result<(), String> {
@@ -832,23 +1454,109 @@ pub async fn delete_task(gid: String) -> Result<(), String> {
     request("DELETE", &format!("/v1/tasks/{}", enc(&gid)), None).await.map(|_| ())
 }
 
-pub async fn add_comment(gid: String, text: String, html_text: Option<String>) -> Result<Story, String> {
-    let body = match html_text {
-        Some(h) => serde_json::to_vec(&serde_json::json!({ "html_text": h })),
-        None => serde_json::to_vec(&serde_json::json!({ "text": text })),
+pub async fn add_comment(gid: String, text: String, html_text: Option<String>, parent_comment: Option<String>) -> Result<Story, String> {
+    let mut map = serde_json::Map::new();
+    match html_text {
+        Some(h) => {
+            map.insert("html_text".into(), h.into());
+        }
+        None => {
+            map.insert("text".into(), text.into());
+        }
     }
-    .map_err(|e| e.to_string())?;
+    if let Some(pc) = parent_comment.filter(|s| !s.trim().is_empty()) {
+        map.insert("parent_comment".into(), pc.into());
+    }
+    let body = serde_json::to_vec(&serde_json::Value::Object(map)).map_err(|e| e.to_string())?;
     json("POST", &format!("/v1/tasks/{}/comments", enc(&gid)), Some(&body)).await
 }
 
 pub async fn inbox(ws: String) -> Result<Vec<Notification>, String> {
-    json::<InboxResponse>("GET", &format!("/v1/inbox?workspace={}", enc(&ws)), None)
+    inbox_opt(ws, false).await
+}
+
+pub async fn inbox_opt(ws: String, refresh: bool) -> Result<Vec<Notification>, String> {
+    let q = if refresh { "&refresh=1" } else { "" };
+    json::<InboxResponse>("GET", &format!("/v1/inbox?workspace={}{q}", enc(&ws)), None)
         .await
         .map(|r| r.notifications)
 }
 
+pub async fn assigned_by_me_opt(ws: String, refresh: bool) -> Result<Vec<TaskRow>, String> {
+    let q = if refresh { "&refresh=1" } else { "" };
+    let r: TasksResponse = json("GET", &format!("/v1/assigned-by-me?workspace={}{q}", enc(&ws)), None).await?;
+    Ok(r.tasks)
+}
+
+/// 워크스페이스 작업 검색(`GET /v1/search`). 유료 검색 API 가 아니면 데몬이 402 를 그대로 돌려준다.
+pub async fn search_tasks(ws: String, q: String, created_by_me: bool, refresh: bool) -> Result<Vec<TaskRow>, String> {
+    let mut path = format!("/v1/search?workspace={}", enc(&ws));
+    let q = q.trim();
+    if !q.is_empty() {
+        path.push_str("&q=");
+        path.push_str(&enc(q));
+    }
+    if created_by_me {
+        path.push_str("&created_by=me");
+    }
+    if refresh {
+        path.push_str("&refresh=1");
+    }
+    let r: TasksResponse = json("GET", &path, None).await?;
+    Ok(r.tasks)
+}
+
+/// 개별 사용자 프로필(기본 정보·소속 팀·미완료 담당 작업)을 조회한다.
+pub async fn user_profile(gid: String, ws: String, refresh: bool) -> Result<UserProfile, String> {
+    let mut path = format!("/v1/users/{}?workspace={}", enc(&gid), enc(&ws));
+    if refresh {
+        path.push_str("&refresh=1");
+    }
+    json("GET", &path, None).await
+}
+
+/// 프로젝트 Customize 다이얼로그용 태스크 템플릿·워크스페이스 커스텀 필드를 조회한다.
+pub async fn project_customize(gid: String, ws: String) -> Result<ProjectCustomize, String> {
+    json("GET", &format!("/v1/projects/{}/customize?workspace={}", enc(&gid), enc(&ws)), None).await
+}
+
+/// 기존 워크스페이스 커스텀 필드를 프로젝트에 연결한다.
+pub async fn project_add_custom_field(gid: String, custom_field_gid: String) -> Result<(), String> {
+    let body = serde_json::to_vec(&serde_json::json!({ "custom_field_gid": custom_field_gid })).map_err(|e| e.to_string())?;
+    let _: serde_json::Value = json("POST", &format!("/v1/projects/{}/custom-fields", enc(&gid)), Some(&body)).await?;
+    Ok(())
+}
+
+/// 새 커스텀 필드(text|number|date)를 만들어 프로젝트에 연결한다.
+pub async fn project_create_custom_field(gid: String, ws: String, name: String, field_type: String) -> Result<(), String> {
+    let body = serde_json::to_vec(&serde_json::json!({
+        "workspace": ws,
+        "name": name,
+        "type": field_type,
+    }))
+    .map_err(|e| e.to_string())?;
+    let _: serde_json::Value = json("POST", &format!("/v1/projects/{}/custom-fields", enc(&gid)), Some(&body)).await?;
+    Ok(())
+}
+
+/// 프로젝트에서 커스텀 필드 연결을 제거한다.
+pub async fn project_remove_custom_field(gid: String, field_gid: String) -> Result<(), String> {
+    let _: serde_json::Value = json("DELETE", &format!("/v1/projects/{}/custom-fields/{}", enc(&gid), enc(&field_gid)), None).await?;
+    Ok(())
+}
+
+/// 태스크 템플릿으로 새 작업을 생성해 TaskRow 를 반환한다.
+pub async fn instantiate_task_template(gid: String, name: Option<String>) -> Result<TaskRow, String> {
+    let mut body = serde_json::json!({});
+    if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
+        body["name"] = n.into();
+    }
+    let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
+    json("POST", &format!("/v1/task-templates/{}/instantiate", enc(&gid)), Some(&bytes)).await
+}
+
 pub async fn typeahead(ws: String, kind: &'static str, query: String) -> Result<Typeahead, String> {
-    json("GET", &format!("/v1/typeahead?workspace={}&type={}&query={}&count=6", enc(&ws), kind, enc(&query)), None).await
+    json("GET", &format!("/v1/typeahead?workspace={}&type={}&query={}&count=10", enc(&ws), kind, enc(&query)), None).await
 }
 
 pub async fn image(url: String) -> Result<Vec<u8>, String> {
@@ -873,7 +1581,7 @@ pub fn events(watch: &String) -> impl Stream<Item = Changed> + use<> {
                 let mut event = String::new();
                 loop {
                     let piece = if resp.chunked {
-                        match read_chunk(&mut resp.reader).await {
+                        match read_chunk(&mut resp.reader, MAX_BODY).await {
                             Ok(Some(c)) => c,
                             _ => break,
                         }
@@ -945,5 +1653,24 @@ mod tests {
     #[test]
     fn query_encoding() {
         assert_eq!(enc("project:1,task:2"), "project%3A1%2Ctask%3A2");
+    }
+
+    #[test]
+    fn ipc_error_and_status_parsing() {
+        let e = IpcError::from_response(402, br#"{"error":"upgrade needed","status":402}"#);
+        assert_eq!(e.status, Some(402));
+        assert_eq!(e.to_string(), "upgrade needed (402)");
+        assert_eq!(error_status(&e.to_string()), Some(402));
+        assert_eq!(error_status("402 Payment Required"), Some(402));
+        assert_eq!(error_status("network error"), None);
+    }
+
+    #[test]
+    fn executable_attachment_detection_and_sanitize() {
+        assert!(is_executable_attachment("run.sh"));
+        assert!(is_executable_attachment("evil.DESKTOP"));
+        assert!(!is_executable_attachment("spec.pdf"));
+        assert!(!is_executable_attachment("photo.png"));
+        assert_eq!(sanitize_attachment_name("../../etc/passwd"), "____etc_passwd");
     }
 }

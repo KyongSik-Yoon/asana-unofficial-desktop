@@ -5,7 +5,7 @@ use crate::icons::Icon;
 use crate::popover::popover;
 use crate::theme::{self, ty};
 use crate::viewopts::{Change, Completion, DueWindow, GroupKey, Menu, SortKey, ViewOpts};
-use crate::widgets::{self, t};
+use crate::widgets::{self, ellipsize, t};
 use crate::{App, Message};
 use iced::widget::{button, column, container, row, space};
 use iced::{Alignment, Background, Border, Element, Length, Padding};
@@ -18,6 +18,7 @@ pub fn sort_label(k: SortKey, ko: bool) -> (Icon, &'static str) {
     match k {
         SortKey::StartDate => (Icon::Calendar, l(ko, "Start date", "시작일")),
         SortKey::DueDate => (Icon::Calendar, l(ko, "Due date", "마감일")),
+        SortKey::Assignee => (Icon::Person, l(ko, "Assignee", "담당자")),
         SortKey::CreatedBy => (Icon::Person, l(ko, "Created by", "만든 사람")),
         SortKey::CreatedOn => (Icon::Clock, l(ko, "Created on", "만든 날짜")),
         SortKey::Modified => (Icon::Clock, l(ko, "Last modified on", "마지막 수정 날짜")),
@@ -31,6 +32,7 @@ pub fn sort_label(k: SortKey, ko: bool) -> (Icon, &'static str) {
 pub fn group_label(g: GroupKey, ko: bool) -> (Icon, &'static str) {
     match g {
         GroupKey::Sections => (Icon::Group, l(ko, "Sections", "섹션")),
+        GroupKey::Assignee => sort_label(SortKey::Assignee, ko),
         GroupKey::StartDate => sort_label(SortKey::StartDate, ko),
         GroupKey::DueDate => sort_label(SortKey::DueDate, ko),
         GroupKey::CreatedBy => sort_label(SortKey::CreatedBy, ko),
@@ -51,6 +53,8 @@ fn completion_label(c: Completion, ko: bool) -> &'static str {
 
 fn due_label(w: DueWindow, ko: bool) -> &'static str {
     match w {
+        DueWindow::Overdue => l(ko, "Overdue", "기한 지남"),
+        DueWindow::Today => l(ko, "Due today", "오늘 마감"),
         DueWindow::ThisWeek => l(ko, "Due this week", "이번 주 마감"),
         DueWindow::NextWeek => l(ko, "Due next week", "다음 주 마감"),
     }
@@ -98,7 +102,7 @@ fn tool<'a>(app: &'a App, icon: Icon, label: String, active: bool, open: Menu, c
 }
 
 /// 메뉴 항목 한 줄(아이콘 + 글, 선택이면 체크)
-fn item<'a>(app: &'a App, icon: Option<Icon>, label: &'a str, checked: Option<bool>, msg: Message) -> Element<'a, Message> {
+fn item<'a>(app: &'a App, icon: Option<Icon>, label: impl iced::widget::text::IntoFragment<'a>, checked: Option<bool>, msg: Message) -> Element<'a, Message> {
     let pal = app.pal;
     let mut r = row![].spacing(8).align_y(Alignment::Center);
     if let Some(c) = checked {
@@ -122,13 +126,13 @@ fn menu<'a>(app: &'a App, items: Vec<Element<'a, Message>>, width: f32) -> Eleme
 }
 
 /// 패널 안의 드롭다운 상자(아이콘·글·▾). 누르면 드롭다운 메뉴가 그 아래 뜬다.
-fn select<'a>(app: &'a App, icon: Option<Icon>, label: &'a str, width: f32, open: Menu, parent: Menu, list: Option<Element<'a, Message>>) -> Element<'a, Message> {
+fn select<'a>(app: &'a App, icon: Option<Icon>, label: String, width: f32, open: Menu, parent: Menu, list: Option<Element<'a, Message>>) -> Element<'a, Message> {
     let pal = app.pal;
     let mut r = row![].spacing(8).align_y(Alignment::Center);
     if let Some(i) = icon {
         r = r.push(i.view(16.0, pal.icon));
     }
-    r = r.push(t(label, ty::BODY, pal.text, theme::regular()));
+    r = r.push(t(ellipsize(&label, 18), ty::BODY, pal.text, theme::regular()));
     r = r.push(space::horizontal());
     r = r.push(Icon::ChevronDown.view(12.0, pal.icon));
     let b = button(r.height(Length::Fill))
@@ -193,6 +197,7 @@ fn chip<'a>(app: &'a App, icon: Icon, label: &'a str, on: bool, msg: Message) ->
 fn filter_panel<'a>(app: &'a App, o: &ViewOpts) -> Element<'a, Message> {
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
+    let my = app.list_key() == "my";
     let m = app.view_menu;
     let set = |c: Change| Message::ViewSet(c);
     let toggle_completion = |c: Completion| set(Change::Completion(if o.completion == c { Completion::All } else { c }));
@@ -200,11 +205,35 @@ fn filter_panel<'a>(app: &'a App, o: &ViewOpts) -> Element<'a, Message> {
     let quick = row![
         chip(app, Icon::CheckCircle, completion_label(Completion::Incomplete, ko), o.completion == Completion::Incomplete, toggle_completion(Completion::Incomplete)),
         chip(app, Icon::CheckCircle, completion_label(Completion::Completed, ko), o.completion == Completion::Completed, toggle_completion(Completion::Completed)),
+        chip(app, Icon::Calendar, due_label(DueWindow::Overdue, ko), o.due == Some(DueWindow::Overdue), toggle_due(DueWindow::Overdue)),
+        chip(app, Icon::Calendar, due_label(DueWindow::Today, ko), o.due == Some(DueWindow::Today), toggle_due(DueWindow::Today)),
         chip(app, Icon::Calendar, due_label(DueWindow::ThisWeek, ko), o.due == Some(DueWindow::ThisWeek), toggle_due(DueWindow::ThisWeek)),
         chip(app, Icon::Calendar, due_label(DueWindow::NextWeek, ko), o.due == Some(DueWindow::NextWeek), toggle_due(DueWindow::NextWeek)),
     ]
-    .spacing(8);
+    .spacing(8)
+    .wrap();
     let mut body = column![t(l(ko, "Quick filters", "빠른 필터"), ty::SMALL, pal.text_weak, theme::regular()), quick].spacing(8);
+
+    // 현재 목록의 담당자·프로젝트 후보 수집
+    let mut assignees: Vec<(String, String)> = Vec::new();
+    let mut projects: Vec<(String, String)> = Vec::new();
+    if let Some(list) = app.current_list() {
+        for task in &list.tasks {
+            if let Some(a) = &task.assignee
+                && !assignees.iter().any(|(g, _)| g == &a.gid)
+            {
+                assignees.push((a.gid.clone(), a.name.clone()));
+            }
+            for p in task.projects.iter().chain(task.parent_projects.iter()) {
+                if !projects.iter().any(|(g, _)| g == &p.gid) {
+                    projects.push((p.gid.clone(), p.name.clone()));
+                }
+            }
+        }
+    }
+    assignees.sort_by_key(|a| a.1.to_lowercase());
+    projects.sort_by_key(|a| a.1.to_lowercase());
+
     let mut rows = column![].spacing(8);
     if o.completion != Completion::All {
         let list = (m == Some(Menu::FilterCompletion)).then(|| {
@@ -219,27 +248,81 @@ fn filter_panel<'a>(app: &'a App, o: &ViewOpts) -> Element<'a, Message> {
         });
         rows = rows.push(
             row![
-                select(app, Some(Icon::CheckCircle), l(ko, "Completion status", "완료 상태"), 160.0, Menu::Filter, Menu::Filter, None),
-                select(app, None, completion_label(o.completion, ko), 180.0, Menu::FilterCompletion, Menu::Filter, list),
+                select(app, Some(Icon::CheckCircle), l(ko, "Completion status", "완료 상태").into(), 160.0, Menu::Filter, Menu::Filter, None),
+                select(app, None, completion_label(o.completion, ko).into(), 190.0, Menu::FilterCompletion, Menu::Filter, list),
                 remove(app, set(Change::Completion(Completion::All))),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
         );
     }
+    if my && o.completion != Completion::Incomplete && !app.my_tasks_all_completed {
+        rows = rows.push(
+            button(row![Icon::Refresh.view(12.0, pal.primary_text), t(l(ko, "Load all older completed tasks", "90일 이전 완료 작업까지 모두 불러오기"), ty::SMALL, pal.primary_text, theme::regular())].spacing(6).align_y(Alignment::Center))
+                .on_press(Message::LoadAllCompleted)
+                .padding([4, 8])
+                .style(widgets::ghost_style(pal, 6.0, pal.primary_text)),
+        );
+    }
     if let Some(w) = o.due {
         let list = (m == Some(Menu::FilterDue)).then(|| {
             menu(
                 app,
-                [DueWindow::ThisWeek, DueWindow::NextWeek].into_iter().map(|x| item(app, None, due_label(x, ko), Some(w == x), set(Change::Due(Some(x))))).collect(),
+                [DueWindow::Overdue, DueWindow::Today, DueWindow::ThisWeek, DueWindow::NextWeek]
+                    .into_iter()
+                    .map(|x| item(app, None, due_label(x, ko), Some(w == x), set(Change::Due(Some(x)))))
+                    .collect(),
                 220.0,
             )
         });
         rows = rows.push(
             row![
-                select(app, Some(Icon::Calendar), l(ko, "Due date", "마감일"), 160.0, Menu::Filter, Menu::Filter, None),
-                select(app, None, due_label(w, ko), 180.0, Menu::FilterDue, Menu::Filter, list),
+                select(app, Some(Icon::Calendar), l(ko, "Due date", "마감일").into(), 160.0, Menu::Filter, Menu::Filter, None),
+                select(app, None, due_label(w, ko).into(), 190.0, Menu::FilterDue, Menu::Filter, list),
                 remove(app, set(Change::Due(None))),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    }
+    if let Some(ag) = &o.assignee {
+        let cur_name = if ag == "__none__" {
+            l(ko, "Unassigned", "담당자 없음").to_string()
+        } else {
+            assignees.iter().find(|(g, _)| g == ag).map(|(_, n)| n.clone()).unwrap_or_else(|| ag.clone())
+        };
+        let list = (m == Some(Menu::FilterAssignee)).then(|| {
+            let mut items = vec![item(app, None, l(ko, "Unassigned", "담당자 없음"), Some(ag == "__none__"), set(Change::Assignee(Some("__none__".into()))))];
+            for (g, n) in assignees.iter().take(12) {
+                items.push(item(app, None, ellipsize(n, 24), Some(ag == g), set(Change::Assignee(Some(g.clone())))));
+            }
+            menu(app, items, 240.0)
+        });
+        rows = rows.push(
+            row![
+                select(app, Some(Icon::Person), l(ko, "Assignee", "담당자").into(), 160.0, Menu::Filter, Menu::Filter, None),
+                select(app, None, cur_name, 190.0, Menu::FilterAssignee, Menu::Filter, list),
+                remove(app, set(Change::Assignee(None))),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    }
+    if let Some(pg) = &o.project {
+        let cur_name = projects.iter().find(|(g, _)| g == pg).map(|(_, n)| n.clone()).unwrap_or_else(|| pg.clone());
+        let list = (m == Some(Menu::FilterProject)).then(|| {
+            let items: Vec<Element<Message>> = projects
+                .iter()
+                .take(15)
+                .map(|(g, n)| item(app, None, ellipsize(n, 24), Some(pg == g), set(Change::Project(Some(g.clone())))))
+                .collect();
+            menu(app, items, 240.0)
+        });
+        rows = rows.push(
+            row![
+                select(app, Some(Icon::Clipboard), l(ko, "Project", "프로젝트").into(), 160.0, Menu::Filter, Menu::Filter, None),
+                select(app, None, cur_name, 190.0, Menu::FilterProject, Menu::Filter, list),
+                remove(app, set(Change::Project(None))),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -258,6 +341,14 @@ fn filter_panel<'a>(app: &'a App, o: &ViewOpts) -> Element<'a, Message> {
     if o.due.is_none() {
         adds.push(item(app, Some(Icon::Calendar), l(ko, "Due date", "마감일"), None, set(Change::Due(Some(DueWindow::ThisWeek)))));
     }
+    if !my && o.assignee.is_none() {
+        let first = assignees.first().map(|(g, _)| g.clone()).unwrap_or_else(|| "__none__".into());
+        adds.push(item(app, Some(Icon::Person), l(ko, "Assignee", "담당자"), None, set(Change::Assignee(Some(first)))));
+    }
+    if my && o.project.is_none() && !projects.is_empty() {
+        let first = projects[0].0.clone();
+        adds.push(item(app, Some(Icon::Clipboard), l(ko, "Project", "프로젝트"), None, set(Change::Project(Some(first)))));
+    }
     if !adds.is_empty() {
         let list = (m == Some(Menu::FilterAdd)).then(|| menu(app, adds, 220.0));
         let b = button(row![Icon::Plus.view(12.0, pal.text_weak), t(l(ko, "Add filter", "필터 추가"), ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronDown.view(10.0, pal.text_weak)].spacing(4).align_y(Alignment::Center))
@@ -266,7 +357,7 @@ fn filter_panel<'a>(app: &'a App, o: &ViewOpts) -> Element<'a, Message> {
             .style(widgets::ghost_style(pal, 6.0, pal.text_weak));
         body = body.push(popover(b, list, Message::ViewMenu(Some(Menu::Filter))));
     }
-    panel(app, l(ko, "Filters", "필터"), Some(set(Change::ClearFilters)), body.into(), 560.0)
+    panel(app, l(ko, "Filters", "필터"), Some(set(Change::ClearFilters)), body.into(), 580.0)
 }
 
 fn sort_panel<'a>(app: &'a App, o: &ViewOpts) -> Element<'a, Message> {
@@ -290,8 +381,8 @@ fn sort_panel<'a>(app: &'a App, o: &ViewOpts) -> Element<'a, Message> {
         )
     });
     let body = row![
-        select(app, Some(icon), label, 170.0, Menu::SortField, Menu::Sort, fields),
-        select(app, None, if o.sort_asc { l(ko, "Ascending", "오름차순") } else { l(ko, "Descending", "내림차순") }, 150.0, Menu::SortDir, Menu::Sort, dirs),
+        select(app, Some(icon), label.into(), 170.0, Menu::SortField, Menu::Sort, fields),
+        select(app, None, if o.sort_asc { l(ko, "Ascending", "오름차순") } else { l(ko, "Descending", "내림차순") }.into(), 150.0, Menu::SortDir, Menu::Sort, dirs),
         remove(app, set(Change::Sort(None))),
     ]
     .spacing(8)
@@ -320,8 +411,8 @@ fn group_panel<'a>(app: &'a App, o: &ViewOpts) -> Element<'a, Message> {
         )
     });
     let body = row![
-        select(app, Some(icon), label, 170.0, Menu::GroupField, Menu::Group, fields),
-        select(app, None, order, 150.0, Menu::GroupDir, Menu::Group, dirs),
+        select(app, Some(icon), label.into(), 170.0, Menu::GroupField, Menu::Group, fields),
+        select(app, None, order.into(), 150.0, Menu::GroupDir, Menu::Group, dirs),
         remove(app, set(Change::Group(GroupKey::Sections))),
     ]
     .spacing(8)
@@ -338,7 +429,7 @@ pub fn tools(app: &App) -> Element<'_, Message> {
     let close = Message::ViewMenu(None);
     let n = o.filter_count();
     let filter_label = if n > 0 { if ko { format!("필터: {n}") } else { format!("Filters: {n}") } } else { s.filter.to_string() };
-    let filter_open = matches!(m, Some(Menu::Filter | Menu::FilterCompletion | Menu::FilterDue | Menu::FilterAdd));
+    let filter_open = matches!(m, Some(Menu::Filter | Menu::FilterCompletion | Menu::FilterDue | Menu::FilterAssignee | Menu::FilterProject | Menu::FilterAdd));
     let sort_open = matches!(m, Some(Menu::Sort | Menu::SortField | Menu::SortDir));
     let group_open = matches!(m, Some(Menu::Group | Menu::GroupField | Menu::GroupDir));
     let filter = popover(
@@ -384,22 +475,61 @@ fn columns_page<'a>(app: &'a App, o: &ViewOpts, my: bool, back: Option<Menu>) ->
             )
             .on_press(msg)
             .width(Length::Fill)
-            .height(Length::Fixed(40.0))
+            .height(Length::Fixed(36.0))
             .padding([0, 8])
             .style(widgets::ghost_style(pal, 6.0, pal.text)),
         );
     }
-    container(column![head, list].spacing(12).padding(16)).width(Length::Fixed(320.0)).style(widgets::menu_style(pal)).into()
+    // 프로젝트 커스텀 필드 열 토글
+    if !my
+        && let Some(cur) = app.current_list()
+        && !cur.custom_field_settings.is_empty()
+    {
+        list = list.push(container(widgets::divider(pal.border)).padding([4, 0]));
+        list = list.push(t(l(ko, "Custom fields", "사용자 정의 필드"), ty::SMALL, pal.text_weak, theme::regular()));
+        for cf in &cur.custom_field_settings {
+            let on = !o.hidden_cf.contains(&cf.gid);
+            let gid = cf.gid.clone();
+            let gid2 = cf.gid.clone();
+            let sw = iced::widget::toggler(on).on_toggle(move |_| Message::ViewSet(Change::ToggleCustomField(gid2.clone()))).size(16.0);
+            list = list.push(
+                button(
+                    row![Icon::Customize.view(16.0, pal.icon), t(ellipsize(&cf.name, 20), ty::BODY, pal.text, theme::regular()), space::horizontal(), sw]
+                        .spacing(10)
+                        .align_y(Alignment::Center)
+                        .height(Length::Fill),
+                )
+                .on_press(Message::ViewSet(Change::ToggleCustomField(gid)))
+                .width(Length::Fill)
+                .height(Length::Fixed(36.0))
+                .padding([0, 8])
+                .style(widgets::ghost_style(pal, 6.0, pal.text)),
+            );
+        }
+    }
+    container(
+        column![
+            head,
+            iced::widget::scrollable(list).height(Length::Shrink).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(pal))
+        ]
+        .spacing(12)
+        .padding(16),
+    )
+    .width(Length::Fixed(320.0))
+    .max_height(480.0)
+    .style(widgets::menu_style(pal))
+    .into()
 }
 
-/// Options 패널(웹: 보기 이름 · Show/hide columns · Filters · Sorts · Groups)
+/// Options 패널(웹: 보기 이름 · Show/hide columns(목록 전용) · Filters · Sorts · Groups)
 fn options_panel<'a>(app: &'a App, o: &ViewOpts, my: bool) -> Element<'a, Message> {
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
-    if app.view_menu == Some(Menu::OptionsColumns) {
+    let is_list = app.tab().mode == crate::ListMode::List;
+    if is_list && app.view_menu == Some(Menu::OptionsColumns) {
         return columns_page(app, o, my, Some(Menu::Options));
     }
-    let hidden = crate::viewopts::ColId::choices(my).len() - o.columns(my).len();
+    let hidden = crate::viewopts::ColId::choices(my).len().saturating_sub(o.columns(my).len()) + o.hidden_cf.len();
     let link = |icon: Icon, label: &'static str, meta: String, to: Menu| -> Element<'a, Message> {
         button(
             row![icon.view(16.0, pal.icon), t(label, ty::BODY, pal.text, theme::regular()), space::horizontal(), t(meta, ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronRight.view(12.0, pal.icon)]
@@ -416,22 +546,26 @@ fn options_panel<'a>(app: &'a App, o: &ViewOpts, my: bool) -> Element<'a, Messag
     };
     let n = o.filter_count();
     let view_name = match app.tab().mode {
+        crate::ListMode::Overview => l(ko, "Overview", "개요"),
         crate::ListMode::List => l(ko, "List", "목록"),
         crate::ListMode::Board => l(ko, "Board", "보드"),
         crate::ListMode::Calendar => l(ko, "Calendar", "캘린더"),
         crate::ListMode::Dashboard => l(ko, "Dashboard", "대시보드"),
         crate::ListMode::Timeline => l(ko, "Timeline", "타임라인"),
     };
-    let body = column![
-        t(view_name, ty::LARGE, pal.text, theme::regular()),
-        space().height(8),
-        link(Icon::Customize, l(ko, "Show/hide columns", "열 표시/숨기기"), if hidden > 0 { if ko { format!("{hidden}개 숨김") } else { format!("{hidden} hidden") } } else { String::new() }, Menu::OptionsColumns),
-        link(Icon::Filter, l(ko, "Filters", "필터"), if n > 0 { if ko { format!("{n}개 적용") } else { format!("{n} applied") } } else { String::new() }, Menu::Filter),
-        link(Icon::Sort, l(ko, "Sorts", "정렬"), if o.sort.is_some() { l(ko, "1 applied", "1개 적용").to_string() } else { String::new() }, Menu::Sort),
-        link(Icon::Group, l(ko, "Groups", "그룹"), String::new(), Menu::Group),
-    ]
-    .spacing(2)
-    .padding(16);
+    let mut body = column![t(view_name, ty::LARGE, pal.text, theme::regular()), space().height(8)].spacing(2).padding(16);
+    if is_list {
+        body = body.push(link(
+            Icon::Customize,
+            l(ko, "Show/hide columns", "열 표시/숨기기"),
+            if hidden > 0 { if ko { format!("{hidden}개 숨김") } else { format!("{hidden} hidden") } } else { String::new() },
+            Menu::OptionsColumns,
+        ));
+    }
+    body = body
+        .push(link(Icon::Filter, l(ko, "Filters", "필터"), if n > 0 { if ko { format!("{n}개 적용") } else { format!("{n} applied") } } else { String::new() }, Menu::Filter))
+        .push(link(Icon::Sort, l(ko, "Sorts", "정렬"), if o.sort.is_some() { l(ko, "1 applied", "1개 적용").to_string() } else { String::new() }, Menu::Sort))
+        .push(link(Icon::Group, l(ko, "Groups", "그룹"), String::new(), Menu::Group));
     container(body).width(Length::Fixed(320.0)).style(widgets::menu_style(pal)).into()
 }
 
@@ -521,20 +655,27 @@ pub fn column_menu(app: &App, col: Option<crate::viewopts::ColId>, my: bool) -> 
 }
 
 /// 섹션 ⋯ 메뉴(웹: 자동화 추가 › · Rename section · Add section › · Duplicate section · Expand or collapse groups › ·
-/// Hide all empty groups · Delete section). 자동화·복제는 공개 API 가 없어 브라우저로 연다.
+/// Hide all empty groups · Delete section). 자동화는 공개 API 가 없어 브라우저로 열고, 복제는 인앱으로 처리한다.
 pub fn section_menu<'a>(app: &'a App, gid: &str, empty: bool, deletable: bool, url: Option<String>) -> Element<'a, Message> {
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
     let o = app.view_opts();
     let mut items: Vec<Element<Message>> = Vec::new();
-    if let Some(u) = url.clone() {
+    if let Some(u) = url {
         items.push(item(app, Some(Icon::Open), l(ko, "Add automation to section", "섹션에 자동화 추가"), None, Message::OpenUrl(u)));
     }
     items.push(item(app, Some(Icon::TextStyle), l(ko, "Rename section", "섹션 이름 바꾸기"), None, Message::StartRenameSection(gid.to_string())));
     items.push(item(app, Some(Icon::Plus), l(ko, "Add section above", "위에 섹션 추가"), None, Message::StartAddSection(crate::SecPos::Before(gid.to_string()))));
     items.push(item(app, Some(Icon::Plus), l(ko, "Add section below", "아래에 섹션 추가"), None, Message::StartAddSection(crate::SecPos::After(gid.to_string()))));
-    if let Some(u) = url {
-        items.push(item(app, Some(Icon::Copy), l(ko, "Duplicate section", "섹션 복제"), None, Message::OpenUrl(u)));
+    if let Some(list) = app.current_list().filter(|l| !l.gid.is_empty()) {
+        let sec_name = list.sections.iter().find(|s| s.gid == gid).map(|s| s.name.clone()).unwrap_or_default();
+        items.push(item(
+            app,
+            Some(Icon::Copy),
+            l(ko, "Duplicate section", "섹션 복제"),
+            None,
+            Message::DuplicateSection(list.gid.clone(), gid.to_string(), sec_name),
+        ));
     }
     items.push(widgets::divider(pal.border));
     // 보드에서는 "열", 목록에서는 "묶음"(웹 문구)
