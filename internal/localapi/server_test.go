@@ -3254,6 +3254,121 @@ func TestGetSidebarEarlyStopAt100Projects(t *testing.T) {
 	}
 }
 
+func TestSetTokenEndpoint(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("ASANA_TOKEN", "")
+
+	const validTok = "1/valid-secret-token"
+	const invalidTok = "1/invalid-secret-token"
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/users/me" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+validTok {
+			w.WriteHeader(http.StatusUnauthorized)
+			// 업스트림이 실수로 토큰 문자열을 오류 메시지에 되돌려도 응답에 노출되지 않아야 한다.
+			_, _ = io.WriteString(w, `{"errors":[{"message":"not authorized for `+invalidTok+`"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":{"gid":"u1","name":"Alice","email":"a@example.com","workspaces":[{"gid":"w1","name":"WS1"}]}}`)
+	}))
+	defer up.Close()
+
+	// 1. 무인증 서버에서 잘못된 입력·인증 실패·성공 흐름 검증
+	s := New(nil, "")
+	s.SetTokenBaseURL(up.URL)
+	api := httptest.NewServer(s.Handler())
+	defer api.Close()
+
+	// 빈 토큰 / 공백 / 개행 / 제어문자 / 4KB 초과 본문 → 400
+	for _, body := range []string{
+		`{}`,
+		`{"token":""}`,
+		`{"token":"   "}`,
+		`{"token":"1/abc\ndef"}`,
+		`{"token":"1/abc\rdef"}`,
+		`{"token":"1/abc\u0000def"}`,
+		`{"token":"` + strings.Repeat("a", 5000) + `"}`,
+		`not-json`,
+	} {
+		code, resp := doReq(t, "POST", api.URL+"/v1/auth/token", body)
+		if code != http.StatusBadRequest {
+			t.Fatalf("body len=%d: got %d (%s), want 400", len(body), code, resp)
+		}
+	}
+
+	// 잘못된 토큰 → 401, 토큰 미노출, 파일 미생성, 여전히 미인증 상태
+	code, resp := doReq(t, "POST", api.URL+"/v1/auth/token", `{"token":"`+invalidTok+`"}`)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("invalid token: got %d (%s), want 401", code, resp)
+	}
+	if strings.Contains(resp, invalidTok) {
+		t.Fatalf("token leaked in error response: %s", resp)
+	}
+	tokenFile := filepath.Join(xdg, "asana-desktop", "token")
+	if _, err := os.Stat(tokenFile); !os.IsNotExist(err) {
+		t.Fatalf("token file must not exist after failed auth: %v", err)
+	}
+	var health map[string]bool
+	if getJSON(t, api.URL+"/health", &health) != http.StatusOK || health["authenticated"] {
+		t.Fatalf("expected unauthenticated health, got %v", health)
+	}
+
+	// 유효한 토큰 → 200 + 파일 저장(0600) + 즉시 인증 활성화
+	code, resp = doReq(t, "POST", api.URL+"/v1/auth/token", `{"token":"  `+validTok+`  "}`)
+	if code != http.StatusOK {
+		t.Fatalf("valid token: got %d (%s), want 200", code, resp)
+	}
+	var setRes struct {
+		OK   bool `json:"ok"`
+		User Ref  `json:"user"`
+	}
+	if err := json.Unmarshal([]byte(resp), &setRes); err != nil {
+		t.Fatalf("decode response: %v (%s)", err, resp)
+	}
+	if !setRes.OK || setRes.User.GID != "u1" || setRes.User.Name != "Alice" {
+		t.Fatalf("unexpected set token response: %+v", setRes)
+	}
+	st, err := os.Stat(tokenFile)
+	if err != nil {
+		t.Fatalf("token file not saved: %v", err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("token file perm = %04o, want 0600", st.Mode().Perm())
+	}
+	saved, err := os.ReadFile(tokenFile)
+	if err != nil || string(saved) != validTok+"\n" {
+		t.Fatalf("saved token = %q err=%v", string(saved), err)
+	}
+
+	// 이후 /health authenticated: true 및 /v1/me 200 성공
+	health = nil
+	if getJSON(t, api.URL+"/health", &health) != http.StatusOK || !health["ok"] || !health["authenticated"] {
+		t.Fatalf("expected authenticated health, got %v", health)
+	}
+	var me Me
+	if getJSON(t, api.URL+"/v1/me", &me) != http.StatusOK || me.GID != "u1" || me.Name != "Alice" {
+		t.Fatalf("GET /v1/me after token set: %+v", me)
+	}
+
+	// 2. 데모 모드에서는 400 거부
+	demoSrv := New(nil, "")
+	demoSrv.SetDemoMode(true)
+	demoSrv.SetTokenBaseURL(up.URL)
+	demoAPI := httptest.NewServer(demoSrv.Handler())
+	defer demoAPI.Close()
+
+	code, resp = doReq(t, "POST", demoAPI.URL+"/v1/auth/token", `{"token":"`+validTok+`"}`)
+	var eb errBody
+	_ = json.Unmarshal([]byte(resp), &eb)
+	if code != http.StatusBadRequest || eb.Error != "cannot set token in demo mode" || eb.Status != http.StatusBadRequest {
+		t.Fatalf("demo mode: got %d %+v (%s)", code, eb, resp)
+	}
+}
+
 
 
 

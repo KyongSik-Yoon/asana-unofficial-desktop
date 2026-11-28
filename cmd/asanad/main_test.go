@@ -15,6 +15,12 @@ import (
 	"github.com/KyongSik-Yoon/asana-unofficial-desktop/internal/localapi"
 )
 
+func TestVersion(t *testing.T) {
+	if version != "v0.2.1" {
+		t.Fatalf("version = %q, want v0.2.1", version)
+	}
+}
+
 func TestRenderServiceUnit(t *testing.T) {
 	u := renderServiceUnit("/home/user/.local/bin/asanad")
 	for _, want := range []string{

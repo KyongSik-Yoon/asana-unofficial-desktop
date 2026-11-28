@@ -4,7 +4,7 @@ use crate::icons::Icon;
 use crate::theme::{self, ty};
 use crate::widgets::{self, ellipsize, ghost_style, t};
 use crate::{App, Conn, Message, Page, ShellMenu};
-use iced::widget::{button, column, container, mouse_area, row, scrollable, space, stack};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, space, stack, text_input};
 #[allow(unused_imports)]
 use iced::widget::text;
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Vector};
@@ -19,6 +19,7 @@ pub const PANE_MIN: f32 = 440.0;
 pub const LIST_MIN: f32 = 320.0;
 const GRIP: f32 = 2.0;
 pub const SEARCH_ID: &str = "topbar-search";
+pub const TOKEN_INPUT_ID: &str = "onboarding-token-input";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Divider {
@@ -80,6 +81,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
     let body: Element<Message> = match &app.conn {
         Conn::Connecting => center_note(app, app.s.connecting, None),
+        Conn::NoToken => no_token_view(app),
         Conn::Failed(e) => center_note(app, e, Some(Message::Retry)),
         Conn::Ready => {
             let mut main = row![];
@@ -142,6 +144,109 @@ fn center_note<'a>(app: &'a App, msg: &'a str, retry: Option<Message>) -> Elemen
         );
     }
     container(col).center(Length::Fill).into()
+}
+
+fn no_token_view(app: &App) -> Element<'_, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let title = if ko { "Asana Unofficial 시작하기" } else { "Sign in to Asana Unofficial" };
+    let desc = if ko {
+        "Asana 개인 액세스 토큰(PAT)을 입력하면 유효성을 확인한 뒤 ~/.config/asana-desktop/token (권한 0600)에 로컬 저장합니다. 토큰은 이 PC 밖으로 공유되지 않습니다."
+    } else {
+        "Enter your Asana Personal Access Token (PAT). It is verified with Asana and saved locally to ~/.config/asana-desktop/token (mode 0600), and is never shared externally."
+    };
+    let link_label = if ko { "개인 액세스 토큰 발급하기 ↗" } else { "Create personal access token ↗" };
+    let submit_label = if app.token_busy {
+        if ko { "확인 중..." } else { "Verifying..." }
+    } else if ko {
+        "연결하기"
+    } else {
+        "Connect"
+    };
+    let retry_label = if ko { "다시 확인" } else { "Retry" };
+    let has_err = app.token_error.is_some();
+
+    let pat_input = text_input("2/1234567890...", &app.token_input)
+        .id(TOKEN_INPUT_ID)
+        .secure(true)
+        .on_input(Message::TokenInput)
+        .on_submit(Message::TokenSubmit)
+        .size(14)
+        .padding([10, 12])
+        .font(theme::regular())
+        .style(move |_, st| text_input::Style {
+            background: Background::Color(pal.bg),
+            border: Border {
+                radius: 6.0.into(),
+                width: 1.0,
+                color: match st {
+                    text_input::Status::Focused { .. } => pal.primary_bg,
+                    _ if has_err => pal.danger_text,
+                    text_input::Status::Hovered => pal.border_hover,
+                    _ => pal.border_strong,
+                },
+            },
+            icon: pal.icon,
+            placeholder: pal.text_disabled,
+            value: pal.text,
+            selection: pal.selected_bg,
+        });
+
+    let mut content = column![
+        t(title, ty::H5, pal.text, theme::semibold()).wrapping(iced::widget::text::Wrapping::Word),
+        t(desc, ty::BODY, pal.text_weak, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
+        button(t(link_label, ty::BODY, pal.primary_text, theme::medium()))
+            .on_press(Message::OpenUrl("https://app.asana.com/0/my-apps".into()))
+            .padding([4, 6])
+            .style(ghost_style(pal, 6.0, pal.primary_text)),
+        pat_input,
+    ]
+    .spacing(14);
+
+    if let Some(err) = &app.token_error {
+        content = content.push(
+            t(err.as_str(), ty::SMALL, pal.danger_text, theme::regular())
+                .wrapping(iced::widget::text::Wrapping::Word),
+        );
+    }
+
+    let connect_btn = button(t(submit_label, ty::BODY, Color::WHITE, theme::medium()))
+        .on_press_maybe((!app.token_busy).then_some(Message::TokenSubmit))
+        .padding([8, 16])
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(match status {
+                button::Status::Hovered | button::Status::Pressed => pal.primary_bg_hover,
+                button::Status::Disabled => pal.primary_bg.scale_alpha(0.6),
+                _ => pal.primary_bg,
+            })),
+            text_color: Color::WHITE,
+            border: Border { radius: 6.0.into(), ..Border::default() },
+            shadow: Shadow::default(),
+            snap: true,
+        });
+    let retry_btn = button(t(retry_label, ty::BODY, pal.text, theme::medium()))
+        .on_press_maybe((!app.token_busy).then_some(Message::Retry))
+        .padding([8, 14])
+        .style(widgets::secondary_style(pal));
+
+    content = content.push(
+        row![connect_btn, retry_btn]
+            .spacing(10)
+            .align_y(Alignment::Center),
+    );
+
+    let card = container(content)
+        .width(Length::Fill)
+        .max_width(480)
+        .padding(28)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(pal.bg)),
+            border: Border { radius: 12.0.into(), width: 1.0, color: pal.border },
+            shadow: Shadow { color: pal.shadow, offset: Vector::new(0.0, 4.0), blur_radius: 16.0 },
+            ..Default::default()
+        });
+
+    container(card).center(Length::Fill).padding(24).into()
 }
 
 fn toast_btn_style(dark: bool, fg: Color) -> impl Fn(&iced::Theme, button::Status) -> button::Style {

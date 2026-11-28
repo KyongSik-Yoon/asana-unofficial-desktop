@@ -23,7 +23,7 @@ import (
 )
 
 // version can be overridden at build time via -ldflags "-X main.version=...".
-var version = "v0.2.0"
+var version = "v0.2.1"
 
 const usage = `usage: asanad [serve | demo | doctor | version | service install | service uninstall]`
 
@@ -121,6 +121,7 @@ func demo() error {
 	go func() { _ = http.Serve(ln, demoapi.New()) }()
 	ac := asana.NewWithBase("demo", "http://"+ln.Addr().String())
 	srv := localapi.New(ac, "")
+	srv.SetDemoMode(true)
 	sock := config.SocketPath()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

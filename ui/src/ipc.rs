@@ -60,6 +60,15 @@ pub fn error_status(err: &str) -> Option<u16> {
     first.parse::<u16>().ok().filter(|c| (100..=599).contains(c))
 }
 
+/// 인증 토큰 누락·만료(401) 오류인지 판별한다(인앱 토큰 온보딩 화면 전환용).
+pub fn is_no_token_error(err: &str) -> bool {
+    if error_status(err) == Some(401) {
+        return true;
+    }
+    let lower = err.to_ascii_lowercase();
+    lower.contains("no asana token") || lower.contains("token not found")
+}
+
 /// 실행 위험이 있는 첨부 파일 확장자인지 판별한다(로컬 xdg-open 대신 브라우저 폴백용).
 pub fn is_executable_attachment(name: &str) -> bool {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
@@ -1120,6 +1129,19 @@ pub async fn ensure_daemon() -> Result<Me, String> {
     json("GET", "/v1/me", None).await
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+struct SaveTokenResponse {
+    #[serde(default)]
+    user: Ref,
+}
+
+/// 개인 액세스 토큰을 데몬에 검증·저장하고 인증된 사용자 정보를 반환한다(`POST /v1/auth/token`).
+pub async fn save_token(token: String) -> Result<Ref, String> {
+    let bytes = serde_json::to_vec(&serde_json::json!({ "token": token })).map_err(|e| e.to_string())?;
+    let r: SaveTokenResponse = json("POST", "/v1/auth/token", Some(&bytes)).await?;
+    Ok(r.user)
+}
+
 pub async fn sidebar(ws: String) -> Result<Sidebar, String> {
     sidebar_opt(ws, false).await
 }
@@ -1700,6 +1722,17 @@ mod tests {
         assert_eq!(error_status(&e.to_string()), Some(402));
         assert_eq!(error_status("402 Payment Required"), Some(402));
         assert_eq!(error_status("network error"), None);
+    }
+
+    #[test]
+    fn no_token_error_detection() {
+        assert!(is_no_token_error("no asana token configured (401)"));
+        assert!(is_no_token_error("No Asana Token configured"));
+        assert!(is_no_token_error("token not found in config"));
+        assert!(is_no_token_error("unauthorized (401)"));
+        assert!(!is_no_token_error("daemon socket /tmp/a.sock: Connection refused"));
+        assert!(!is_no_token_error("upgrade needed (402)"));
+        assert!(!is_no_token_error("internal error (500)"));
     }
 
     #[test]

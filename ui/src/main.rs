@@ -159,6 +159,7 @@ const ZOOM_STEPS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1
 #[derive(Debug, Clone, PartialEq)]
 pub enum Conn {
     Connecting,
+    NoToken,
     Ready,
     Failed(String),
 }
@@ -505,6 +506,9 @@ pub struct App {
     pub lang: i18n::Lang,
     pub s: &'static i18n::S,
     pub conn: Conn,
+    pub token_input: String,
+    pub token_busy: bool,
+    pub token_error: Option<String>,
     pub me: Option<ipc::Me>,
     pub sidebar: ipc::Sidebar,
     pub sidebar_open: bool,
@@ -689,6 +693,9 @@ pub struct App {
 pub enum Message {
     Booted(Result<ipc::Me, String>),
     Retry,
+    TokenInput(String),
+    TokenSubmit,
+    TokenSaved(Result<ipc::Ref, String>),
     SidebarLoaded(Result<ipc::Sidebar, String>),
     MyTasksLoaded(Result<ipc::TaskList, String>),
     ProjectLoaded(String, Result<ipc::TaskList, String>),
@@ -1086,6 +1093,9 @@ impl App {
             lang,
             s: i18n::strings(lang),
             conn: Conn::Connecting,
+            token_input: String::new(),
+            token_busy: false,
+            token_error: None,
             me: None,
             sidebar: ipc::Sidebar::default(),
             sidebar_open: true,
@@ -2042,6 +2052,8 @@ impl App {
         match msg {
             Message::Booted(Ok(me)) => {
                 self.conn = Conn::Ready;
+                self.token_busy = false;
+                self.token_error = None;
                 let photo = me.photo.clone();
                 self.me = Some(me);
                 let ws = self.workspace();
@@ -2059,12 +2071,69 @@ impl App {
                 ])
             }
             Message::Booted(Err(e)) => {
-                self.conn = Conn::Failed(e);
+                if ipc::is_no_token_error(&e) {
+                    self.conn = Conn::NoToken;
+                    let lower = e.to_ascii_lowercase();
+                    if lower.contains("no asana token") || lower.contains("token not found") {
+                        self.token_error = None;
+                    } else {
+                        self.token_error = Some(e);
+                    }
+                } else {
+                    self.conn = Conn::Failed(e);
+                }
                 Task::none()
             }
             Message::Retry => {
                 self.conn = Conn::Connecting;
                 Task::perform(ipc::ensure_daemon(), Message::Booted)
+            }
+            Message::TokenInput(s) => {
+                self.token_input = s;
+                self.token_error = None;
+                Task::none()
+            }
+            Message::TokenSubmit => {
+                if self.token_busy {
+                    return Task::none();
+                }
+                let tok = self.token_input.trim().to_string();
+                if tok.is_empty() {
+                    self.token_error = Some(if self.lang == i18n::Lang::Ko {
+                        "개인 액세스 토큰을 입력해 주세요.".into()
+                    } else {
+                        "Please enter your personal access token.".into()
+                    });
+                    return Task::none();
+                }
+                self.token_busy = true;
+                self.token_error = None;
+                Task::perform(ipc::save_token(tok), Message::TokenSaved)
+            }
+            Message::TokenSaved(Ok(user)) => {
+                self.token_busy = false;
+                self.token_input.clear();
+                self.token_error = None;
+                self.error = None;
+                let msg = if self.lang == i18n::Lang::Ko {
+                    if user.name.is_empty() {
+                        "로그인 완료".into()
+                    } else {
+                        format!("로그인 완료 ({})", user.name)
+                    }
+                } else if user.name.is_empty() {
+                    "Signed in".into()
+                } else {
+                    format!("Signed in as {}", user.name)
+                };
+                let toast_t = self.set_toast(msg, 4);
+                let retry_t = self.update(Message::Retry);
+                Task::batch([toast_t, retry_t])
+            }
+            Message::TokenSaved(Err(e)) => {
+                self.token_busy = false;
+                self.token_error = Some(e);
+                Task::none()
             }
             Message::SidebarLoaded(r) => {
                 match r {
@@ -5598,6 +5667,26 @@ impl App {
     /// 맥 Asana.app 메뉴의 단축키(CmdOrCtrl → Ctrl). docs/PARITY.md 의 단축키 표 참조.
     fn on_key(&mut self, key: keyboard::Key, m: keyboard::Modifiers, captured: bool) -> Task<Message> {
         use keyboard::key::Named;
+        // 인증 전(온보딩·연결 중·실패) 화면에서는 워크스페이스 단축키가 토큰 입력을 가로채지 못하게 막는다.
+        if self.conn != Conn::Ready {
+            return match key.as_ref() {
+                keyboard::Key::Named(Named::Escape) if self.settings_open || self.shortcuts_open => {
+                    self.settings_open = false;
+                    self.shortcuts_open = false;
+                    Task::none()
+                }
+                keyboard::Key::Character(c) if m.control() && !captured => match c.to_ascii_lowercase().as_str() {
+                    "q" => iced::exit(),
+                    "w" if m.shift() => iced::exit(),
+                    "," => self.update(Message::ToggleSettings(!self.settings_open)),
+                    "=" | "+" => self.update(Message::Zoom(1)),
+                    "-" | "_" => self.update(Message::Zoom(-1)),
+                    "0" if !m.alt() => self.update(Message::Zoom(0)),
+                    _ => Task::none(),
+                },
+                _ => Task::none(),
+            };
+        }
         // 검색 팝업이 열려 있을 때 ↑/↓ 로 결과 탐색
         if self.search_open && !m.control() && !m.alt() {
             match key.as_ref() {

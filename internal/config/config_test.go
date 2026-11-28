@@ -95,3 +95,65 @@ func TestTokenFilePermUnsafe(t *testing.T) {
 		t.Fatalf("0644 file should be unsafe: perm=%o unsafe=%v", perm, unsafe)
 	}
 }
+
+func TestSaveToken(t *testing.T) {
+	setup(t)
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+
+	// 빈 토큰 또는 공백만 있는 토큰은 거부한다.
+	for _, bad := range []string{"", "   ", "\n\t"} {
+		if _, err := SaveToken(bad); err == nil {
+			t.Fatalf("SaveToken(%q) should fail", bad)
+		}
+	}
+	if _, err := os.Stat(TokenFilePath()); !os.IsNotExist(err) {
+		t.Fatalf("token file must not be created on empty token: %v", err)
+	}
+
+	// 정상 저장: 0700 디렉터리, 0600 파일, ResolveToken 연동 확인.
+	savedPath, err := SaveToken("  1/first-token  \n")
+	if err != nil {
+		t.Fatalf("SaveToken failed: %v", err)
+	}
+	if savedPath != TokenFilePath() {
+		t.Fatalf("path mismatch: got %q want %q", savedPath, TokenFilePath())
+	}
+	dirInfo, err := os.Stat(Dir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dirInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("dir perm = %04o, want 0700", dirInfo.Mode().Perm())
+	}
+	if perm, unsafe := TokenFilePermUnsafe(savedPath); unsafe || perm != 0o600 {
+		t.Fatalf("token file perm = %04o unsafe=%v, want 0600", perm, unsafe)
+	}
+	raw, err := os.ReadFile(savedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "1/first-token\n" {
+		t.Fatalf("file content = %q", string(raw))
+	}
+	tok, src, err := ResolveToken()
+	if err != nil || tok != "1/first-token" || src != "file "+savedPath {
+		t.Fatalf("ResolveToken = (%q, %q, %v)", tok, src, err)
+	}
+
+	// 원자 덮어쓰기 및 임시 파일 미잔류 확인.
+	if _, err := SaveToken("2/second-token"); err != nil {
+		t.Fatalf("SaveToken overwrite failed: %v", err)
+	}
+	tok, _, err = ResolveToken()
+	if err != nil || tok != "2/second-token" {
+		t.Fatalf("ResolveToken after overwrite = (%q, %v)", tok, err)
+	}
+	entries, err := os.ReadDir(Dir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "token" {
+		t.Fatalf("unexpected files left in config dir: %v", entries)
+	}
+}

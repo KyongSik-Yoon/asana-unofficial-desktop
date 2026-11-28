@@ -71,6 +71,7 @@ Notification { gid, created_at, is_read, created_by: UserRef|null, story_resourc
 | 메서드 경로 | 응답 |
 |---|---|
 | GET /health | `{ok, authenticated}` |
+| POST /v1/auth/token | 무인증 상태에서도 호출 가능(데모 모드에서는 400). body `{token}`(공백 제거 후 비면 400) → 업스트림 `GET /users/me?opt_fields=gid,name`으로 토큰 유효성 검증(실패 시 401/업스트림 상태 반환, 토큰은 로그·오류에 절대 미노출) → `~/.config/asana-desktop/token`(`0600`, 디렉터리 `0700`)에 원자 저장 후 데몬 인증 클라이언트 즉시 교체·캐시 초기화 → `{ok: true, user: Ref}` |
 | GET /v1/me | `{gid, name, email, photo, workspaces:[Ref], workspace: Ref}` (Ref.name 포함; workspace = 기본, 설정에서 고른 것 또는 첫 번째) |
 | GET /v1/sidebar?workspace= | `{favorites:[ProjectRef], projects:[ProjectRef], teams:[Ref], portfolios:[ProjectRef]}` (projects = 내가 속한 팀들의 비보관 프로젝트, 최대 100) |
 | GET /v1/my-tasks?workspace=&completed= | `{list_gid, sections:[Ref], tasks:[TaskRow]}` (미완료 + 최근 90일 완료; `completed=all` 이면 완료 기간 제한 없음, 최대 500) |

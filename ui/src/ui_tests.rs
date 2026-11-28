@@ -3182,6 +3182,73 @@ fn multiline_title_sanitize_delete_project_failure_and_starred_sync() {
     assert_eq!(app.tab().page, Page::Home);
 }
 
+#[test]
+fn onboarding_no_token_flow_and_non_token_error_separation() {
+    let (mut app, _) = App::new();
+    app.lang = crate::i18n::Lang::En;
+    app.s = crate::i18n::strings(app.lang);
+
+    // 1. 무인증 401 응답 → Conn::NoToken 전이, 초기 오류 메시지는 비워 두고 로그인 카드 렌더링
+    let _ = app.update(Message::Booted(Err("no asana token configured (401)".into())));
+    assert_eq!(app.conn, Conn::NoToken);
+    assert!(app.token_error.is_none());
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Sign in to Asana Unofficial").is_ok());
+        assert!(ui.find("Create personal access token ↗").is_ok());
+        assert!(ui.find("Connect").is_ok());
+        assert!(ui.find("Retry").is_ok());
+    }
+    let link_msgs = press(&app, "Create personal access token ↗");
+    assert!(
+        link_msgs.iter().any(|m| matches!(m, Message::OpenUrl(u) if u == "https://app.asana.com/0/my-apps")),
+        "{link_msgs:?}"
+    );
+
+    // 2. 빈 토큰 제출 시 오류 메시지 설정 및 화면 표시
+    let _ = app.update(Message::TokenSubmit);
+    assert!(!app.token_busy);
+    assert!(app.token_error.as_deref().is_some_and(|e| e.contains("personal access token")));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Please enter your personal access token.").is_ok());
+    }
+
+    // 3. Conn::NoToken 상태에서 전역 워크스페이스 단축키가 입력을 가로채지 않음
+    key(&mut app, Key::Character("k".into()), keyboard::Modifiers::CTRL);
+    assert!(!app.search_open, "Ctrl+K must not open search during onboarding");
+    key(&mut app, Key::Character("f".into()), keyboard::Modifiers::CTRL);
+    assert!(!app.search_open, "Ctrl+F must not open search during onboarding");
+
+    // 4. 토큰 입력 시 오류 초기화 → 저장 실패(Err) 시 오류 표시 및 입력 보존
+    let _ = app.update(Message::TokenInput("2/1234567890abcdef".into()));
+    assert!(app.token_error.is_none());
+    assert_eq!(app.token_input, "2/1234567890abcdef");
+    let _ = app.update(Message::TokenSubmit);
+    assert!(app.token_busy);
+    let _ = app.update(Message::TokenSaved(Err("invalid token (401)".into())));
+    assert!(!app.token_busy);
+    assert_eq!(app.token_input, "2/1234567890abcdef", "input preserved on error");
+    assert_eq!(app.token_error.as_deref(), Some("invalid token (401)"));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("invalid token (401)").is_ok());
+    }
+
+    // 5. 저장 성공(Ok) 시 입력 초기화, 토스트 표시, Conn::Connecting 재시도 전이
+    let _ = app.update(Message::TokenSaved(Ok(Ref { gid: "u1".into(), name: "Sam".into() })));
+    assert!(!app.token_busy);
+    assert!(app.token_input.is_empty());
+    assert!(app.token_error.is_none());
+    assert_eq!(app.conn, Conn::Connecting);
+    assert!(app.toast.as_deref().is_some_and(|t| t.contains("Sam")));
+
+    // 6. 일반 소켓 오류는 Conn::Failed 로 유지
+    let sock_err = "daemon socket /run/user/1000/asana-desktop.sock: Connection refused";
+    let _ = app.update(Message::Booted(Err(sock_err.into())));
+    assert_eq!(app.conn, Conn::Failed(sock_err.into()));
+}
+
 
 
 

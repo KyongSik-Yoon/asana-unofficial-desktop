@@ -21,8 +21,10 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/KyongSik-Yoon/asana-unofficial-desktop/internal/asana"
+	"github.com/KyongSik-Yoon/asana-unofficial-desktop/internal/config"
 )
 
 const (
@@ -134,6 +136,18 @@ type Server struct {
 	dupTimeout     time.Duration // max wait for a duplicate-task job
 	projJobTimeout time.Duration // max wait for a project duplicate/template job
 	dupBackoff     time.Duration // first job poll interval (grows x1.5 up to dupBackoffMax)
+	demoMode       bool          // 데모 모드에서는 토큰 저장 차단
+	tokenBaseURL   string        // 비어 있으면 기본 Asana API, 테스트에서 업스트림 대체용
+}
+
+// SetDemoMode는 데모 모드 여부를 설정한다.
+func (s *Server) SetDemoMode(v bool) {
+	s.demoMode = v
+}
+
+// SetTokenBaseURL은 토큰 검증 시 사용할 업스트림 베이스 URL을 설정한다(테스트용).
+func (s *Server) SetTokenBaseURL(base string) {
+	s.tokenBaseURL = base
 }
 
 func (s *Server) client() *asana.Client {
@@ -231,6 +245,7 @@ func New(ac *asana.Client, workspaceGID string) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.handleHealth)
+	mux.HandleFunc("POST /v1/auth/token", s.handleSetToken)
 	v1 := func(pattern string, h http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if s.client() == nil {
@@ -995,6 +1010,90 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		auth = err == nil
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true, "authenticated": auth})
+}
+
+const maxTokenBodyBytes = 4096
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizeTokenErr는 업스트림 오류 메시지나 로그에 토큰 원문이 섞이지 않도록 마스킹한다.
+func sanitizeTokenErr(err error, tok string) error {
+	if err == nil || tok == "" {
+		return err
+	}
+	var ae *asana.Error
+	if errors.As(err, &ae) {
+		if strings.Contains(ae.Message, tok) {
+			return &asana.Error{
+				Status:  ae.Status,
+				Message: strings.ReplaceAll(ae.Message, tok, "[REDACTED]"),
+				Sync:    ae.Sync,
+			}
+		}
+		return ae
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	msg := err.Error()
+	if strings.Contains(msg, tok) {
+		return errors.New(strings.ReplaceAll(msg, tok, "[REDACTED]"))
+	}
+	return err
+}
+
+func (s *Server) handleSetToken(w http.ResponseWriter, r *http.Request) {
+	if s.demoMode {
+		badRequest(w, "cannot set token in demo mode")
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxTokenBodyBytes+1))
+	if err != nil || len(raw) > maxTokenBodyBytes {
+		badRequest(w, "invalid token")
+		return
+	}
+	var body struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		badRequest(w, "invalid token")
+		return
+	}
+	tok := strings.TrimSpace(body.Token)
+	if tok == "" || hasControlChar(tok) {
+		badRequest(w, "invalid token")
+		return
+	}
+	var newAC *asana.Client
+	if s.tokenBaseURL != "" {
+		newAC = asana.NewWithBase(tok, s.tokenBaseURL)
+	} else {
+		newAC = asana.New(tok)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	var me Ref
+	if err := newAC.Get(ctx, "/users/me", url.Values{"opt_fields": {"gid,name"}}, &me); err != nil {
+		writeErr(w, sanitizeTokenErr(err, tok))
+		return
+	}
+	if _, err := config.SaveToken(tok); err != nil {
+		log.Printf("asanad: 토큰 저장 실패: %v", err)
+		writeJSON(w, http.StatusInternalServerError, errBody{"failed to save token", http.StatusInternalServerError})
+		return
+	}
+	s.SetClient(newAC)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"user": Ref{GID: me.GID, Name: me.Name},
+	})
 }
 
 func isRefresh(r *http.Request) bool {

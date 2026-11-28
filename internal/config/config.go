@@ -67,6 +67,52 @@ func TokenFilePath() string {
 	return filepath.Join(Dir(), "token")
 }
 
+// SaveToken은 토큰을 TokenFilePath()에 0600 권한(디렉터리 0700)으로 원자 저장한다.
+// 오류 메시지에는 토큰 원문을 포함하지 않는다.
+func SaveToken(token string) (string, error) {
+	tok := strings.TrimSpace(token)
+	if tok == "" {
+		return "", errors.New("asana token is empty")
+	}
+	dir := Dir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(dir, ".token-*")
+	if err != nil {
+		return "", err
+	}
+	tmp := f.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		return "", err
+	}
+	if _, err := f.WriteString(tok + "\n"); err != nil {
+		return "", err
+	}
+	if err := f.Sync(); err != nil {
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	target := filepath.Join(dir, "token")
+	if err := os.Rename(tmp, target); err != nil {
+		return "", err
+	}
+	committed = true
+	return target, nil
+}
+
 // TokenFilePermUnsafe reports whether path exists and grants any group/other permissions (mode & 0077 != 0).
 func TokenFilePermUnsafe(path string) (os.FileMode, bool) {
 	st, err := os.Stat(path)
