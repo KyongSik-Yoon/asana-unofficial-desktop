@@ -99,7 +99,7 @@ asana-ui (Rust, iced)  ──HTTP over a Unix socket──▶  asanad (Go)  ─�
 ## What opens in the browser
 
 A few Asana features have no public API, so their buttons open the web app instead:
-project Overview, Messages, Knowledge, rules and automations, and making a private task public.
+project Messages, Knowledge, rules and automations, and making a private task public.
 A few things the web app stores on Asana's servers — stars, inbox bookmarks and archive, and the order of projects in the sidebar —
 are kept on this PC instead, and are marked "this PC" in the app.
 

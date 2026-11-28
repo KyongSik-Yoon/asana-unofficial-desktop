@@ -37,12 +37,12 @@
 | 댓글 입력 Ctrl+Enter | 전송 | 구현 |
 | 댓글 입력 포커스 | 입력하면 서식 도구 줄 `[A≡ Normal text ▾] \| B I S U 링크 강조 코드 인용 ⋯` 이 펼쳐짐(버튼 28×28 간격 4) | 같은 구성. 웹은 바로 서식이 보이는 편집기지만, 앱은 표시(`**굵게**`, `==강조==`, `` `코드` ``, `# 제목`, `> 인용`, ```` ``` ```` 등)를 넣고 보낼 때 html_text 로 바꾼다(iced text_editor 는 서식 편집을 못 함) |
 | 글 스타일 메뉴(Normal text ▾) | 7항목(일반·큰/중간/작은 제목, 글머리표·번호 목록, 코드 블록)과 단축키 키캡. 버튼 이름·아이콘과 메뉴 체크는 **커서 줄의 스타일**을 따름 | 같음(2026-11-24 웹·앱 나란히 확인) |
-| 서식 단축키 | Ctrl+B/I/U, Ctrl+Alt+0~3, Ctrl+Shift+8/7/C | 같음. 실제 창에 키를 보내 확인(`ASANA_UI_SCENARIO=keys` + `scripts/verify/keys.sh`). Ctrl+Alt+숫자는 탭 전환·확대 초기화로 새지 않는다 |
-| ⋯ 메뉴, 아래 줄 | ⋯: AI("Work with Dash")·Copy as Markdown / 아래 줄: + · 이모지 · @ · Appreciations(원 안의 별), 오른쪽 "N people will be notified" | ⋯ 는 복사만(AI 없음). "+" 는 파일 첨부, "@" 는 멘션 시작. 이모지·Appreciations 는 아직 동작 없음 |
+| 서식 단축키 | Ctrl+B/I/U, Ctrl+Shift+X/M/H, Ctrl+Alt+0~3, Ctrl+Shift+8/7/C | 같음. 실제 창에 키를 보내 확인(`ASANA_UI_SCENARIO=keys` + `scripts/verify/keys.sh`). Ctrl+Alt+숫자는 탭 전환·확대 초기화로 새지 않는다 |
+| ⋯ 메뉴, 아래 줄 | ⋯: AI("Work with Dash")·Copy as Markdown / 아래 줄: + · 이모지 · @ · Appreciations(원 안의 별), 오른쪽 "N people will be notified" | ⋯ 는 복사만(AI 없음). "+" 는 파일 첨부, "@" 는 멘션 시작, 이모지·Appreciations 피커로 삽입 동작 |
 | 서식 있는 설명 | 서식대로 보이고, 누르면 그 자리에서 서식 편집 | 서식대로 그려 두고, 누르면 표시 문법(`**굵게**`·`# 제목`·`- 목록`·`> 인용`·`[글](주소)`·`@이름`·`---`) 편집기로 바뀐다. 저장하면 html_notes 로 되돌린다(멘션·작업 링크 유지). "브라우저에서 서식 편집" 링크는 선택. 표·이미지·여러 단계 목록·강조·h3 이 있으면 되돌릴 때 잃으므로 읽기 전용 + 브라우저 편집 |
 | 입력 중 서식 | 웹은 WYSIWYG(기호 없이 서식만) | 댓글 칸·설명 편집기에서 표시 문법을 입력하는 동안 서식대로 보인다: 굵게·제목은 굵게, 기울임(라틴 글자만), `코드` 고정폭, 링크·멘션 파란색, 취소선·인용 흐리게, 기호는 흐리게 남는다. 글자는 그대로라 한글 입력·되돌리기가 그대로. 한계: 제목 글자 크기·취소선/밑줄 선은 없음, 공백 없이 붙은 영문(`AAA**BBB**`)은 서식이 안 보일 수 있음(cosmic-text 0.15) — 보내는 결과는 같다 |
 | 패널 툴바 좋아요 | 누르면 좋아요, 파란 꽉 찬 엄지 | 같음 |
-| 패널 툴바 ⋯ | Add to projects(Tab P)·Add subtask(Tab S)·Add tags(Tab T)·Attach files·Create follow-up task·Merge duplicate tasks·Summarize·Draft subtasks·Convert to ›·Duplicate task·Print·Make public·Delete task(Tab Bksp) | 같은 항목. 하위 작업 추가·변환(작업·마일스톤·승인)·복제·삭제·후속 작업(Shift Tab F, 웹과 같은 창: 제목 "Follow up on …"·설명에 원래 작업 링크)은 앱에서, 인쇄(인쇄용 화면)는 앱, 중복 병합·AI·공개 전환은 브라우저 |
+| 패널 툴바 ⋯ | Add to projects(Tab P)·Add subtask(Tab S)·Add tags(Tab T)·Attach files·Create follow-up task·Merge duplicate tasks·Summarize·Draft subtasks·Convert to ›·Duplicate task·Print·Make public·Delete task(Tab Bksp) | 같은 항목. 하위 작업 추가·변환(작업·마일스톤·승인)·복제·삭제(5초 되돌리기 토스트)·후속 작업(Shift Tab F, 웹과 같은 창: 제목 "Follow up on …"·설명에 원래 작업 링크)·패널 전체화면 확장(`Tab+X`)은 앱에서, 인쇄(인쇄용 화면)는 앱, 중복 병합·AI·공개 전환은 브라우저 |
 | 비공개 안내 띠 | 프로젝트 없는 작업: "This task is private to you.", 비공개 프로젝트의 작업: "This task is private to members of this project." + Make public | 같음(비공개 프로젝트는 그 프로젝트를 받아 둔 경우, Make public 은 브라우저) |
 | 승인 작업 | Mark complete 대신 Approve · Request changes · Reject, 고른 것은 "Approved/Changes requested/Rejected" 색 바탕 | 같음(다시 누르면 pending) |
 | 마일스톤 | 제목 위 "◇ Milestone" | 같음 |
@@ -90,7 +90,7 @@
 | 제목 옆 ☆ · 상태 | 즐겨찾기 · "● On track" 칩(없으면 Set status) → 상태 업데이트 | 상태 칩·상태 업데이트 대화상자(5가지 상태·제목·요약)는 앱, ☆ 는 브라우저(즐겨찾기 API 없음) |
 | Share | 멤버·초대·볼 수 있는 사람 | 공유 대화상자(멤버 추가·빼기, 공개 범위 나만·팀·워크스페이스) |
 | Customize | 커스텀 필드·태스크 템플릿·자동화(Rules)·양식(Forms) | 인앱 Customize 대화상자(프로젝트 커스텀 필드 조회·제거·워크스페이스 필드 추가·새 필드 `text\|number\|date` 생성, 태스크 템플릿 클릭 시 작업 생성 후 패널 열기; 자동화·양식은 하단 버튼으로 브라우저 폴백) |
-| 보기 탭 | Overview · List · Board · Timeline · Dashboard · Calendar · Messages · Knowledge · + | 같은 탭. List·Board·Timeline(시작~마감 막대, 날짜 없음 목록)·Dashboard(숫자·막대)·Calendar(월 달력)는 앱, Overview·Messages·Knowledge·+ 는 브라우저 |
+| 보기 탭 | Overview · List · Board · Timeline · Dashboard · Calendar · Messages · Knowledge · + | 같은 탭. Overview·List·Board·Timeline(시작~마감 막대, 날짜 없음 목록)·Dashboard(숫자·막대)·Calendar(주간/월간 달력)는 앱, Messages·Knowledge·+ 는 브라우저 |
 | 내 작업 제목 ▾ | Add tasks via AI · Add tasks via email · Sync/Export › | 같은 항목 + 앱의 CSV 저장·인쇄, 나머지는 브라우저(API 없음) |
 | 프로젝트 기본 필터 | 없음(완료 작업도 보임) | 같음(내 작업만 기본 Incomplete) |
 
@@ -104,6 +104,6 @@
 | 사이드바 Work "+" | New project · New portfolio | 모두 앱 대화상자(`New project`·`New portfolio`) |
 | 사이드바 프로젝트 우클릭 | Share project · Open in new tab · Copy link · Set color & icon › · Remove from starred · Add to portfolio | 같음(Asana 즐겨찾기 해제만 브라우저) + Work 프로젝트는 "위로·아래로 옮기기(이 PC)" — 웹 배치는 API 로 읽고 쓸 수 없어 이 PC 순서로 |
 | 도움말 ? | Help & getting started 창(도움말·지원·개인정보·앱 연동·단축키·데스크톱 앱) | 같은 항목 메뉴(외부 도움말 사이트로) |
-| 프로필 아바타 | 이름·이메일, Set out of office · My organization · Invite · Profile · Settings · Add another account · Log out | 로그아웃 빼고 같음(앱은 토큰을 써서 로그아웃 개념이 없음). Invite·Settings 는 앱 대화상자, 나머지는 브라우저 |
+| 프로필 아바타 | 이름·이메일, Set out of office · My organization · Invite · Profile · Settings · Add another account · Log out | 로그아웃 빼고 같음(앱은 토큰을 써서 로그아웃 개념이 없음). Profile(`Page::Profile`)·Invite·Settings(`Ctrl+,`)·단축키(`Ctrl+/`)는 앱, 나머지는 브라우저 |
 | 프로젝트 목록 | 비어 있는 "Untitled section" 숨김(보드는 보임) | 같음 |
 

@@ -95,7 +95,7 @@ asana-ui (Rust, iced)  ──Unix 소켓 위 HTTP──▶  asanad (Go)  ──H
 
 ## 브라우저로 여는 것
 
-공개 API 가 없는 몇 가지는 버튼을 누르면 웹 앱이 열립니다: 프로젝트 Overview, Messages, Knowledge, 규칙·자동화, 비공개 작업 공개 전환.
+공개 API 가 없는 몇 가지는 버튼을 누르면 웹 앱이 열립니다: 프로젝트 Messages, Knowledge, 규칙·자동화, 비공개 작업 공개 전환.
 웹이 Asana 서버에 저장하는 것 중 몇 가지 — 즐겨찾기, 수신함 북마크·보관, 사이드바 프로젝트 순서 — 는 이 PC 에 저장하고 앱에 "이 PC" 로 표시합니다.
 
 ## 개발
