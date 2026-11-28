@@ -111,7 +111,12 @@ impl ksni::Tray for AsanaTray {
     }
 }
 
-/// 트레이를 띄우고 그 이벤트를 앱 메시지로 흘려보내는 구독. 트레이 호스트가 없으면 조용히 끝난다.
+/// 부팅 직후 SNI 호스트 미준비 대비 유한 지수 백오프(총 4회 재시도 후 종료 → 유휴 작업 0 유지)
+const RETRY_DELAYS_SECS: [u64; 4] = [2, 4, 8, 16];
+/// 연속 클릭 시 이벤트 드롭을 최소화하기 위한 여유 채널 용량
+const CHANNEL_CAPACITY: usize = 64;
+
+/// 트레이를 띄우고 그 이벤트를 앱 메시지로 흘려보내는 구독. 트레이 호스트가 없으면 유한 재시도 후 조용히 끝난다.
 pub fn subscription(ko: bool) -> iced::Subscription<Message> {
     iced::Subscription::run_with(ko, run)
 }
@@ -119,13 +124,23 @@ pub fn subscription(ko: bool) -> iced::Subscription<Message> {
 #[allow(clippy::trivially_copy_pass_by_ref)] // Subscription::run_with 이 fn(&D) 를 요구한다
 fn run(ko: &bool) -> impl iced::futures::Stream<Item = Message> + use<> {
     let ko = *ko;
-    iced::stream::channel(16, move |mut output: mpsc::Sender<Message>| async move {
-        let tray = AsanaTray { tx: output.clone(), unread: 0, ko };
-        if let Ok(h) = tray.spawn().await {
+    iced::stream::channel(CHANNEL_CAPACITY, move |mut output: mpsc::Sender<Message>| async move {
+        let mut delays = RETRY_DELAYS_SECS.iter().copied();
+        let handle = loop {
+            let tray = AsanaTray { tx: output.clone(), unread: 0, ko };
+            match tray.spawn().await {
+                Ok(h) => break Some(h),
+                Err(_) => match delays.next() {
+                    Some(secs) => tokio::time::sleep(std::time::Duration::from_secs(secs)).await,
+                    None => break None,
+                },
+            }
+        };
+        if let Some(h) = handle {
             let _ = output.send(Message::TrayReady(Handle(h))).await;
+            // 트레이는 이 구독이 살아 있는 동안 유지된다
+            std::future::pending::<()>().await;
         }
-        // 트레이는 이 구독이 살아 있는 동안 유지된다
-        std::future::pending::<()>().await;
     })
 }
 

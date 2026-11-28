@@ -197,3 +197,25 @@ pub fn menu_style(pal: Palette) -> impl Fn(&iced::Theme) -> iced::widget::contai
         ..Default::default()
     }
 }
+
+/// 아이콘 전용 버튼 접근성 툴팁.
+pub fn tip<'a>(pal: Palette, content: impl Into<Element<'a, Message>>, label: &'a str, pos: iced::widget::tooltip::Position) -> Element<'a, Message> {
+    iced::widget::tooltip(
+        content,
+        container(t(label, theme::ty::SMALL, pal.text, theme::regular()))
+            .padding([4, 8])
+            .style(menu_style(pal)),
+        pos,
+    )
+    .gap(6.0)
+    .delay(std::time::Duration::from_millis(350))
+    .into()
+}
+
+pub fn tip_top<'a>(pal: Palette, content: impl Into<Element<'a, Message>>, label: &'a str) -> Element<'a, Message> {
+    tip(pal, content, label, iced::widget::tooltip::Position::Top)
+}
+
+pub fn tip_bottom<'a>(pal: Palette, content: impl Into<Element<'a, Message>>, label: &'a str) -> Element<'a, Message> {
+    tip(pal, content, label, iced::widget::tooltip::Position::Bottom)
+}

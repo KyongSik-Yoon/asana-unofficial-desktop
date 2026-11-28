@@ -3,7 +3,49 @@
 
 use crate::ipc::ProjectRef;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// `archived` / `bookmarks` 최대 보관 개수(최근 항목 우선 유지)
+pub const MAX_SAVED_IDS: usize = 2000;
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 다중 창(`Ctrl+N`) 경합을 막기 위해 PID + 원자 카운터 기반 고유 임시 파일로 쓰고 rename 한다.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("state.json");
+    let tmp = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
+    let res = (|| -> std::io::Result<()> {
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// JSON 파싱 실패 시 손상 원본을 `.bak` 으로 1회 백업한다(기존 `.bak` 은 덮어쓰지 않음).
+pub(crate) fn backup_corrupt(path: &Path) {
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("state.json");
+    let bak = path.with_file_name(format!("{file_name}.bak"));
+    if !bak.exists() {
+        let _ = std::fs::copy(path, &bak);
+    }
+}
+
+fn trim_cap(list: &mut Vec<String>) {
+    if list.len() > MAX_SAVED_IDS {
+        let excess = list.len() - MAX_SAVED_IDS;
+        list.drain(..excess);
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Local {
@@ -87,13 +129,58 @@ impl Local {
         self.sidebar_order = order;
     }
 
-    /// 목록에 있으면 빼고, 없으면 넣는다
+    /// 즐겨찾기된 프로젝트의 이름·색·아이콘 메타데이터를 갱신한다.
+    /// `None` 인 인자는 기존 값을 유지한다. 실제 변경이 발생하면 `true` 를 돌려준다.
+    pub fn update_starred_meta(&mut self, gid: &str, name: Option<&str>, color: Option<&str>, icon: Option<&str>) -> bool {
+        let Some(entry) = self.starred.iter_mut().find(|p| p.gid == gid) else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(n) = name
+            && !n.is_empty()
+            && entry.name != n
+        {
+            entry.name = n.to_string();
+            changed = true;
+        }
+        if let Some(c) = color {
+            let next = Some(c.to_string());
+            if entry.color != next {
+                entry.color = next;
+                changed = true;
+            }
+        }
+        if let Some(i) = icon {
+            let next = Some(i.to_string());
+            if entry.icon != next {
+                entry.icon = next;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// `ProjectRef` 로 즐겨찾기 메타데이터를 동기화한다(`update_starred_meta` 단축).
+    pub fn sync_starred_ref(&mut self, p: &ProjectRef) -> bool {
+        self.update_starred_meta(&p.gid, Some(&p.name), p.color.as_deref(), p.icon.as_deref())
+    }
+
+    /// `archived` / `bookmarks` 가 상한(`MAX_SAVED_IDS`)을 넘지 않도록 오래된 항목부터 정리한다.
+    pub fn prune_lists(&mut self) {
+        trim_cap(&mut self.archived);
+        trim_cap(&mut self.bookmarks);
+    }
+
+    /// 목록에 있으면 빼고, 없으면 넣는다(상한 초과 시 오래된 항목 제거)
     pub fn toggle(list: &mut Vec<String>, gid: &str) {
         match list.iter().position(|x| x == gid) {
             Some(i) => {
                 list.remove(i);
             }
-            None => list.push(gid.to_string()),
+            None => {
+                list.push(gid.to_string());
+                trim_cap(list);
+            }
         }
     }
 }
@@ -107,26 +194,46 @@ fn path() -> Option<PathBuf> {
     Some(base.join("asana-desktop").join("local.json"))
 }
 
+fn load_from(p: &Path) -> Local {
+    let Ok(raw) = std::fs::read(p) else {
+        return Local::default();
+    };
+    match serde_json::from_slice::<Local>(&raw) {
+        Ok(mut local) => {
+            local.prune_lists();
+            local
+        }
+        Err(_) => {
+            backup_corrupt(p);
+            Local::default()
+        }
+    }
+}
+
+fn save_to(p: &Path, l: &Local) {
+    if let Ok(bytes) = serde_json::to_vec(l) {
+        let _ = atomic_write(p, &bytes);
+    }
+}
+
 pub fn load() -> Local {
-    path().and_then(|p| std::fs::read(p).ok()).and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default()
+    path().map(|p| load_from(&p)).unwrap_or_default()
 }
 
 pub fn save(l: &Local) {
     let Some(p) = path() else { return };
-    if let Ok(bytes) = serde_json::to_vec(l) {
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = p.with_extension("json.tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(tmp, p);
-        }
-    }
+    save_to(&p, l);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("asana-localstore-test-{name}-{}-{}", std::process::id(), TMP_SEQ.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
 
     #[test]
     fn sidebar_order_moves_and_keeps_unknown() {
@@ -137,5 +244,44 @@ mod tests {
         assert_eq!(v, ["a", "c", "b"]);
         let more = vec!["a".to_string(), "b".to_string(), "c".to_string(), "d".to_string()];
         assert_eq!(l.ordered(&more, |s| s.as_str()), ["a", "c", "b", "d"]);
+    }
+
+    #[test]
+    fn atomic_save_corrupt_backup_cap_and_starred_meta() {
+        let dir = temp_dir("all");
+        let file = dir.join("local.json");
+        let bak = dir.join("local.json.bak");
+
+        // 1. 손상된 JSON 은 .bak 으로 1회 백업 후 기본값 반환
+        std::fs::write(&file, b"{corrupt json").unwrap();
+        let loaded = load_from(&file);
+        assert_eq!(loaded, Local::default());
+        assert_eq!(std::fs::read(&bak).unwrap(), b"{corrupt json");
+        // 두 번째 손상 로드 시 기존 .bak 을 덮어쓰지 않음
+        std::fs::write(&file, b"second corrupt").unwrap();
+        let _ = load_from(&file);
+        assert_eq!(std::fs::read(&bak).unwrap(), b"{corrupt json");
+
+        // 2. 상한 관리(최근 2000건 유지) 및 즐겨찾기 메타 갱신
+        let mut l = Local::default();
+        for i in 0..(MAX_SAVED_IDS + 5) {
+            Local::toggle(&mut l.archived, &format!("n{i}"));
+        }
+        assert_eq!(l.archived.len(), MAX_SAVED_IDS);
+        assert_eq!(l.archived.first().map(String::as_str), Some("n5"));
+        assert_eq!(l.archived.last().map(String::as_str), Some(&*format!("n{}", MAX_SAVED_IDS + 4)));
+
+        l.toggle_star(&ProjectRef { gid: "p1".into(), name: "Old".into(), color: Some("blue".into()), icon: None });
+        assert!(l.update_starred_meta("p1", Some("New"), Some("red"), Some("star")));
+        assert!(!l.update_starred_meta("p1", Some("New"), Some("red"), Some("star")));
+        assert!(!l.update_starred_meta("missing", Some("X"), None, None));
+        assert_eq!(l.starred[0].name, "New");
+        assert_eq!(l.starred[0].color.as_deref(), Some("red"));
+        assert_eq!(l.starred[0].icon.as_deref(), Some("star"));
+
+        // 3. 원자 저장 및 복원
+        save_to(&file, &l);
+        assert_eq!(load_from(&file), l);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

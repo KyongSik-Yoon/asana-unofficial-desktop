@@ -107,7 +107,7 @@ fn project_menu<'a>(app: &'a App, gid: &'a str, url: String) -> Element<'a, Mess
         .into(),
         Some(2) => column![
             t(l("Delete project?", "프로젝트를 삭제할까요?"), ty::LARGE, pal.text, theme::medium()),
-            t(l("Unassigned tasks that are only in this project are deleted too.", "이 프로젝트에만 있는 담당자 없는 작업도 함께 삭제됩니다."), ty::SMALL, pal.text_weak, theme::regular()),
+            t(l("Unassigned tasks that are only in this project are deleted too.", "이 프로젝트에만 있는 담당자 없는 작업도 함께 삭제됩니다."), ty::SMALL, pal.text_weak, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
             row![
                 space::horizontal(),
                 button(t(l("Cancel", "취소"), ty::BODY, pal.text, theme::regular())).on_press(Message::HeaderMenu(false)).padding([4, 10]).style(widgets::secondary_style(pal)),
@@ -262,15 +262,20 @@ fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs
     }
 
     let mut col = column![].spacing(6).padding(Padding { top: 10.0, left: 24.0, right: 24.0, bottom: 6.0 });
-    // 프로젝트 팀 브레드크럼(웹 실측: 제목 위 작은 팀 이름)
+    // 프로젝트 팀 브레드크럼(웹 실측: 제목 위 작은 팀 이름, 클릭 시 인앱 팀 페이지로 이동)
     if let Some(gid0) = project
         && let Some(team) = app.projects.get(gid0).and_then(|p| p.team.as_ref())
         && !team.name.is_empty()
     {
         col = col.push(
-            row![Icon::Users.view(11.0, pal.text_weak), t(team.name.as_str(), (11.0, 14.0), pal.text_weak, theme::regular())]
-                .spacing(4)
-                .align_y(Alignment::Center),
+            button(
+                row![Icon::Users.view(11.0, pal.text_weak), t(team.name.as_str(), (11.0, 14.0), pal.text_weak, theme::regular())]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+            )
+            .on_press(Message::Navigate(Page::Team { gid: team.gid.clone(), name: team.name.clone() }))
+            .padding([2, 4])
+            .style(widgets::ghost_style(pal, 4.0, pal.text_weak)),
         );
     }
     col = col.push(title_row);
@@ -367,6 +372,22 @@ fn loading<'a>(app: &'a App) -> Element<'a, Message> {
     container(t(app.s.loading, ty::BODY, app.pal.text_weak, theme::regular())).center(Length::Fill).into()
 }
 
+fn error_note<'a>(app: &'a App, err: &'a str, retry: Message) -> Element<'a, Message> {
+    let pal = app.pal;
+    container(
+        column![
+            t(err, ty::BODY, pal.text_weak, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
+            small_button(app, Icon::Refresh, app.s.retry, retry),
+        ]
+        .spacing(12)
+        .align_x(Alignment::Center)
+        .max_width(520),
+    )
+    .center(Length::Fill)
+    .padding(24)
+    .into()
+}
+
 // ---------- 내 작업 ----------
 
 pub fn my_tasks(app: &App) -> Element<'_, Message> {
@@ -392,7 +413,10 @@ pub fn my_tasks(app: &App) -> Element<'_, Message> {
     );
     let body: Element<Message> = match &app.my_tasks {
         Some(l) => column![toolbar(app, None), list::view(app, l, Kind::MyTasks)].into(),
-        None => loading(app),
+        None => match app.my_tasks_error.as_deref() {
+            Some(err) => error_note(app, err, Message::Refresh),
+            None => loading(app),
+        },
     };
     column![page_header(app, icon, s.my_tasks.into(), Some(tabs), Some(base), None), body].into()
 }
@@ -405,6 +429,9 @@ fn project_overview<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
     let ov = app.project_overviews.get(gid);
     let proj = app.projects.get(gid);
     let Some(ov) = ov else {
+        if let Some(err) = app.project_overview_errors.get(gid) {
+            return error_note(app, err, Message::Refresh);
+        }
         return loading(app);
     };
 
@@ -430,34 +457,44 @@ fn project_overview<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
         .spacing(10),
     );
 
-    // 프로젝트 역할(소유자·멤버)
-    let mut roles = row![].spacing(16);
+    // 프로젝트 역할(소유자·멤버, 클릭 시 인앱 프로필 페이지로 이동)
+    let mut roles = row![].spacing(12);
     if let Some(o) = &ov.owner {
         roles = roles.push(
-            row![
-                app.avatar(&o.gid, &o.name, o.photo.as_deref(), 32.0),
-                column![
-                    t(ellipsize(&o.name, 20), ty::BODY, pal.text, theme::medium()),
-                    t(if ko { "프로젝트 소유자" } else { "Project owner" }, ty::SMALL, pal.text_weak, theme::regular()),
+            button(
+                row![
+                    app.avatar(&o.gid, &o.name, o.photo.as_deref(), 32.0),
+                    column![
+                        t(ellipsize(&o.name, 20), ty::BODY, pal.text, theme::medium()),
+                        t(if ko { "프로젝트 소유자" } else { "Project owner" }, ty::SMALL, pal.text_weak, theme::regular()),
+                    ]
+                    .spacing(2),
                 ]
-                .spacing(2),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::Navigate(Page::Profile { gid: o.gid.clone(), name: o.name.clone() }))
+            .padding([4, 8])
+            .style(widgets::ghost_style(pal, 6.0, pal.text)),
         );
     }
     for m in ov.members.iter().filter(|m| ov.owner.as_ref().is_none_or(|o| o.gid != m.gid)).take(8) {
         roles = roles.push(
-            row![
-                app.avatar(&m.gid, &m.name, m.photo.as_deref(), 32.0),
-                column![
-                    t(ellipsize(&m.name, 20), ty::BODY, pal.text, theme::regular()),
-                    t(if ko { "멤버" } else { "Member" }, ty::SMALL, pal.text_weak, theme::regular()),
+            button(
+                row![
+                    app.avatar(&m.gid, &m.name, m.photo.as_deref(), 32.0),
+                    column![
+                        t(ellipsize(&m.name, 20), ty::BODY, pal.text, theme::regular()),
+                        t(if ko { "멤버" } else { "Member" }, ty::SMALL, pal.text_weak, theme::regular()),
+                    ]
+                    .spacing(2),
                 ]
-                .spacing(2),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::Navigate(Page::Profile { gid: m.gid.clone(), name: m.name.clone() }))
+            .padding([4, 8])
+            .style(widgets::ghost_style(pal, 6.0, pal.text)),
         );
     }
     left = left.push(
@@ -601,7 +638,10 @@ pub fn project<'a>(app: &'a App, gid: &'a str, name: &'a str) -> Element<'a, Mes
     } else {
         match data {
             Some(l) => column![toolbar(app, Some(gid)), list::view(app, l, Kind::Project)].into(),
-            None => loading(app),
+            None => match app.project_errors.get(gid) {
+                Some(err) => error_note(app, err, Message::Refresh),
+                None => loading(app),
+            },
         }
     };
     let title = if name.is_empty() { data.map(|d| d.name.clone()).unwrap_or_default() } else { name.to_string() };
@@ -661,21 +701,48 @@ pub fn inbox_body(app: &App) -> Element<'_, Message> {
     let s = app.s;
     let toolbar = crate::inbox::toolbar(app);
     let body: Element<Message> = match &app.inbox {
-        None => loading(app),
+        None => match app.inbox_error.as_deref() {
+            Some(err) => error_note(app, err, Message::Refresh),
+            None => loading(app),
+        },
         Some(items) if items.is_empty() => container(t(s.inbox_empty, ty::LARGE, pal.text_weak, theme::regular())).center(Length::Fill).into(),
         Some(items) => {
+            let ko = app.lang == crate::i18n::Lang::Ko;
+            let me = app.me.as_ref().map(|m| m.gid.as_str()).unwrap_or("");
+            let cards = crate::inbox::visible_cards(&app.inbox_view, items, me, &app.local);
             let mut col = column![];
             let mut last_group = String::new();
-            let me = app.me.as_ref().map(|m| m.gid.as_str()).unwrap_or("");
             if app.inbox_view.local_tab.is_some() {
-                let ko = app.lang == crate::i18n::Lang::Ko;
                 col = col.push(
-                    container(t(if ko { "이 PC 에만 저장된 목록입니다 — 웹·다른 기기의 북마크·보관함과 다를 수 있습니다." } else { "Saved on this PC only — may differ from bookmarks/archive on the web." }, ty::SMALL, pal.text_weak, theme::regular()))
-                        .center_x(Length::Fill)
-                        .padding([8, 12]),
+                    container(
+                        t(
+                            if ko { "이 PC 에만 저장된 목록입니다 — 웹·다른 기기의 북마크·보관함과 다를 수 있습니다." } else { "Saved on this PC only — may differ from bookmarks/archive on the web." },
+                            ty::SMALL,
+                            pal.text_weak,
+                            theme::regular(),
+                        )
+                        .wrapping(iced::widget::text::Wrapping::Word),
+                    )
+                    .center_x(Length::Fill)
+                    .padding([8, 12]),
                 );
             }
-            for card in crate::inbox::visible_cards(&app.inbox_view, items, me, &app.local) {
+            if cards.is_empty() {
+                let empty_msg = match app.inbox_view.local_tab {
+                    Some(1) => if ko { "북마크한 알림이 없습니다." } else { "No bookmarked notifications." },
+                    Some(2) => if ko { "보관된 알림이 없습니다." } else { "No archived notifications." },
+                    _ if app.inbox_view.mentioned_tab => if ko { "멘션된 알림이 없습니다." } else { "No @mentioned notifications." },
+                    _ if !app.inbox_view.filters.is_empty() => if ko { "필터 조건에 맞는 알림이 없습니다." } else { "No notifications match your filters." },
+                    _ => s.inbox_empty,
+                };
+                col = col.push(
+                    container(t(empty_msg, ty::BODY, pal.text_weak, theme::regular()).wrapping(iced::widget::text::Wrapping::Word))
+                        .center(Length::Fill)
+                        .padding(48),
+                );
+                return column![toolbar, col.height(Length::Fill)].into();
+            }
+            for card in cards {
                 let group = dates::day_group(&card.head.created_at, app.lang);
                 if group != last_group {
                     col = col.push(
@@ -911,10 +978,12 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
     };
     let pad = if app.inbox_view.compact { 10 } else { 18 };
     let target = obj.filter(|o| o.resource_type == "task").map(|o| Message::OpenNotification(o.gid.clone()));
+    let key_gid = obj.map(|o| o.gid.as_str()).unwrap_or(n.gid.as_str());
+    let selected = app.tab().selected.as_deref() == Some(key_gid);
     let mut b = button(container(content).center_x(Length::Fill).padding([pad, 16]))
         .width(Length::Fill)
         .padding(0)
-        .style(row_style(pal.bg_hover, None));
+        .style(row_style(pal.bg_hover, selected.then_some(pal.selected_bg)));
     if let Some(m) = target {
         b = b.on_press(m);
     }
@@ -1159,7 +1228,10 @@ pub fn home(app: &App) -> Element<'_, Message> {
     ]
     .spacing(8);
     let tasks_body: Element<Message> = match &app.my_tasks {
-        None => loading(app),
+        None => match app.my_tasks_error.as_deref() {
+            Some(err) => error_note(app, err, Message::Refresh),
+            None => loading(app),
+        },
         Some(l) => {
             let due = |t: &TaskRow| t.due_at.as_deref().or(t.due_on.as_deref()).and_then(dates::parse);
             let shown: Vec<&TaskRow> = l
@@ -1235,7 +1307,14 @@ pub fn home(app: &App) -> Element<'_, Message> {
     let mut items: Vec<Element<Message>> = vec![tile(create_tile.into(), if ko { "프로젝트 생성".into() } else { "Create project".into() }, Message::OpenDialog(crate::dialogs::Kind::NewProject, String::new()))];
     let mut seen = std::collections::HashSet::new();
     let starred_only = app.home_proj_starred;
-    for p in app.sidebar.favorites.iter().chain(app.sidebar.projects.iter().filter(|_| !starred_only)) {
+    let local_starred: Vec<crate::ipc::ProjectRef> = app.local.starred.iter().map(|lp| lp.to_ref()).collect();
+    for p in app
+        .sidebar
+        .favorites
+        .iter()
+        .chain(local_starred.iter())
+        .chain(app.sidebar.projects.iter().filter(|_| !starred_only))
+    {
         if items.len() >= 8 || !seen.insert(p.gid.clone()) {
             continue;
         }
@@ -1284,7 +1363,7 @@ pub fn home(app: &App) -> Element<'_, Message> {
     let assigned_body: Element<Message> = if let Some(Err(_)) = &app.assigned {
         container(
             column![
-                t(if ko { "이 위젯은 Asana 유료 워크스페이스 검색 API 가 필요합니다." } else { "This widget requires Asana's paid search API." }, ty::SMALL, pal.text_weak, theme::regular()),
+                t(if ko { "이 위젯은 Asana 유료 워크스페이스 검색 API 가 필요합니다." } else { "This widget requires Asana's paid search API." }, ty::SMALL, pal.text_weak, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
                 button(t(if ko { "웹에서 보기" } else { "Open in browser" }, ty::SMALL, pal.text, theme::regular()))
                     .on_press(Message::OpenUrl("https://app.asana.com/0/home".into()))
                     .padding([6, 12])
@@ -1393,7 +1472,7 @@ pub fn search<'a>(app: &'a App, title: &'a str, query: &'a str, created_by_me: b
     let body: Element<Message> = if let Some(err) = &app.search_page_error {
         container(
             column![
-                t(err.as_str(), ty::BODY, pal.text_weak, theme::regular()),
+                t(err.as_str(), ty::BODY, pal.text_weak, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
                 row![
                     small_button(app, Icon::Refresh, if ko { "다시 시도" } else { "Retry" }, Message::Refresh),
                     small_button(app, Icon::Open, if ko { "브라우저에서 열기" } else { "Open in browser" }, Message::OpenUrl(web_url)),
@@ -1518,7 +1597,7 @@ pub fn projects<'a>(app: &'a App) -> Element<'a, Message> {
     let body: Element<Message> = if let Some(err) = &app.projects_list_error {
         container(
             column![
-                t(err.as_str(), ty::BODY, pal.text_weak, theme::regular()),
+                t(err.as_str(), ty::BODY, pal.text_weak, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
                 small_button(app, Icon::Refresh, if ko { "다시 시도" } else { "Retry" }, Message::Refresh),
             ]
             .spacing(12)
@@ -1721,7 +1800,7 @@ pub fn portfolios(app: &App) -> Element<'_, Message> {
     let body: Element<Message> = if let Some(err) = &app.portfolios_list_error {
         container(
             column![
-                t(portfolio_error_notice(ko, err), ty::BODY, pal.text_weak, theme::regular()),
+                t(portfolio_error_notice(ko, err), ty::BODY, pal.text_weak, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
                 row![
                     small_button(app, Icon::Refresh, if ko { "다시 시도" } else { "Retry" }, Message::Refresh),
                     small_button(app, Icon::Open, if ko { "브라우저에서 열기" } else { "Open in browser" }, Message::OpenUrl(web_url)),
@@ -1915,7 +1994,7 @@ pub fn portfolio<'a>(app: &'a App, gid: &'a str, fallback_name: &'a str) -> Elem
     let body: Element<Message> = if let Some(err) = app.portfolio_detail_errors.get(gid) {
         container(
             column![
-                t(portfolio_error_notice(ko, err), ty::BODY, pal.text_weak, theme::regular()),
+                t(portfolio_error_notice(ko, err), ty::BODY, pal.text_weak, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
                 row![
                     small_button(app, Icon::Refresh, if ko { "다시 시도" } else { "Retry" }, Message::Refresh),
                     small_button(app, Icon::Open, if ko { "브라우저에서 열기" } else { "Open in browser" }, Message::OpenUrl(web_url)),
@@ -2107,7 +2186,7 @@ pub fn team<'a>(app: &'a App, gid: &'a str, fallback_name: &'a str) -> Element<'
     let body: Element<Message> = if let Some(err) = app.team_detail_errors.get(gid) {
         container(
             column![
-                t(err.as_str(), ty::BODY, pal.text_weak, theme::regular()),
+                t(err.as_str(), ty::BODY, pal.text_weak, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
                 row![
                     small_button(app, Icon::Refresh, if ko { "다시 시도" } else { "Retry" }, Message::Refresh),
                     small_button(app, Icon::Open, if ko { "브라우저에서 열기" } else { "Open in browser" }, Message::OpenUrl(web_url)),
@@ -2125,21 +2204,28 @@ pub fn team<'a>(app: &'a App, gid: &'a str, fallback_name: &'a str) -> Element<'
             Some(d) => {
                 let mut content = column![].spacing(20).padding(Padding { top: 20.0, bottom: 28.0, left: 24.0, right: 24.0 });
 
-                // 팀 설명
-                let desc_text = if d.description.trim().is_empty() {
-                    if ko { "팀 설명이 없습니다." } else { "No team description yet." }
+                // 팀 설명(서식 HTML 이 있으면 html::view 로 렌더, 아니면 줄바꿈 평문)
+                let desc_el: Element<Message> = if let Some(blocks) = app.rich.get(&format!("team:{gid}")) {
+                    crate::html::view(app, blocks)
                 } else {
-                    d.description.trim()
+                    let desc_text = if d.description.trim().is_empty() {
+                        if ko { "팀 설명이 없습니다." } else { "No team description yet." }
+                    } else {
+                        d.description.trim()
+                    };
+                    t(desc_text, ty::BODY, if d.description.trim().is_empty() { pal.text_weak } else { pal.text }, theme::regular())
+                        .wrapping(iced::widget::text::Wrapping::Word)
+                        .into()
                 };
                 content = content.push(
                     column![
                         t(if ko { "팀 소개" } else { "About us" }, ty::BODY, pal.text, theme::medium()),
-                        t(desc_text, ty::BODY, if d.description.trim().is_empty() { pal.text_weak } else { pal.text }, theme::regular()),
+                        desc_el,
                     ]
                     .spacing(6),
                 );
 
-                // 멤버 목록
+                // 멤버 목록(클릭 시 인앱 프로필 페이지로 이동)
                 let mut members_col = column![
                     t(
                         if ko { format!("멤버 ({})", d.members.len()) } else { format!("Members ({})", d.members.len()) },
@@ -2162,15 +2248,24 @@ pub fn team<'a>(app: &'a App, gid: &'a str, fallback_name: &'a str) -> Element<'
                         m_list = m_list.push(
                             container(
                                 row![
-                                    app.avatar(&m.gid, &m.name, m.photo.as_deref(), 28.0),
-                                    t(ellipsize(&m.name, 36), ty::BODY, pal.text, theme::regular()),
-                                    space::horizontal(),
+                                    button(
+                                        row![
+                                            app.avatar(&m.gid, &m.name, m.photo.as_deref(), 28.0),
+                                            t(ellipsize(&m.name, 36), ty::BODY, pal.text, theme::regular()),
+                                        ]
+                                        .spacing(10)
+                                        .align_y(Alignment::Center),
+                                    )
+                                    .on_press(Message::Navigate(Page::Profile { gid: m.gid.clone(), name: m.name.clone() }))
+                                    .width(Length::Fill)
+                                    .padding([2, 4])
+                                    .style(widgets::ghost_style(pal, 6.0, pal.text)),
                                     widgets::icon_button(pal, Icon::Close, 12.0, 26.0, Message::TeamRemoveMember(gid.to_string(), m.gid.clone())),
                                 ]
-                                .spacing(10)
+                                .spacing(8)
                                 .align_y(Alignment::Center),
                             )
-                            .padding([6, 10])
+                            .padding([4, 8])
                             .style(move |_| container::Style {
                                 background: Some(Background::Color(pal.bg)),
                                 border: Border { radius: 6.0.into(), width: 1.0, color: pal.border },
@@ -2333,7 +2428,7 @@ pub fn profile<'a>(app: &'a App, gid: &'a str, fallback_name: &'a str) -> Elemen
     let body: Element<Message> = if let Some(err) = app.user_profile_errors.get(gid) {
         container(
             column![
-                t(err.as_str(), ty::BODY, pal.text_weak, theme::regular()),
+                t(err.as_str(), ty::BODY, pal.text_weak, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
                 row![
                     small_button(app, Icon::Refresh, if ko { "다시 시도" } else { "Retry" }, Message::Refresh),
                     small_button(app, Icon::Open, if ko { "브라우저에서 열기" } else { "Open in browser" }, Message::OpenUrl(web_url)),

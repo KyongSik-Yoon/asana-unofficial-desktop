@@ -335,20 +335,27 @@ fn path() -> Option<PathBuf> {
     Some(base.join("asana-desktop").join("views.json"))
 }
 
+fn load_from(p: &std::path::Path) -> HashMap<String, ViewOpts> {
+    let Ok(raw) = std::fs::read(p) else {
+        return HashMap::new();
+    };
+    match serde_json::from_slice(&raw) {
+        Ok(map) => map,
+        Err(_) => {
+            crate::localstore::backup_corrupt(p);
+            HashMap::new()
+        }
+    }
+}
+
 pub fn load() -> HashMap<String, ViewOpts> {
-    path().and_then(|p| std::fs::read(p).ok()).and_then(|raw| serde_json::from_slice(&raw).ok()).unwrap_or_default()
+    path().map(|p| load_from(&p)).unwrap_or_default()
 }
 
 pub fn save(all: &HashMap<String, ViewOpts>) {
     let Some(p) = path() else { return };
     if let Ok(bytes) = serde_json::to_vec(all) {
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = p.with_extension("json.tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(tmp, p);
-        }
+        let _ = crate::localstore::atomic_write(&p, &bytes);
     }
 }
 
@@ -403,33 +410,54 @@ fn date_of(t: &TaskRow, k: SortKey) -> Option<NaiveDate> {
     }
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum SortVal<'a> {
+    Str(std::borrow::Cow<'a, str>),
+    Date(NaiveDate),
+    Num(u32),
+}
+
+fn sort_key_of<'a>(t: &'a TaskRow, k: SortKey) -> Option<SortVal<'a>> {
+    use std::borrow::Cow;
+    match k {
+        SortKey::DueDate => t
+            .due_at
+            .as_deref()
+            .map(|s| SortVal::Str(Cow::Borrowed(s)))
+            .or_else(|| t.due_on.as_deref().map(|d| SortVal::Str(Cow::Owned(format!("{d}T23:59:59Z"))))),
+        SortKey::StartDate | SortKey::CompletedOn => date_of(t, k).map(SortVal::Date),
+        SortKey::CreatedOn => (!t.created_at.is_empty()).then(|| SortVal::Str(Cow::Borrowed(&t.created_at))),
+        SortKey::Modified => (!t.modified_at.is_empty()).then(|| SortVal::Str(Cow::Borrowed(&t.modified_at))),
+        SortKey::Assignee => t.assignee.as_ref().map(|u| SortVal::Str(Cow::Owned(u.name.to_lowercase()))),
+        SortKey::CreatedBy => t.created_by.as_ref().map(|u| SortVal::Str(Cow::Owned(u.name.to_lowercase()))),
+        SortKey::Likes => (t.num_likes > 0).then_some(SortVal::Num(t.num_likes)),
+        SortKey::Alphabetical => Some(SortVal::Str(Cow::Owned(t.name.to_lowercase()))),
+        SortKey::Project => t.projects.first().or_else(|| t.parent_projects.first()).map(|p| SortVal::Str(Cow::Owned(p.name.to_lowercase()))),
+    }
+}
+
 fn sort_rows(rows: &mut [&TaskRow], k: SortKey, asc: bool) {
     use std::cmp::Ordering;
-    // 값이 없는 작업은 방향과 상관없이 뒤로(웹과 같음)
-    let key = |t: &TaskRow| -> Option<String> {
-        match k {
-            SortKey::DueDate => t.due_at.clone().or_else(|| t.due_on.as_ref().map(|d| format!("{d}T23:59:59Z"))),
-            SortKey::StartDate | SortKey::CompletedOn => date_of(t, k).map(|d| d.to_string()),
-            SortKey::CreatedOn => Some(t.created_at.clone()).filter(|s| !s.is_empty()),
-            SortKey::Modified => Some(t.modified_at.clone()).filter(|s| !s.is_empty()),
-            SortKey::Assignee => t.assignee.as_ref().map(|u| u.name.to_lowercase()),
-            SortKey::CreatedBy => t.created_by.as_ref().map(|u| u.name.to_lowercase()),
-            SortKey::Likes => (t.num_likes > 0).then(|| format!("{:010}", t.num_likes)),
-            SortKey::Alphabetical => Some(t.name.to_lowercase()),
-            SortKey::Project => t.projects.first().or_else(|| t.parent_projects.first()).map(|p| p.name.to_lowercase()),
-        }
-    };
+    if rows.len() < 2 {
+        return;
+    }
     // 좋아요는 많은 것부터가 "오름차순"(웹: Likes 를 고르면 많은 순)
     let asc = if k == SortKey::Likes { !asc } else { asc };
-    rows.sort_by(|a, b| match (key(a), key(b)) {
+    // 정렬 키를 O(N) 으로 한 번만 계산해 매 비교마다 발생하는 to_lowercase()/format!() 힙 할당을 없앤다.
+    let mut keyed: Vec<(&TaskRow, Option<SortVal<'_>>)> = rows.iter().map(|&t| (t, sort_key_of(t, k))).collect();
+    // 값이 없는 작업은 방향과 상관없이 뒤로(웹과 같음)
+    keyed.sort_by(|(_, a), (_, b)| match (a, b) {
         (Some(x), Some(y)) => {
-            let o = x.cmp(&y);
+            let o = x.cmp(y);
             if asc { o } else { o.reverse() }
         }
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None) => Ordering::Equal,
     });
+    for (slot, (t, _)) in rows.iter_mut().zip(keyed) {
+        *slot = t;
+    }
 }
 
 /// 날짜 묶음(웹 실측 2026-11-24)
@@ -506,27 +534,33 @@ pub fn arrange<'a>(o: &ViewOpts, list: &'a TaskList, keep: &dyn Fn(&TaskRow) -> 
             out
         }
         GroupKey::Assignee | GroupKey::CreatedBy | GroupKey::Project => {
-            let name = |t: &TaskRow| -> Option<String> {
+            let name_of = |t: &'a TaskRow| -> Option<&'a str> {
                 match o.group {
-                    GroupKey::Assignee => t.assignee.as_ref().map(|u| u.name.clone()),
-                    GroupKey::CreatedBy => t.created_by.as_ref().map(|u| u.name.clone()),
-                    _ => t.projects.first().or_else(|| t.parent_projects.first()).map(|p| p.name.clone()),
+                    GroupKey::Assignee => t.assignee.as_ref().map(|u| u.name.as_str()),
+                    GroupKey::CreatedBy => t.created_by.as_ref().map(|u| u.name.as_str()),
+                    _ => t.projects.first().or_else(|| t.parent_projects.first()).map(|p| p.name.as_str()),
                 }
             };
-            let mut names: Vec<String> = tasks.iter().filter_map(|t| name(t)).collect();
-            names.sort_by_key(|n| n.to_lowercase());
-            names.dedup();
+            let mut by_name: HashMap<&'a str, Vec<&'a TaskRow>> = HashMap::new();
+            let mut none: Vec<&'a TaskRow> = Vec::new();
+            for &t in &tasks {
+                match name_of(t) {
+                    Some(n) => by_name.entry(n).or_default().push(t),
+                    None => none.push(t),
+                }
+            }
+            let mut names: Vec<&'a str> = by_name.keys().copied().collect();
+            names.sort_by_cached_key(|n| n.to_lowercase());
             if !o.group_asc {
                 names.reverse();
             }
             let mut out: Vec<(Ref, Vec<&TaskRow>)> = names
                 .into_iter()
                 .map(|n| {
-                    let rows = tasks.iter().copied().filter(|t| name(t).as_deref() == Some(n.as_str())).collect();
-                    (Ref { gid: format!("{GROUP_PREFIX}{n}"), name: n }, rows)
+                    let rows = by_name.remove(n).unwrap_or_default();
+                    (Ref { gid: format!("{GROUP_PREFIX}{n}"), name: n.to_string() }, rows)
                 })
                 .collect();
-            let none: Vec<&TaskRow> = tasks.iter().copied().filter(|t| name(t).is_none()).collect();
             if !none.is_empty() {
                 out.push((Ref { gid: format!("{GROUP_PREFIX}none"), name: no_value_label(o.group, ko) }, none));
             }

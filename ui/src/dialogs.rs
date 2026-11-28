@@ -106,6 +106,19 @@ fn l(app: &App, en: &'static str, k: &'static str) -> &'static str {
     if app.lang == crate::i18n::Lang::Ko { k } else { en }
 }
 
+fn cf_kind_label(app: &App, kind: &str) -> String {
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    match kind {
+        "text" => if ko { "텍스트" } else { "Text" }.into(),
+        "number" => if ko { "숫자" } else { "Number" }.into(),
+        "date" => if ko { "날짜" } else { "Date" }.into(),
+        "enum" => if ko { "단일 선택" } else { "Single-select" }.into(),
+        "multi_enum" => if ko { "다중 선택" } else { "Multi-select" }.into(),
+        "people" => if ko { "사람" } else { "People" }.into(),
+        other => other.to_string(),
+    }
+}
+
 fn input<'a>(app: &'a App, ph: &'a str, v: &'a str, on: fn(String) -> Message, id: &'static str) -> Element<'a, Message> {
     let pal = app.pal;
     text_input(ph, v)
@@ -504,7 +517,7 @@ pub fn view<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
                 sec_fields = sec_fields.push(t(l(app, "No custom fields attached.", "연결된 커스텀 필드가 없습니다."), ty::SMALL, pal.text_weak, theme::regular()));
             } else {
                 for f in &current_fields {
-                    let badge = container(t(f.kind.clone(), ty::SMALL, pal.text_weak, theme::regular()))
+                    let badge = container(t(cf_kind_label(app, &f.kind), ty::SMALL, pal.text_weak, theme::regular()))
                         .padding([2, 6])
                         .style(move |_| container::Style {
                             background: Some(Background::Color(pal.bg_hover)),
@@ -551,7 +564,7 @@ pub fn view<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
                                         Icon::Plus.view(12.0, pal.icon),
                                         t(ellipsize(&f.name, 32), ty::BODY, pal.text, theme::regular()),
                                         space::horizontal(),
-                                        t(f.kind.clone(), ty::SMALL, pal.text_weak, theme::regular()),
+                                        t(cf_kind_label(app, &f.kind), ty::SMALL, pal.text_weak, theme::regular()),
                                     ]
                                     .spacing(8)
                                     .align_y(Alignment::Center),
@@ -646,7 +659,7 @@ pub fn view<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
     };
     let mut inner = column![header, widgets::divider(pal.border), container(body).padding([16, 24])];
     if let Some(e) = &d.error {
-        inner = inner.push(container(t(e.clone(), ty::SMALL, pal.danger_text, theme::regular())).padding([0, 24]));
+        inner = inner.push(container(t(e.clone(), ty::SMALL, pal.danger_text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word)).padding([0, 24]));
     }
     let modal = container(inner.push(space().height(8)))
         .width(Length::Fixed(width))

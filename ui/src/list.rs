@@ -149,9 +149,10 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
     let s = app.s;
     let narrow = app.tab().pane.is_some();
     let my = kind == Kind::MyTasks;
+    let cols = columns(app, kind);
     let cfs = visible_cfs(app, list, kind);
     let mut head = row![space().width(GUTTER), header_cell(app, s.col_name, Length::Fill, 4.0, None, my)];
-    for (c, w) in columns(app, kind) {
+    for &(c, w) in &cols {
         head = head.push(widgets::vline(pal.border, ROW_H));
         head = head.push(header_cell(app, col_label(app, c), Length::Fixed(w), 8.0, Some(c), my));
     }
@@ -213,9 +214,9 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
             body = body.push(add_row(app, &section.gid, true, app.s.add_task_row));
         }
         for task in rows {
-            body = body.push(task_row(app, task, kind, narrow, &cfs));
+            body = body.push(task_row(app, task, &cols, narrow, &cfs));
             if app.expanded.contains(&task.gid) {
-                body = body.push(subtask_rows(app, task, kind, narrow, cfs.len()));
+                body = body.push(subtask_rows(app, task, &cols, narrow, cfs.len()));
             }
             if after.as_deref() == Some(task.gid.as_str()) {
                 body = body.push(add_row(app, &section.gid, true, app.s.write_task_name));
@@ -290,6 +291,7 @@ fn section_header<'a>(app: &'a App, gid: String, name: String, collapsed: bool, 
         .style(widgets::ghost_style(pal, 4.0, pal.text_weak));
     let renaming = app.renaming_section.as_ref().filter(|(g, _)| *g == gid);
     // 웹: 섹션 이름을 누르면 그 자리에서 이름 바꾸기(묶음 이름은 바꿀 수 없음)
+    let header_over = app.dragging.is_some() && app.drag_over.as_deref() == Some(format!("section:{gid}").as_str());
     let title: Element<Message> = match renaming {
         Some((_, value)) => text_input("", value)
             .id(SECTION_RENAME_ID)
@@ -308,12 +310,12 @@ fn section_header<'a>(app: &'a App, gid: String, name: String, collapsed: bool, 
                 selection: pal.selected_bg,
             })
             .into(),
-        None if real => button(t(name, (16.0, 24.0), pal.text, theme::medium()))
+        None if real => button(t(name, (16.0, 24.0), if header_over { pal.primary_text } else { pal.text }, theme::medium()))
             .on_press(Message::StartRenameSection(gid.clone()))
             .padding([0, 4])
             .style(widgets::ghost_style(pal, 4.0, pal.text))
             .into(),
-        None => button(t(name, (16.0, 24.0), pal.text, theme::medium())).on_press(Message::ToggleSection(gid.clone())).padding([0, 4]).style(row_style(Color::TRANSPARENT, None)).into(),
+        None => button(t(name, (16.0, 24.0), if header_over { pal.primary_text } else { pal.text }, theme::medium())).on_press(Message::ToggleSection(gid.clone())).padding([0, 4]).style(row_style(Color::TRANSPARENT, None)).into(),
     };
     let mut r = row![toggle, title].spacing(2).align_y(Alignment::Center);
     let menu_open = app.section_menu.as_deref() == Some(gid.as_str());
@@ -324,7 +326,29 @@ fn section_header<'a>(app: &'a App, gid: String, name: String, collapsed: bool, 
         let menu = menu_open.then(|| crate::toolbar::section_menu(app, &gid, empty, deletable, Some(url).filter(|u| !u.is_empty())));
         r = r.push(crate::popover::popover(more, menu, Message::SectionMenu(None)));
     }
-    mouse_area(container(r).height(Length::Fixed(ROW_H + 17.0)).padding(Padding { left: 4.0 + GUTTER, top: 4.0, ..Padding::ZERO }).center_y(Length::Fixed(ROW_H + 17.0)))
+    let header_box = container(r)
+        .width(Length::Fill)
+        .height(Length::Fixed(ROW_H + 17.0))
+        .padding(Padding { left: 4.0 + GUTTER, top: 4.0, ..Padding::ZERO })
+        .center_y(Length::Fixed(ROW_H + 17.0));
+    let body: Element<Message> = if header_over {
+        column![
+            header_box,
+            container(space()).width(Length::Fill).height(Length::Fixed(2.0)).style(move |_| container::Style {
+                background: Some(Background::Color(pal.primary_bg)),
+                ..Default::default()
+            }),
+        ]
+        .into()
+    } else {
+        header_box.into()
+    };
+    let with_drag: Element<Message> = if real {
+        mouse_area(body).on_enter(Message::DragOverSection(gid.clone())).into()
+    } else {
+        body
+    };
+    mouse_area(with_drag)
         .on_enter(Message::SectionHover(Some(gid.clone())))
         .on_exit(Message::SectionUnhover(gid.clone()))
         .into()
@@ -332,12 +356,12 @@ fn section_header<'a>(app: &'a App, gid: String, name: String, collapsed: bool, 
 
 /// 커스텀 상태 배지(웹: 16×16, 상태 약어, 상태 색 배경). 완료된 커스텀 상태도 웹처럼 배지를 유지하고 살짝 흐린다.
 pub fn status_badge<'a>(pal: crate::theme::Palette, st: &crate::ipc::CustomStatus, completed: bool, size: f32) -> Element<'a, Message> {
-    let mut bg = if st.color.is_empty() || st.color == "none" { pal.bg_strong } else { theme::project_swatch(Some(st.color.as_str())) };
+    let (mut bg, fg) = theme::custom_status_colors(Some(st.color.as_str()), &pal);
     if completed {
         bg = bg.scale_alpha(0.65);
     }
     let ch: String = if st.abbr.is_empty() { st.name.chars().take(1).collect() } else { st.abbr.clone() };
-    container(t(ch, (size * 0.75, size), Color::from_rgb8(0x05, 0x05, 0x05), theme::medium()))
+    container(t(ch, (size * 0.75, size), fg, theme::medium()))
         .center(Length::Fixed(size))
         .style(move |_| container::Style {
             background: Some(Background::Color(bg)),
@@ -582,7 +606,7 @@ pub fn cf_cell<'a>(app: &'a App, task_gid: &str, def: &'a CustomField, val: Opti
     }
 }
 
-fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool, cfs: &[&'a CustomField]) -> Element<'a, Message> {
+fn task_row<'a>(app: &'a App, task: &'a TaskRow, cols: &[(Col, f32)], narrow: bool, cfs: &[&'a CustomField]) -> Element<'a, Message> {
     let pal = app.pal;
     let selected = app.tab().pane.as_deref() == Some(task.gid.as_str()) || app.tab().selected.as_deref() == Some(task.gid.as_str()) || app.multi.contains(&task.gid);
     let name_color = if task.completed { pal.text_weak } else { pal.text };
@@ -679,7 +703,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool, cfs: 
     let mut r = row![handle, container(name).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).clip(true)];
     let ws_name = app.me.as_ref().map(|m| m.workspace.name.as_str()).unwrap_or("");
     let dim_text = if task.completed { pal.text_weak } else { pal.text };
-    for (c, w) in columns(app, kind) {
+    for &(c, w) in cols {
         let date_cell = |d: Option<&str>| -> Element<Message> {
             match d.and_then(crate::dates::parse) {
                 Some(d) => t(crate::dates::absolute(d, app.lang, crate::dates::today()), ty::SMALL, dim_text, theme::regular()).into(),
@@ -818,7 +842,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, kind: Kind, narrow: bool, cfs: 
 }
 
 /// 펼친 하위 작업(웹: 30px 들여쓰기, 이름 칸 끝에 담당자 아바타·클릭 편집, 마감일 피커, 마지막에 "Add subtask")
-fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, kind: Kind, narrow: bool, cf_count: usize) -> Element<'a, Message> {
+fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, cols: &[(Col, f32)], narrow: bool, cf_count: usize) -> Element<'a, Message> {
     let pal = app.pal;
     let mut col = column![];
     let Some(d) = app.details.get(&parent.gid) else {
@@ -842,7 +866,7 @@ fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, kind: Kind, narrow: bool,
         name = name.push(button(who).on_press(Message::OpenAssigneePicker(st.gid.clone())).padding(0).style(row_style(Color::TRANSPARENT, None)));
         name = name.push(space().width(12));
         let mut r = row![container(name).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).clip(true)];
-        for (c, w) in columns(app, kind) {
+        for &(c, w) in cols {
             let content: Element<Message> = match c {
                 Col::Due => due_cell(app, st, crate::picker::Anchor::Row),
                 _ => space().into(),

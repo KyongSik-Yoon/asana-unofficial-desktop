@@ -903,7 +903,7 @@ async fn send(method: &str, path: &str, body: Option<&[u8]>) -> Result<Response,
             } else if k == "content-length" {
                 content_len = v.parse().ok();
             } else if k == "x-attachment-name" && !v.is_empty() {
-                attachment_name = Some(v.to_string());
+                attachment_name = Some(decode_attachment_header(v));
             }
         }
     }
@@ -976,6 +976,30 @@ pub async fn attachment_file(gid: String) -> Result<(String, Vec<u8>), String> {
     })
     .await
     .map_err(|_| format!("timeout: GET {path}"))?
+}
+
+/// `X-Attachment-Name` 헤더가 퍼센트 인코딩된 경우 UTF-8 로 안전 디코딩한다(평문도 그대로 호환).
+pub fn decode_attachment_header(raw: &str) -> String {
+    if !raw.contains('%') {
+        return raw.to_string();
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
 }
 
 /// 첨부 파일명에서 경로 구분자와 상위 경로 토큰을 제거한다.
@@ -1563,11 +1587,21 @@ pub async fn image(url: String) -> Result<Vec<u8>, String> {
     request("GET", &format!("/v1/image?url={}", enc(&url)), None).await
 }
 
+/// SSE 재연결 지수 백오프 단계(초): 3 → 6 → 12 → 30.
+pub fn next_sse_backoff(cur_secs: u64) -> u64 {
+    match cur_secs {
+        0..=3 => 6,
+        4..=6 => 12,
+        _ => 30,
+    }
+}
+
 #[allow(clippy::ptr_arg)] // Subscription::run_with 이 fn(&D) 를 요구한다(D = String)
-/// /v1/events SSE 구독. watch 는 "project:GID,task:GID" 형식. 끊기면 3초 후 재연결.
+/// /v1/events SSE 구독. watch 는 "project:GID,task:GID" 형식. 끊기면 지수 백오프(3s→6s→12s→30s)로 재연결.
 pub fn events(watch: &String) -> impl Stream<Item = Changed> + use<> {
     let watch = watch.clone();
     stream::channel(16, move |mut tx: iced::futures::channel::mpsc::Sender<Changed>| async move {
+        let mut backoff = 3u64;
         loop {
             let path = if watch.is_empty() {
                 "/v1/events".to_string()
@@ -1577,6 +1611,8 @@ pub fn events(watch: &String) -> impl Stream<Item = Changed> + use<> {
             if let Ok(mut resp) = send("GET", &path, None).await
                 && resp.status < 400
             {
+                // 스트림 연결에 성공하면 백오프를 3초로 초기화한다.
+                backoff = 3;
                 let mut pending = String::new();
                 let mut event = String::new();
                 loop {
@@ -1612,7 +1648,8 @@ pub fn events(watch: &String) -> impl Stream<Item = Changed> + use<> {
                     }
                 }
             }
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            tokio::time::sleep(Duration::from_secs(backoff)).await;
+            backoff = next_sse_backoff(backoff);
         }
     })
 }
@@ -1672,5 +1709,21 @@ mod tests {
         assert!(!is_executable_attachment("spec.pdf"));
         assert!(!is_executable_attachment("photo.png"));
         assert_eq!(sanitize_attachment_name("../../etc/passwd"), "____etc_passwd");
+    }
+
+    #[test]
+    fn decode_attachment_header_utf8_and_plain() {
+        assert_eq!(decode_attachment_header("spec.pdf"), "spec.pdf");
+        assert_eq!(decode_attachment_header("%ED%95%9C%EA%B8%80%20%EB%AC%B8%EC%84%9C.pdf"), "한글 문서.pdf");
+        assert_eq!(decode_attachment_header("100%done.txt"), "100%done.txt");
+        assert_eq!(decode_attachment_header("%FF%FEinvalid"), "%FF%FEinvalid");
+    }
+
+    #[test]
+    fn sse_backoff_progression() {
+        assert_eq!(next_sse_backoff(3), 6);
+        assert_eq!(next_sse_backoff(6), 12);
+        assert_eq!(next_sse_backoff(12), 30);
+        assert_eq!(next_sse_backoff(30), 30);
     }
 }

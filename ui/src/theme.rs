@@ -207,7 +207,8 @@ impl Palette {
         icon: rgb(0xa0a0a0),
         icon_hover: rgb(0xf3f3f3),
         selected_bg: rgb(0x001b4e),
-        selected_text: rgb(0xa0a0a0),
+        // 다크 모드 선택 배경(#001b4e)·기본 배경(#1e1e1e) 모두에서 WCAG AAA 대비를 확보하는 밝은 파란 톤
+        selected_text: rgb(0x8ab4f8),
         primary_bg: rgb(0x4075cf),
         primary_bg_hover: rgb(0x2c60b8),
         primary_text: rgb(0x6ca0f8),
@@ -305,6 +306,24 @@ pub fn project_chip(name: Option<&str>, dark: bool) -> (Color, Color) {
     if dark { (rgb(c.4), rgb(c.5)) } else { (rgb(c.2), rgb(c.3)) }
 }
 
+/// 커스텀 상태 배지의 (배경, 글자) 색.
+/// `"none"` 또는 빈 색일 때는 라이트/다크 배경(`pal.bg_strong`)에 맞춰 `pal.text` 를 돌려줘 다크 모드에서도 글자가 묻히지 않는다.
+#[allow(dead_code)]
+pub fn custom_status_colors(color: Option<&str>, pal: &Palette) -> (Color, Color) {
+    let is_none = color.is_none_or(|c| c.is_empty() || canonical_color(c) == "none");
+    if is_none {
+        (pal.bg_strong, pal.text)
+    } else {
+        (project_swatch(color), Palette::LIGHT.text)
+    }
+}
+
+/// 커스텀 상태 배지 글자색(`custom_status_colors` 의 글자색 단축).
+#[allow(dead_code)]
+pub fn custom_status_fg(color: Option<&str>, pal: &Palette) -> Color {
+    custom_status_colors(color, pal).1
+}
+
 /// 아바타 이니셜 배경색: Asana 는 사용자 gid 로 고정 색을 고른다. 같은 팔레트를 순환한다.
 pub fn avatar_color(seed: &str) -> Color {
     let h = seed.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
@@ -320,5 +339,13 @@ mod tests {
         assert_eq!(project_swatch(Some("dark-red")), project_swatch(Some("red")));
         assert_ne!(project_swatch(Some("red")), project_swatch(None));
         assert_eq!(project_swatch(Some("unknown-color")), project_swatch(None));
+    }
+
+    #[test]
+    fn dark_selected_and_custom_status_contrast() {
+        assert_ne!(Palette::DARK.selected_text, Palette::DARK.text_weak);
+        assert_eq!(custom_status_colors(Some("none"), &Palette::DARK), (Palette::DARK.bg_strong, Palette::DARK.text));
+        assert_eq!(custom_status_fg(Some(""), &Palette::DARK), Palette::DARK.text);
+        assert_eq!(custom_status_fg(Some("yellow"), &Palette::DARK), Palette::LIGHT.text);
     }
 }

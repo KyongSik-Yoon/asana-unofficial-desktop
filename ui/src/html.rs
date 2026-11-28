@@ -180,9 +180,23 @@ pub fn parse(html: &str) -> Vec<Block> {
                         (Some("user"), Some(g)) => Some(Link::User(g)),
                         (Some("project"), Some(g)) => Some(Link::Project(g)),
                         (Some("comment_envelope") | Some("story"), Some(g)) => Some(Link::Story(g, href.unwrap_or_default())),
+                        (None, Some(g)) => Some(Link::User(g)),
                         _ => href.map(Link::Url),
                     };
-                    if !self_closing {
+                    if self_closing {
+                        if let Some(link) = link {
+                            cur.push(Inline {
+                                text: String::new(),
+                                bold: top.bold,
+                                italic: top.italic,
+                                underline: top.underline,
+                                strike: top.strike,
+                                code: top.code,
+                                mark: top.mark,
+                                link: Some(link),
+                            });
+                        }
+                    } else {
                         stack.push(Style { link, ..top });
                     }
                 }
@@ -194,7 +208,10 @@ pub fn parse(html: &str) -> Vec<Block> {
                 ("img", false) => {
                     let src = attr(tag, "data-thumbnail-url").or_else(|| attr(tag, "src")).unwrap_or_default();
                     let gid = attr(tag, "data-asana-gid");
-                    let alt = attr(tag, "alt").unwrap_or_else(|| "image".into());
+                    let alt = attr(tag, "alt")
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "image".into());
                     if !src.is_empty() || gid.is_some() {
                         if !in_cell {
                             flush(&mut blocks, &mut cur, &in_item, heading, quote, false);
@@ -209,10 +226,15 @@ pub fn parse(html: &str) -> Vec<Block> {
                     table_rows = Some(Vec::new());
                 }
                 ("table", true) => {
-                    if let Some(rows) = table_rows.take()
-                        && !rows.is_empty()
-                    {
-                        blocks.push(Block::Table { rows });
+                    if let Some(mut rows) = table_rows.take() {
+                        rows.retain(|r| !r.is_empty());
+                        if !rows.is_empty() {
+                            let max_cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+                            for r in &mut rows {
+                                r.resize_with(max_cols, Vec::new);
+                            }
+                            blocks.push(Block::Table { rows });
+                        }
                     }
                     in_cell = false;
                 }
@@ -275,11 +297,11 @@ pub fn parse(html: &str) -> Vec<Block> {
                     flush(&mut blocks, &mut cur, &in_item, heading, quote, false);
                     in_item = None;
                 }
-                ("h1" | "h2" | "h3", false) => {
+                ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", false) => {
                     flush(&mut blocks, &mut cur, &in_item, heading, quote, false);
                     heading = Some(name.as_bytes()[1] - b'0');
                 }
-                ("h1" | "h2" | "h3", true) => {
+                ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", true) => {
                     flush(&mut blocks, &mut cur, &in_item, heading, quote, true);
                     heading = None;
                 }
@@ -363,45 +385,34 @@ pub fn image_urls(blocks: &[Block], inline_map: &std::collections::HashMap<Strin
     out
 }
 
+fn resolve_user_name<'a>(app: &'a App, gid: &str) -> Option<&'a str> {
+    app.me
+        .as_ref()
+        .filter(|m| m.gid == gid && !m.name.is_empty())
+        .map(|m| m.name.as_str())
+        .or_else(|| {
+            app.my_tasks
+                .as_ref()
+                .and_then(|l| l.tasks.iter().find_map(|t| t.assignee.as_ref().filter(|u| u.gid == gid && !u.name.is_empty()).map(|u| u.name.as_str())))
+        })
+        .or_else(|| {
+            app.details.values().find_map(|d| {
+                d.row
+                    .assignee
+                    .as_ref()
+                    .filter(|u| u.gid == gid && !u.name.is_empty())
+                    .map(|u| u.name.as_str())
+                    .or_else(|| d.row.followers.iter().find(|u| u.gid == gid && !u.name.is_empty()).map(|u| u.name.as_str()))
+            })
+        })
+}
+
 fn spans<'a>(app: &'a App, inlines: &'a [Inline], size: f32, base_bold: bool) -> Vec<Span<'a, Link, Font>> {
     let pal: Palette = app.pal;
     let mut out = Vec::with_capacity(inlines.len() * 2);
     let mut prev_pill = false;
-    for i in inlines {
-        let is_pill = matches!(i.link, Some(Link::Task(_) | Link::User(_) | Link::Project(_) | Link::Story(..)));
-        // 웹처럼 연속된 멘션/객체 알약(@Ryan@Sam@Aaron) 사이에 작은 간격을 준다
-        if prev_pill && is_pill {
-            out.push(span(" ").size(size));
-        }
-        let mut font = if i.bold || base_bold { theme::font(Weight::Bold) } else { theme::regular() };
-        // 한글 등 기울임꼴이 없는 글자에 Italic 을 주면 글자가 사라진다 — 라틴 글자만 기울인다
-        if i.italic && i.text.chars().all(|c| (c as u32) < 0x0250 || !c.is_alphanumeric()) {
-            font.style = FontStyle::Italic;
-        }
-        if i.code {
-            font = crate::theme::mono();
-        }
-        let label = match &i.link {
-            Some(Link::User(_)) if !i.text.starts_with('@') => format!("@{}", i.text),
-            Some(Link::Story(..)) if i.text.starts_with("http") => {
-                if app.lang == crate::i18n::Lang::Ko { "💬 댓글 링크".into() } else { "💬 Comment".into() }
-            }
-            Some(Link::Task(gid)) => {
-                let badge = app
-                    .details
-                    .get(gid)
-                    .and_then(|d| d.row.custom_status.as_ref())
-                    .or_else(|| app.my_tasks.as_ref().and_then(|l| l.tasks.iter().find(|t| t.gid == *gid)).and_then(|t| t.custom_status.as_ref()))
-                    .map(|s| if s.abbr.is_empty() { s.name.chars().take(1).collect() } else { s.abbr.clone() });
-                match badge {
-                    Some(b) => format!("[{b}] {}", i.text),
-                    None => i.text.clone(),
-                }
-            }
-            Some(Link::Project(_)) => format!("▪ {}", i.text),
-            _ => i.text.clone(),
-        };
-        let mut s = span(label).font(font).size(size).underline(i.underline).strikethrough(i.strike);
+    let style_span = |text: String, i: &Inline, font: Font| -> Span<'a, Link, Font> {
+        let mut s = span(text).font(font).size(size).underline(i.underline).strikethrough(i.strike);
         s = match &i.link {
             Some(Link::Task(_) | Link::User(_) | Link::Project(_) | Link::Story(..)) => s
                 .color(pal.text)
@@ -418,7 +429,88 @@ fn spans<'a>(app: &'a App, inlines: &'a [Inline], size: f32, base_bold: bool) ->
             None if i.mark => s.color(pal.text).background(if pal.dark { Color::from_rgb8(0x5c, 0x45, 0x2b) } else { Color::from_rgb8(0xfe, 0xed, 0xd9) }),
             None => s.color(pal.text),
         };
-        out.push(s.link_maybe(i.link.clone()));
+        s.link_maybe(i.link.clone())
+    };
+    for i in inlines {
+        let is_pill = matches!(i.link, Some(Link::Task(_) | Link::User(_) | Link::Project(_) | Link::Story(..)));
+        // 웹처럼 연속된 멘션/객체 알약(@Ryan@Sam@Aaron) 사이에 작은 간격을 준다
+        if prev_pill && is_pill {
+            out.push(span(" ").size(size));
+        }
+        let base_font = if i.code {
+            crate::theme::mono()
+        } else if i.bold || base_bold {
+            theme::font(Weight::Bold)
+        } else {
+            theme::regular()
+        };
+        let label = match &i.link {
+            Some(Link::User(gid)) if i.text.is_empty() => match resolve_user_name(app, gid) {
+                Some(name) => format!("@{name}"),
+                None => format!("@{gid}"),
+            },
+            Some(Link::User(_)) if !i.text.starts_with('@') => format!("@{}", i.text),
+            Some(Link::Story(..)) if i.text.is_empty() || i.text.starts_with("http") => {
+                if app.lang == crate::i18n::Lang::Ko { "💬 댓글 링크".into() } else { "💬 Comment".into() }
+            }
+            Some(Link::Task(gid)) => {
+                let text = if i.text.is_empty() {
+                    app.details
+                        .get(gid)
+                        .map(|d| d.row.name.clone())
+                        .or_else(|| app.my_tasks.as_ref().and_then(|l| l.tasks.iter().find(|t| t.gid == *gid)).map(|t| t.name.clone()))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| format!("#{gid}"))
+                } else {
+                    i.text.clone()
+                };
+                let badge = app
+                    .details
+                    .get(gid)
+                    .and_then(|d| d.row.custom_status.as_ref())
+                    .or_else(|| app.my_tasks.as_ref().and_then(|l| l.tasks.iter().find(|t| t.gid == *gid)).and_then(|t| t.custom_status.as_ref()))
+                    .map(|s| if s.abbr.is_empty() { s.name.chars().take(1).collect() } else { s.abbr.clone() });
+                match badge {
+                    Some(b) => format!("[{b}] {text}"),
+                    None => text,
+                }
+            }
+            Some(Link::Project(gid)) => {
+                let text = if i.text.is_empty() {
+                    app.sidebar
+                        .projects
+                        .iter()
+                        .chain(app.sidebar.favorites.iter())
+                        .find(|p| p.gid == *gid && !p.name.is_empty())
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| gid.clone())
+                } else {
+                    i.text.clone()
+                };
+                format!("▪ {text}")
+            }
+            _ => i.text.clone(),
+        };
+        // 한글+라틴 혼합 이탤릭 스팬(*Hello 세계*)에서 라틴 구간만 기울이고 한글은 보통 글꼴로 유지한다.
+        if i.italic && !i.code && !is_pill {
+            let runs = crate::livefmt::split_italic_runs(&label);
+            if runs.len() > 1 {
+                for (r, safe) in runs {
+                    let mut font = base_font;
+                    if safe {
+                        font.style = FontStyle::Italic;
+                    }
+                    out.push(style_span(label[r].to_string(), i, font));
+                }
+                prev_pill = is_pill;
+                continue;
+            }
+        }
+        let mut font = base_font;
+        if i.italic && !i.code && label.chars().all(crate::livefmt::is_italic_safe_char) {
+            font.style = FontStyle::Italic;
+        }
+        out.push(style_span(label, i, font));
         prev_pill = is_pill;
     }
     out
@@ -446,7 +538,8 @@ pub fn view_with_images<'a>(app: &'a App, blocks: &'a [Block], inline_map: Optio
             Block::Para(i) => para(app, i, 14.0, 22.0, false),
             Block::Heading(1, i) => container(para(app, i, 20.0, 28.0, true)).padding([4, 0]).into(),
             Block::Heading(2, i) => container(para(app, i, 16.0, 24.0, true)).padding([2, 0]).into(),
-            Block::Heading(_, i) => para(app, i, 14.0, 22.0, true),
+            Block::Heading(3, i) => para(app, i, 14.0, 22.0, true),
+            Block::Heading(_, i) => para(app, i, 13.0, 20.0, true),
             Block::Item { ordered, index, level, content } => {
                 let marker = if *ordered { format!("{index}.") } else if level % 2 == 0 { "•".into() } else { "◦".into() };
                 row![
@@ -495,7 +588,7 @@ pub fn view_with_images<'a>(app: &'a App, blocks: &'a [Block], inline_map: Optio
                     None => button(
                         row![
                             crate::icons::Icon::Attach.view(14.0, pal.icon),
-                            crate::widgets::t(alt.as_str(), crate::theme::ty::SMALL, pal.text_weak, theme::regular()),
+                            crate::widgets::t(if alt.trim().is_empty() { "image" } else { alt.as_str() }, crate::theme::ty::SMALL, pal.text_weak, theme::regular()),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center),
@@ -511,12 +604,14 @@ pub fn view_with_images<'a>(app: &'a App, blocks: &'a [Block], inline_map: Optio
                 }
             }
             Block::Table { rows } => {
+                let max_cols = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
                 let mut tcol = column![].spacing(0);
                 for (ri, rcells) in rows.iter().enumerate() {
                     let mut trow = row![].spacing(0);
-                    for c in rcells {
+                    for ci in 0..max_cols {
+                        let cell = rcells.get(ci).map(Vec::as_slice).unwrap_or(&[]);
                         trow = trow.push(
-                            container(para(app, c, 13.0, 20.0, ri == 0))
+                            container(para(app, cell, 13.0, 20.0, ri == 0))
                                 .padding([6, 8])
                                 .width(Length::FillPortion(1))
                                 .style(move |_| container::Style {
@@ -594,6 +689,23 @@ mod tests {
         assert_eq!(b.len(), 3);
         assert_eq!(b[1], Block::Para(vec![]));
     }
+
+    #[test]
+    fn parses_self_closing_mentions_h4_to_h6_ragged_tables_and_empty_img_alt() {
+        let html = r#"<body>안녕 <a data-asana-gid="123"/> 및 <a data-asana-gid="456" data-asana-type="task"/><h4>소제목4</h4><h6>소제목6</h6><table><tr><th>A</th><th>B</th><th>C</th></tr><tr><td>1</td></tr></table><img src="https://x/a.png" alt="   "/></body>"#;
+        let b = parse(html);
+        let Block::Para(p) = &b[0] else { panic!("{b:?}") };
+        assert!(p.iter().any(|i| i.link == Some(Link::User("123".into()))), "self-closing mention preserved: {p:?}");
+        assert!(p.iter().any(|i| i.link == Some(Link::Task("456".into()))), "self-closing task mention preserved: {p:?}");
+        assert!(matches!(&b[1], Block::Heading(4, c) if c[0].text == "소제목4"));
+        assert!(matches!(&b[2], Block::Heading(6, c) if c[0].text == "소제목6"));
+        let Block::Table { rows } = &b[3] else { panic!("{b:?}") };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].len(), 3);
+        assert_eq!(rows[1].len(), 3, "short row padded to match max columns");
+        assert!(rows[1][1].is_empty() && rows[1][2].is_empty());
+        assert!(matches!(&b[4], Block::Image { alt, .. } if alt == "image"), "empty alt falls back to 'image'");
+    }
 }
 
 /// 설명 편집용: 블록을 댓글과 같은 표시 문법으로 바꾼다(fmt.rs 의 반대).
@@ -615,10 +727,15 @@ fn to_markup_inner(raw: &str, blocks: &[Block], for_comment: bool) -> (String, V
                 Some(Link::User(g)) | Some(Link::Task(g)) | Some(Link::Project(g)) => {
                     // 웹 알약 글("@Sam", 작업 이름) → "@이름"(저장할 때 <a data-asana-gid/> 로 돌아간다)
                     let name = t.trim_start_matches('@').trim().to_string();
-                    if !mentions.iter().any(|(_, x)| x == g) {
-                        mentions.push((name.clone(), g.clone()));
+                    if name.is_empty() {
+                        *ok = false;
+                        t.clear();
+                    } else {
+                        if !mentions.iter().any(|(_, x)| x == g) {
+                            mentions.push((name.clone(), g.clone()));
+                        }
+                        t = format!("@{name}");
                     }
-                    t = format!("@{name}");
                 }
                 Some(Link::Story(_, u)) => t = u.clone(),
                 Some(Link::Url(u)) => {
@@ -729,27 +846,6 @@ fn blocks_are_plain(blocks: &[Block]) -> bool {
     })
 }
 
-/// 비교용: `<a data-asana-gid="G"/>` self-closing 멘션 태그를 parse 가 유지할 수 있게 텍스트가 있는 <a> 로 펼친다.
-fn expand_self_closing_mentions(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut rest = html;
-    const PREFIX: &str = "<a data-asana-gid=\"";
-    while let Some(i) = rest.find(PREFIX) {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + PREFIX.len()..];
-        if let Some(end) = after.find("\"/>") {
-            let gid = &after[..end];
-            out.push_str(&format!("<a data-asana-gid=\"{gid}\" data-asana-type=\"user\">@</a>"));
-            rest = &after[end + 3..];
-        } else {
-            out.push_str(PREFIX);
-            rest = after;
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 fn norm_inlines(v: &[Inline]) -> Vec<Inline> {
     let mut out: Vec<Inline> = Vec::with_capacity(v.len());
     for i in v {
@@ -815,9 +911,8 @@ pub fn comment_markup(html_text: &str, plain: &str, rich: Option<&[Block]>) -> O
         Some(h) => h,
         None => format!("<body>{}</body>", markup.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")),
     };
-    let expanded = expand_self_closing_mentions(&back_html);
     let kept = mentions.iter().all(|(_, g)| back_html.contains(&format!("data-asana-gid=\"{g}\"")));
-    (kept && norm_blocks(&parse(&expanded)) == norm_blocks(blocks)).then_some(CommentEdit { text: markup, mentions, plain_only: false })
+    (kept && norm_blocks(&parse(&back_html)) == norm_blocks(blocks)).then_some(CommentEdit { text: markup, mentions, plain_only: false })
 }
 
 #[cfg(test)]

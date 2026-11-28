@@ -2731,9 +2731,455 @@ fn flush_draft_failure_restores_dirty_and_orig() {
     let _ = app.update(Message::Patched("t1".into(), Err("upstream timeout (504)".into())));
     let d = app.draft.as_ref().expect("draft kept");
     assert!(d.title_dirty, "title_dirty should be restored on save failure");
+    assert!(d.save_failed, "save_failed should pause 2s auto-retry timer");
     assert_eq!(d.orig_title, "Write spec");
     assert_eq!(d.title, "Write updated spec");
     assert!(app.toast.as_deref().is_some_and(|s| s.contains("504")));
+
+    // 사용자가 다시 편집하거나 수동 FlushDraft 를 호출하면 save_failed 가 해제된다
+    let _ = app.update(Message::TitleEdited("Write updated spec v2".into()));
+    assert!(!app.draft.as_ref().unwrap().save_failed);
+    let _ = app.update(Message::FlushDraft);
+    let _ = app.update(Message::Patched("t1".into(), Err("503".into())));
+    assert!(app.draft.as_ref().unwrap().save_failed);
+    let _ = app.update(Message::FlushDraft);
+    assert!(!app.draft.as_ref().unwrap().save_failed);
+}
+
+#[test]
+fn error_toast_dismiss_and_refresh_clears_error() {
+    let mut app = fixture();
+    app.error = Some("daemon unreachable".into());
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("daemon unreachable").is_ok(), "error toast should be visible");
+    }
+    let _ = app.update(Message::DismissError);
+    assert!(app.error.is_none());
+
+    app.error = Some("temporary timeout".into());
+    let _ = app.update(Message::Refresh);
+    assert!(app.error.is_none(), "Refresh should clear stale error");
+}
+
+#[test]
+fn toast_generation_prevents_stale_dismiss_from_clearing_undo() {
+    let mut app = comments_app();
+    let _ = app.update(Message::StopNotifications("t1".into()));
+    let old_seq = app.toast_seq;
+    assert!(app.toast.is_some());
+
+    // 새 Undo 토스트가 표시된 뒤 이전 토스트의 만료 타이머가 도착해도 최신 Undo 토스트를 지우지 않는다
+    let _ = app.update(Message::StoryDelete("t1".into(), "s1".into()));
+    let new_seq = app.toast_seq;
+    assert!(new_seq > old_seq);
+    let undo_msg = app.toast.clone().expect("undo toast visible");
+
+    let _ = app.update(Message::DismissToast(old_seq));
+    assert_eq!(app.toast.as_deref(), Some(undo_msg.as_str()), "stale dismiss must not clear newer toast");
+
+    let _ = app.update(Message::DismissToast(new_seq));
+    assert!(app.toast.is_none(), "matching seq clears current toast");
+}
+
+#[test]
+fn comment_reply_and_story_edit_failure_restores_input() {
+    let mut app = comments_app();
+
+    // 1. 일반 댓글 전송 실패 → 입력창 복원 + 오류 토스트
+    app.draft.as_mut().unwrap().comment = iced::widget::text_editor::Content::with_text("Important note");
+    let _ = app.update(Message::CommentSubmit);
+    assert!(app.draft.as_ref().unwrap().comment.text().trim().is_empty());
+    let _ = app.update(Message::CommentAdded("t1".into(), Err("500 comment fail".into())));
+    assert_eq!(app.draft.as_ref().unwrap().comment.text().trim(), "Important note");
+    assert!(app.toast.as_deref().is_some_and(|s| s.contains("500 comment fail")));
+
+    // 2. 대댓글 전송 실패 → 답글 에디터 복원 + 오류 토스트
+    if let Some(d) = app.details.get_mut("t1") {
+        d.stories[0].comment_gid = Some("cm1".into());
+    }
+    let _ = app.update(Message::StoryReplyStart("t1".into(), "s1".into()));
+    app.story_reply.as_mut().unwrap().content = iced::widget::text_editor::Content::with_text("Reply draft");
+    let _ = app.update(Message::StoryReplySubmit);
+    assert!(app.story_reply.is_none());
+    let _ = app.update(Message::CommentAdded("t1".into(), Err("502 reply fail".into())));
+    let rep = app.story_reply.as_ref().expect("reply editor restored");
+    assert_eq!(rep.content.text().trim(), "Reply draft");
+    assert!(app.toast.as_deref().is_some_and(|s| s.contains("502 reply fail")));
+    app.story_reply = None;
+
+    // 3. 댓글 수정 저장 실패 → 수정 에디터 복원 + 오류 토스트
+    let _ = app.update(Message::StoryEditStart("t1".into(), "s1".into()));
+    app.story_edit.as_mut().unwrap().content = iced::widget::text_editor::Content::with_text("Edited note");
+    let _ = app.update(Message::StoryEditSave);
+    assert!(app.story_edit.is_none());
+    let _ = app.update(Message::StoryUpdated("t1".into(), Err("503 edit fail".into())));
+    let ed = app.story_edit.as_ref().expect("story edit restored");
+    assert_eq!(ed.content.text().trim(), "Edited note");
+    assert!(app.toast.as_deref().is_some_and(|s| s.contains("503 edit fail")));
+}
+
+#[test]
+fn task_delete_single_and_bulk_undo_and_commit() {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    assert_eq!(app.my_tasks.as_ref().unwrap().tasks.len(), 3);
+
+    // 1. 단건 삭제 → 즉시 화면에서 숨기고 Undo 토스트 표시, Undo 로 원상 복구
+    let _ = app.update(Message::DeleteSelected);
+    assert_eq!(app.my_tasks.as_ref().unwrap().tasks.len(), 2);
+    assert!(app.tab().pane.is_none());
+    assert!(app.pending_task_delete.is_some());
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Undo").is_ok(), "Undo button should appear for task delete");
+    }
+    let _ = app.update(Message::TaskDeleteUndo);
+    assert!(app.pending_task_delete.is_none());
+    assert_eq!(app.my_tasks.as_ref().unwrap().tasks.len(), 3);
+    assert_eq!(app.my_tasks.as_ref().unwrap().tasks[0].gid, "t1");
+    assert_eq!(app.tab().pane.as_deref(), Some("t1"));
+
+    // 2. 다중 선택 삭제 → 2건 숨김 + Undo 시 2건 및 다중 선택 복구
+    app.multi.push("t1".into());
+    app.multi.push("t2".into());
+    let _ = app.update(Message::DeleteSelected);
+    assert_eq!(app.my_tasks.as_ref().unwrap().tasks.len(), 1);
+    assert_eq!(app.my_tasks.as_ref().unwrap().tasks[0].gid, "t3");
+    assert!(app.multi.is_empty());
+    let _ = app.update(Message::TaskDeleteUndo);
+    assert_eq!(app.my_tasks.as_ref().unwrap().tasks.len(), 3);
+    assert!(app.multi.iter().any(|g| g == "t1") && app.multi.iter().any(|g| g == "t2"));
+
+    // 3. CtxDelete 후 타이머 확정(TaskDeleteCommit)으로 대기 삭제 종료
+    let _ = app.update(Message::CtxDelete("t2".into()));
+    let id = app.pending_task_delete.as_ref().expect("pending delete").id;
+    assert_eq!(app.my_tasks.as_ref().unwrap().tasks.len(), 2);
+    let _ = app.update(Message::TaskDeleteCommit(id));
+    assert!(app.pending_task_delete.is_none());
+    assert!(app.toast.is_none());
+}
+
+#[test]
+fn core_pages_and_pane_show_error_and_retry_on_load_failure() {
+    // 1. My Tasks 로드 실패
+    let mut app = fixture();
+    app.my_tasks = None;
+    let _ = app.update(Message::MyTasksLoaded(Err("my tasks offline".into())));
+    assert!(app.my_tasks_error.is_some());
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("my tasks offline").is_ok());
+        assert!(ui.find("Retry").is_ok());
+    }
+
+    // 2. Project 로드 실패
+    let _ = app.update(Message::Navigate(Page::Project { gid: "p1".into(), name: "Proj".into() }));
+    let _ = app.update(Message::ProjectLoaded("p1".into(), Err("project 500".into())));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("project 500").is_ok());
+        assert!(ui.find("Retry").is_ok());
+    }
+
+    // 3. Project Overview 로드 실패
+    app.tab_mut().mode = crate::ListMode::Overview;
+    let _ = app.update(Message::ProjectOverviewLoaded("p1".into(), Err("overview 502".into())));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("overview 502").is_ok());
+        assert!(ui.find("Retry").is_ok());
+    }
+
+    // 4. Inbox 로드 실패
+    let _ = app.update(Message::Navigate(Page::Inbox));
+    let _ = app.update(Message::InboxLoaded(Err("inbox 503".into())));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("inbox 503").is_ok());
+        assert!(ui.find("Retry").is_ok());
+    }
+
+    // 5. Task detail 패널 로드 실패
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let _ = app.update(Message::TaskLoaded("t1".into(), Err("task 504".into())));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("task 504").is_ok());
+        assert!(ui.find("Retry").is_ok());
+    }
+}
+
+#[test]
+fn dark_mode_custom_status_none_contrast_and_theme_switch() {
+    use crate::ipc::CustomStatus;
+    let mut app = fixture();
+    let _ = app.update(Message::SetThemeOverride(Some("dark".into())));
+    assert!(app.pal.dark);
+    let (bg, fg) = crate::theme::custom_status_colors(Some("none"), &app.pal);
+    let lum = |c: iced::Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    assert!((lum(fg) - lum(bg)).abs() > 0.35, "dark mode none status badge must remain readable: bg={bg:?}, fg={fg:?}");
+
+    app.my_tasks.as_mut().unwrap().tasks[0].custom_status = Some(CustomStatus {
+        gid: "st0".into(),
+        name: "Backlog".into(),
+        color: "none".into(),
+        abbr: "B".into(),
+    });
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("B").is_ok(), "list row shows custom status abbr badge");
+    }
+    app.search_open = true;
+    app.search_results = Some(crate::ipc::Typeahead {
+        tasks: vec![crate::ipc::TypeaheadTask {
+            gid: "t1".into(),
+            name: "Write spec".into(),
+            completed: false,
+            custom_status: Some(CustomStatus { gid: "st0".into(), name: "Backlog".into(), color: "none".into(), abbr: "Q".into() }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Q").is_ok(), "search dropdown shows custom status abbr badge");
+    }
+}
+
+#[test]
+fn switch_workspace_and_navigate_clear_stale_state() {
+    let mut app = fixture();
+    app.renaming = Some(("t1".into(), "Edited".into()));
+    app.renaming_section = Some(("s1".into(), "Sec".into()));
+    app.header_menu = Some(0);
+    app.section_menu = Some("s1".into());
+    app.multi.push("t1".into());
+    app.pane_menu = true;
+
+    let _ = app.update(Message::Navigate(Page::Home));
+    assert!(app.renaming.is_none());
+    assert!(app.renaming_section.is_none());
+    assert!(app.header_menu.is_none());
+    assert!(app.section_menu.is_none());
+    assert!(app.multi.is_empty());
+    assert!(!app.pane_menu);
+
+    // SwitchWorkspace 시 탭·닫힌 탭·완료 목록·워크스페이스별 캐시 초기화
+    let _ = app.update(Message::NewTab);
+    assert_eq!(app.tabs.len(), 2);
+    app.closed_tabs.push(crate::Tab::new(Page::Inbox));
+    app.session_completed.insert("t1".into());
+    app.projects.insert("p1".into(), TaskList { gid: "p1".into(), name: "Proj".into(), ..Default::default() });
+    app.failed_images.insert("https://example.com/broken.png".into());
+    let _ = app.update(Message::SwitchWorkspace("ws2".into()));
+    assert_eq!(app.tabs.len(), 1);
+    assert_eq!(app.tabs[0].page, Page::MyTasks);
+    assert!(app.closed_tabs.is_empty());
+    assert!(app.session_completed.is_empty());
+    assert!(app.projects.is_empty());
+    assert!(app.my_tasks.is_none());
+    assert!(app.failed_images.is_empty());
+}
+
+#[test]
+fn unfocused_modal_navigation_block_and_captured_global_shortcuts() {
+    let mut app = fixture();
+    let _ = app.update(Message::TabKey(true));
+    app.mods = keyboard::Modifiers::CTRL;
+    let _ = app.update(Message::Unfocused);
+    assert!(!app.tab_down, "Unfocused must release stuck tab_down");
+    assert!(app.mods.is_empty(), "Unfocused must clear stuck modifiers");
+
+    // 메뉴/모달이 열려 있을 때는 화살표 목록 이동이 차단된다
+    app.header_menu = Some(0);
+    key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::empty());
+    assert!(app.tab().selected.is_none());
+    app.header_menu = None;
+
+    app.shell_menu = Some(crate::ShellMenu::Create);
+    key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::empty());
+    assert!(app.tab().selected.is_none());
+    app.shell_menu = None;
+
+    app.section_menu = Some("s1".into());
+    key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::empty());
+    assert!(app.tab().selected.is_none());
+    app.section_menu = None;
+
+    // 입력창이 포커스된 상태(captured=true)에서는 Ctrl+K/H/M 전역 단축키가 개입하지 않는다
+    let _ = app.update(Message::Key(Key::Character("k".into()), keyboard::Modifiers::CTRL, true));
+    assert!(!app.search_open, "captured Ctrl+K must not open search");
+    let _ = app.update(Message::Key(Key::Character("k".into()), keyboard::Modifiers::CTRL, false));
+    assert!(app.search_open, "uncaptured Ctrl+K opens search");
+    app.search_open = false;
+
+    let t_h_cap = app.update(Message::Key(Key::Character("h".into()), keyboard::Modifiers::CTRL, true));
+    let t_m_cap = app.update(Message::Key(Key::Character("m".into()), keyboard::Modifiers::CTRL, true));
+    let t_h_shift = app.update(Message::Key(Key::Character("h".into()), keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT, false));
+    let t_m_shift = app.update(Message::Key(Key::Character("m".into()), keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT, false));
+    assert!(t_h_cap.units() == 0 && t_m_cap.units() == 0, "captured Ctrl+H/M must not trigger Minimize");
+    assert!(t_h_shift.units() == 0 && t_m_shift.units() == 0, "Ctrl+Shift+H/M must not trigger Minimize");
+    let t_h = app.update(Message::Key(Key::Character("h".into()), keyboard::Modifiers::CTRL, false));
+    let t_m = app.update(Message::Key(Key::Character("m".into()), keyboard::Modifiers::CTRL, false));
+    assert!(t_h.units() > 0 && t_m.units() > 0, "uncaptured Ctrl+H/M triggers Minimize");
+}
+
+#[test]
+fn shortcuts_modal_inbox_keys_in_app_links_and_pane_fullscreen() {
+    use crate::ipc::{Notification, ProjectOverview, TeamDetail, UserRef, WorkObject};
+    let mut app = fixture();
+
+    // 1. Ctrl+/ 단축키 모달 토글
+    key(&mut app, Key::Character("/".into()), keyboard::Modifiers::CTRL);
+    assert!(app.shortcuts_open);
+    key(&mut app, Key::Character("/".into()), keyboard::Modifiers::CTRL);
+    assert!(!app.shortcuts_open);
+
+    // 2. 수신함 J/K, A/S/D, W/E/U 단축키
+    let _ = app.update(Message::Navigate(Page::Inbox));
+    app.inbox = Some(vec![
+        Notification {
+            gid: "n1".into(),
+            created_at: "2026-11-26T09:00:00Z".into(),
+            is_read: true,
+            story_text: "First update".into(),
+            work_objects: vec![WorkObject { gid: "t1".into(), name: "Task 1".into(), resource_type: "task".into(), ..Default::default() }],
+            ..Default::default()
+        },
+        Notification {
+            gid: "n2".into(),
+            created_at: "2026-11-26T08:00:00Z".into(),
+            is_read: true,
+            story_text: "Second update".into(),
+            work_objects: vec![WorkObject { gid: "t2".into(), name: "Task 2".into(), resource_type: "task".into(), ..Default::default() }],
+            ..Default::default()
+        },
+    ]);
+    key(&mut app, Key::Character("j".into()), keyboard::Modifiers::empty());
+    assert_eq!(app.tab().selected.as_deref(), Some("t1"));
+    key(&mut app, Key::Character("j".into()), keyboard::Modifiers::empty());
+    assert_eq!(app.tab().selected.as_deref(), Some("t2"));
+    key(&mut app, Key::Character("k".into()), keyboard::Modifiers::empty());
+    assert_eq!(app.tab().selected.as_deref(), Some("t1"));
+    key(&mut app, Key::Character("w".into()), keyboard::Modifiers::empty());
+    assert!(app.local.bookmarks.iter().any(|g| g == "n1"));
+    key(&mut app, Key::Character("u".into()), keyboard::Modifiers::empty());
+    assert!(!app.inbox.as_ref().unwrap()[0].is_read);
+    key(&mut app, Key::Character("e".into()), keyboard::Modifiers::empty());
+    assert!(app.local.archived.iter().any(|g| g == "n1"));
+    key(&mut app, Key::Character("s".into()), keyboard::Modifiers::empty());
+    assert_eq!(app.inbox_view.local_tab, Some(1));
+    key(&mut app, Key::Character("d".into()), keyboard::Modifiers::empty());
+    assert_eq!(app.inbox_view.local_tab, Some(2));
+    key(&mut app, Key::Character("a".into()), keyboard::Modifiers::empty());
+    assert_eq!(app.inbox_view.local_tab, None);
+    assert!(!app.inbox_view.mentioned_tab);
+
+    // 3. 프로필 메뉴 Profile → 인앱 Page::Profile
+    let _ = app.update(Message::ShellMenu(Some(crate::ShellMenu::Profile)));
+    let msgs = clicks(&app, "Profile");
+    assert!(msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Profile { gid, .. }) if gid == "me")), "got {msgs:?}");
+    let _ = app.update(Message::ShellMenu(None));
+
+    // 4. 프로젝트 팀 브레드크럼 → Page::Team, 프로젝트 개요 멤버 → Page::Profile
+    app.projects.insert(
+        "p1".into(),
+        TaskList { gid: "p1".into(), name: "APM".into(), team: Some(Ref { gid: "tm1".into(), name: "Core Team".into() }), ..Default::default() },
+    );
+    app.project_overviews.insert(
+        "p1".into(),
+        ProjectOverview {
+            gid: "p1".into(),
+            name: "APM".into(),
+            owner: Some(UserRef { gid: "u2".into(), name: "Jordan Lee".into(), photo: None }),
+            ..Default::default()
+        },
+    );
+    let _ = app.update(Message::Navigate(Page::Project { gid: "p1".into(), name: "APM".into() }));
+    let msgs = clicks(&app, "Core Team");
+    assert!(msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Team { gid, .. }) if gid == "tm1")), "got {msgs:?}");
+
+    app.tab_mut().mode = crate::ListMode::Overview;
+    let msgs = clicks(&app, "Jordan Lee");
+    assert!(msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Profile { gid, .. }) if gid == "u2")), "got {msgs:?}");
+
+    // 팀 페이지 멤버 클릭 → Page::Profile
+    let _ = app.update(Message::Navigate(Page::Team { gid: "tm1".into(), name: "Core Team".into() }));
+    let _ = app.update(Message::TeamDetailLoaded(
+        "tm1".into(),
+        Ok(TeamDetail {
+            gid: "tm1".into(),
+            name: "Core Team".into(),
+            members: vec![UserRef { gid: "u3".into(), name: "Priya Patel".into(), photo: None }],
+            ..Default::default()
+        }),
+    ));
+    let msgs = clicks(&app, "Priya Patel");
+    assert!(msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Profile { gid, .. }) if gid == "u3")), "got {msgs:?}");
+
+    // 5. 태스크 패널 전체화면 토글 (Tab+X) 및 Escape 2단계 해제
+    let _ = app.update(Message::Navigate(Page::MyTasks));
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let _ = app.update(Message::TabKey(true));
+    key(&mut app, Key::Character("x".into()), keyboard::Modifiers::empty());
+    assert!(app.pane_fullscreen);
+    let _ = app.update(Message::TabKey(false));
+    key(&mut app, Key::Named(Named::Escape), keyboard::Modifiers::empty());
+    assert!(!app.pane_fullscreen, "first Escape exits fullscreen");
+    assert!(app.tab().pane.is_some(), "pane stays open after exiting fullscreen");
+    key(&mut app, Key::Named(Named::Escape), keyboard::Modifiers::empty());
+    assert!(app.tab().pane.is_none(), "second Escape closes pane");
+}
+
+#[test]
+fn sse_task_reload_preserves_dirty_draft_edits() {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let _ = app.update(Message::TaskLoaded("t1".into(), Ok(TaskDetail { row: row("t1", "Original"), notes: "Old body".into(), ..Default::default() })));
+    let _ = app.update(Message::TitleEdited("Local title edit".into()));
+    let _ = app.update(Message::NotesAction(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert('!'))));
+    assert!(app.draft.as_ref().is_some_and(|d| d.title_dirty && d.notes_dirty));
+
+    // SSE 재로딩이 와도 dirty 상태인 제목·설명은 덮어쓰지 않고 보존한다
+    let _ = app.update(Message::TaskLoaded(
+        "t1".into(),
+        Ok(TaskDetail { row: row("t1", "Remote title"), notes: "Remote body".into(), ..Default::default() }),
+    ));
+    let d = app.draft.as_ref().unwrap();
+    assert_eq!(d.title, "Local title edit");
+    assert!(d.notes.text().contains('!'));
+}
+
+#[test]
+fn multiline_title_sanitize_delete_project_failure_and_starred_sync() {
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let _ = app.update(Message::TaskLoaded("t1".into(), Ok(TaskDetail { row: row("t1", "Spec"), ..Default::default() })));
+    let _ = app.update(Message::TitleEdited("Line 1\r\nLine 2\nLine 3".into()));
+    assert_eq!(app.draft.as_ref().unwrap().title, "Line 1 Line 2 Line 3");
+
+    // DeleteProject 실패 시 프로젝트를 유지하고 홈으로 이탈하지 않는다
+    app.sidebar.projects.push(crate::ipc::ProjectRef { gid: "p1".into(), name: "APM".into(), color: Some("dark-blue".into()), icon: None });
+    app.local.starred.push(crate::localstore::LocalProject { gid: "p1".into(), name: "APM".into(), color: Some("dark-blue".into()), icon: None });
+    let _ = app.update(Message::Navigate(Page::Project { gid: "p1".into(), name: "APM".into() }));
+    let _ = app.update(Message::DeleteProject("p1".into()));
+    assert!(app.sidebar.projects.iter().any(|p| p.gid == "p1"));
+    let _ = app.update(Message::ProjectDone(Some("p1".into()), true, Err("403 forbidden".into())));
+    assert!(app.sidebar.projects.iter().any(|p| p.gid == "p1"));
+    assert_eq!(app.tab().page, Page::Project { gid: "p1".into(), name: "APM".into() });
+
+    // 프로젝트 색/아이콘 변경 시 local.starred 메타도 동기화된다
+    let _ = app.update(Message::ProjectColor("p1".into(), "dark-green".into()));
+    let _ = app.update(Message::ProjectIcon("p1".into(), "rocket".into()));
+    assert_eq!(app.local.starred[0].color.as_deref(), Some("dark-green"));
+    assert_eq!(app.local.starred[0].icon.as_deref(), Some("rocket"));
+
+    // 삭제 성공 시 비로소 사이드바에서 제거되고 홈으로 이동한다
+    let _ = app.update(Message::ProjectDone(Some("p1".into()), true, Ok(())));
+    assert!(!app.sidebar.projects.iter().any(|p| p.gid == "p1"));
+    assert_eq!(app.tab().page, Page::Home);
 }
 
 

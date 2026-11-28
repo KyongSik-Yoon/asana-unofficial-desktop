@@ -123,9 +123,9 @@ fn item<'a>(app: &'a App, lead: Element<'a, Message>, title: Element<'a, Message
 fn status_badge<'a>(app: &'a App, tk: &'a TypeaheadTask) -> Element<'a, Message> {
     let pal = app.pal;
     if let Some(st) = tk.custom_status.as_ref().filter(|s| !s.name.is_empty()) {
-        let bg = if st.color.is_empty() || st.color == "none" { pal.bg_strong } else { theme::project_swatch(Some(st.color.as_str())) };
+        let (bg, fg) = theme::custom_status_colors(Some(st.color.as_str()), &pal);
         let ch: String = if st.abbr.is_empty() { st.name.chars().take(1).collect() } else { st.abbr.clone() };
-        return container(t(ch, (12.0, 16.0), Color::from_rgb8(0x05, 0x05, 0x05), theme::medium()))
+        return container(t(ch, (12.0, 16.0), fg, theme::medium()))
             .center(Length::Fixed(16.0))
             .style(move |_| container::Style {
                 background: Some(Background::Color(bg)),

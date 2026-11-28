@@ -70,7 +70,7 @@ fn grips(app: &App) -> Element<'_, Message> {
         r = r.push(space().width(Length::Fixed(panel_w(app) - GRIP))).push(grip(app, Divider::Sidebar));
     }
     r = r.push(space().width(Length::Fill));
-    if app.tab().pane.is_some() {
+    if app.tab().pane.is_some() && !app.pane_fullscreen {
         r = r.push(grip(app, Divider::Pane)).push(space().width(Length::Fixed(pane_w(app) - GRIP)));
     }
     r.into()
@@ -144,17 +144,47 @@ fn center_note<'a>(app: &'a App, msg: &'a str, retry: Option<Message>) -> Elemen
     container(col).center(Length::Fill).into()
 }
 
+fn toast_btn_style(dark: bool, fg: Color) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hover = if dark { Color::from_rgba(0.0, 0.0, 0.0, 0.08) } else { Color::from_rgba(1.0, 1.0, 1.0, 0.14) };
+        let press = if dark { Color::from_rgba(0.0, 0.0, 0.0, 0.14) } else { Color::from_rgba(1.0, 1.0, 1.0, 0.22) };
+        button::Style {
+            background: match status {
+                button::Status::Hovered => Some(Background::Color(hover)),
+                button::Status::Pressed => Some(Background::Color(press)),
+                _ => None,
+            },
+            text_color: fg,
+            border: Border { radius: 4.0.into(), ..Border::default() },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
 fn toast<'a>(app: &'a App, msg: &'a str, is_error: bool) -> Element<'a, Message> {
     let pal = app.pal;
     let bg = if pal.dark { Color::from_rgb8(0xf3, 0xf3, 0xf3) } else { Color::from_rgb8(0x1e, 0x1e, 0x1e) };
     let fg = if pal.dark { Color::from_rgb8(0x1e, 0x1e, 0x1e) } else { Color::WHITE };
-    let close = if is_error { Message::Refresh } else { Message::DismissToast };
+    let close = if is_error { Message::DismissError } else { Message::DismissToast(app.toast_seq) };
+    let ko = app.lang == crate::i18n::Lang::Ko;
     let mut line = row![t(ellipsize(msg, 120), ty::BODY, fg, theme::regular())].spacing(12).align_y(Alignment::Center);
     if !is_error && app.pending_delete.is_some() && msg == crate::story_deleted_msg(app.lang) {
-        let ko = app.lang == crate::i18n::Lang::Ko;
-        line = line.push(button(t(if ko { "되돌리기" } else { "Undo" }, ty::BODY, fg, theme::semibold())).on_press(Message::StoryDeleteUndo).padding([2, 6]).style(ghost_style(pal, 4.0, fg)));
+        line = line.push(
+            button(t(if ko { "되돌리기" } else { "Undo" }, ty::BODY, fg, theme::semibold()))
+                .on_press(Message::StoryDeleteUndo)
+                .padding([2, 6])
+                .style(toast_btn_style(pal.dark, fg)),
+        );
+    } else if !is_error && app.pending_task_delete.as_ref().is_some_and(|p| msg == crate::task_deleted_msg(app.lang, p.entries.len())) {
+        line = line.push(
+            button(t(if ko { "되돌리기" } else { "Undo" }, ty::BODY, fg, theme::semibold()))
+                .on_press(Message::TaskDeleteUndo)
+                .padding([2, 6])
+                .style(toast_btn_style(pal.dark, fg)),
+        );
     }
-    let bubble = container(line.push(button(Icon::Close.view(14.0, fg)).on_press(close).padding(2).style(ghost_style(pal, 4.0, fg))))
+    let bubble = container(line.push(button(Icon::Close.view(14.0, fg)).on_press(close).padding(2).style(toast_btn_style(pal.dark, fg))))
         .padding([10, 16])
         .style(move |_| container::Style {
             background: Some(Background::Color(bg)),
@@ -593,8 +623,12 @@ fn sidebar(app: &App) -> Element<'_, Message> {
 
 fn card(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
-    // 우측 패널 개폐 시 좌측 영역의 위젯 트리 경로(Row[0])를 유지해 스크롤 위치 초기화를 막는다
-    let content: Element<Message> = if app.tab().page == Page::Inbox {
+    // 인앱 전체화면 패널 토글 시 태스크 패널이 본문 전체를 채운다
+    let content: Element<Message> = if app.pane_fullscreen
+        && let Some(gid) = &app.tab().pane
+    {
+        container(crate::pane::view(app, gid)).width(Length::Fill).height(Length::Fill).into()
+    } else if app.tab().page == Page::Inbox {
         // 웹 수신함: 태스크 패널이 열려도 "Inbox" 헤더와 탭이 상단 전체 폭을 차지해 반화면 겹침을 없앤다
         let mut body = row![container(crate::pages::inbox_body(app)).width(Length::Fill).height(Length::Fill)].height(Length::Fill);
         if let Some(gid) = &app.tab().pane {
@@ -719,6 +753,11 @@ fn profile_menu(app: &App) -> Element<'_, Message> {
     let ko = app.lang == crate::i18n::Lang::Ko;
     let l = |en: &'static str, k: &'static str| if ko { k } else { en };
     let (name, email, gid) = app.me.as_ref().map(|m| (m.name.clone(), m.email.clone(), m.gid.clone())).unwrap_or_default();
+    let profile_msg = if !gid.is_empty() {
+        Message::Navigate(Page::Profile { gid: gid.clone(), name: name.clone() })
+    } else {
+        web("0/home")
+    };
     let mut items: Vec<Element<Message>> = vec![
         container(column![t(name, (14.0, 20.0), pal.text, theme::medium()), t(email, ty::SMALL, pal.text_weak, theme::regular())].spacing(2)).padding([6, 10]).into(),
         container(widgets::divider(pal.border)).padding([4, 0]).into(),
@@ -754,7 +793,7 @@ fn profile_menu(app: &App) -> Element<'_, Message> {
     items.push(sm_item(app, Icon::Building, l("My organization", "내 조직"), web("0/admin")));
     items.push(sm_item(app, Icon::UserPlus, l("Invite people", "사용자 초대"), Message::OpenDialog(crate::dialogs::Kind::Invite, String::new())));
     items.push(container(widgets::divider(pal.border)).padding([4, 0]).into());
-    items.push(sm_item(app, Icon::Person, l("Profile", "프로필"), web(&format!("0/profile/{gid}"))));
+    items.push(sm_item(app, Icon::Person, l("Profile", "프로필"), profile_msg));
     items.push(sm_item(app, Icon::Customize, l("Settings", "설정"), Message::ToggleSettings(true)));
     items.push(sm_item(app, Icon::Open, l("Web settings", "웹 설정 열기"), web("0/settings")));
     sm_card(app, items, 260.0)
@@ -898,8 +937,9 @@ fn shortcuts_modal(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
     let l = |en: &'static str, k: &'static str| if ko { k } else { en };
-    let rows: [(&str, &str); 14] = [
+    let rows: [(&str, &str); 18] = [
         ("Ctrl + K / Ctrl + F", l("Quick search", "빠른 검색")),
+        ("Ctrl + /", l("Keyboard shortcuts", "키보드 단축키")),
         ("Ctrl + R", l("Refresh (bypass cache)", "새로고침 (캐시 우회)")),
         ("Ctrl + T / Ctrl + W", l("New tab / Close tab", "새 탭 / 탭 닫기")),
         ("Ctrl + [ / Ctrl + ]", l("Back / Forward", "뒤로 / 앞으로")),
@@ -910,9 +950,12 @@ fn shortcuts_modal(app: &App) -> Element<'_, Message> {
         ("Tab + D", l("Set due date", "마감일 지정")),
         ("Tab + S / Tab + P / Tab + T", l("Add subtask / project / tag", "하위 작업 / 프로젝트 / 태그 추가")),
         ("Tab + C / Tab + R", l("Focus comment / description", "댓글 / 설명으로 이동")),
+        ("Tab + X", l("Toggle fullscreen task pane", "작업 패널 전체화면 토글")),
         ("Tab + H / Z / I", l("Home / My tasks / Inbox", "홈 / 내 작업 / 수신함")),
         ("Tab + O", l("Toggle sidebar", "사이드바 토글")),
+        ("J / K · A / S / D · W / E / U", l("Inbox: move / tabs / bookmark / archive / unread", "수신함: 이동 / 탭 / 북마크 / 보관 / 안 읽음")),
         ("Ctrl + B / I / U / K", l("Bold / Italic / Underline / Link", "굵게 / 기울임 / 밑줄 / 링크")),
+        ("Ctrl + Shift + X / M / H", l("Strikethrough / Inline code / Highlight", "취소선 / 인라인 코드 / 강조")),
     ];
     let mut list = column![].spacing(6);
     for (k, desc) in rows {

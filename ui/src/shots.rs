@@ -60,3 +60,391 @@ pub fn save(dir: &std::path::Path, step: usize, shot: &iced::window::Screenshot)
     let name = format!("{:02}-{}_{}x{}.rgba", step, steps()[step], shot.size.width, shot.size.height);
     std::fs::write(dir.join(name), &shot.rgba[..])
 }
+
+/// 화면 순회·시나리오 한 단계 실행(`main.rs` 에서 분리).
+pub fn run_step(app: &mut crate::App, i: usize) -> iced::Task<crate::Message> {
+    use crate::{Fmt, ListMode, Message, Page, PickKind, SecPos, ShellMenu, inbox, pane, picker, theme, viewopts};
+    use iced::Task;
+    use std::time::Duration;
+
+    if i >= steps().len() {
+        return iced::exit();
+    }
+    let setup = match steps()[i] {
+        "w0-my-tasks" => app.navigate(Page::MyTasks),
+        "i0-inbox" => app.navigate(Page::Inbox),
+        "i1-filter" => app.update(Message::InboxMenu(Some(inbox::Menu::Filter))),
+        "i2-compact" => {
+            let _ = app.update(Message::InboxMenu(None));
+            app.update(Message::InboxDensity(true))
+        }
+        "j0-list" => match std::env::var("ASANA_UI_PROJECT") {
+            Ok(g) => app.navigate(Page::Project { gid: g, name: String::new() }),
+            Err(_) => Task::none(),
+        },
+        "j1-board" => app.update(Message::SetMode(ListMode::Board)),
+        "j2-column-menu" => match app.current_list().and_then(|l| l.sections.get(1)).map(|s| s.gid.clone()) {
+            Some(g) => {
+                let _ = app.update(Message::SectionHover(Some(g.clone())));
+                app.update(Message::SectionMenu(Some(g)))
+            }
+            None => Task::none(),
+        },
+        "j3-card-hover" => {
+            app.section_menu = None;
+            app.section_hover = None;
+            match app.current_list().and_then(|l| l.tasks.first()).map(|t| t.gid.clone()) {
+                Some(g) => app.update(Message::Hover(Some(g))),
+                None => Task::none(),
+            }
+        }
+        "j4-header-menu" => app.update(Message::HeaderMenu(true)),
+        "j5-timeline" => {
+            app.header_menu = None;
+            app.update(Message::SetMode(ListMode::Timeline))
+        }
+        "c0-my-tasks" => app.navigate(Page::MyTasks),
+        "c1-calendar" => app.update(Message::SetMode(ListMode::Calendar)),
+        "c2-dashboard" => app.update(Message::SetMode(ListMode::Dashboard)),
+        "s0-home" => app.navigate(Page::MyTasks),
+        "s1-create" => app.update(Message::ShellMenu(Some(ShellMenu::Create))),
+        "s2-work-plus" => app.update(Message::ShellMenu(Some(ShellMenu::WorkPlus))),
+        "s3-profile" => app.update(Message::ShellMenu(Some(ShellMenu::Profile))),
+        "s4-project-menu" => match app.sidebar.projects.first().map(|p| p.gid.clone()) {
+            Some(g) => app.update(Message::ShellProject(g, false)),
+            None => Task::none(),
+        },
+        "t0-my-tasks" => app.navigate(Page::MyTasks),
+        "t1-filter-panel" => app.update(Message::ViewMenu(Some(viewopts::Menu::Filter))),
+        "t2-sort-menu" => app.update(Message::ViewMenu(Some(viewopts::Menu::Sort))),
+        "t3-sort-dir" => {
+            let _ = app.update(Message::ViewSet(viewopts::Change::Sort(Some(viewopts::SortKey::DueDate))));
+            app.update(Message::ViewMenu(Some(viewopts::Menu::SortDir)))
+        }
+        "t4-group-field" => {
+            let _ = app.update(Message::ViewSet(viewopts::Change::Sort(None)));
+            app.update(Message::ViewMenu(Some(viewopts::Menu::GroupField)))
+        }
+        "t5-grouped-due" => {
+            let _ = app.update(Message::ViewSet(viewopts::Change::Group(viewopts::GroupKey::DueDate)));
+            app.update(Message::ViewMenu(None))
+        }
+        "t6-sorted-likes" => {
+            let _ = app.update(Message::ViewSet(viewopts::Change::Group(viewopts::GroupKey::Sections)));
+            app.update(Message::ViewSet(viewopts::Change::Sort(Some(viewopts::SortKey::Likes))))
+        }
+        "t7-options" => {
+            let _ = app.update(Message::ViewSet(viewopts::Change::Sort(None)));
+            app.update(Message::ViewMenu(Some(viewopts::Menu::Options)))
+        }
+        "t8-columns" => app.update(Message::ViewMenu(Some(viewopts::Menu::OptionsColumns))),
+        "t9-add-menu" => app.update(Message::ViewMenu(Some(viewopts::Menu::AddTask))),
+        "t10-new-cols" => {
+            let _ = app.update(Message::ViewMenu(None));
+            let _ = app.update(Message::ViewSet(viewopts::Change::ToggleCol(viewopts::ColId::CreatedBy, true)));
+            app.update(Message::ViewSet(viewopts::Change::ToggleCol(viewopts::ColId::CreatedOn, true)))
+        }
+        "t11-add-section" => app.update(Message::StartAddSection(SecPos::Top)),
+        "t12-milestone" => {
+            let _ = app.update(Message::SectionCancel);
+            let open = app.update(Message::CreateKind(Some("milestone")));
+            let _ = app.update(Message::AddEdited("[asana-desktop 테스트] 마일스톤".into()));
+            Task::batch([open, app.update(Message::AddSubmit)])
+        }
+        "t13-approval" => {
+            let _ = app.update(Message::AddCancel);
+            let open = app.update(Message::CreateKind(Some("approval")));
+            let _ = app.update(Message::AddEdited("[asana-desktop 테스트] 승인".into()));
+            Task::batch([open, app.update(Message::AddSubmit)])
+        }
+        "m0-my-tasks" => app.navigate(Page::MyTasks),
+        "m1-section-menu" => match app.my_tasks.as_ref().and_then(|l| l.sections.first()).map(|s| s.gid.clone()) {
+            Some(g) => {
+                let _ = app.update(Message::SectionHover(Some(g.clone())));
+                app.update(Message::SectionMenu(Some(g)))
+            }
+            None => Task::none(),
+        },
+        "m2-column-menu" => {
+            app.section_menu = None;
+            app.section_hover = None;
+            let _ = app.update(Message::HeaderHover(Some(Some(viewopts::ColId::Due))));
+            app.update(Message::ViewMenu(Some(viewopts::Menu::Column(Some(viewopts::ColId::Due)))))
+        }
+        "m3-rename-section" => {
+            let _ = app.update(Message::ViewMenu(None));
+            let _ = app.update(Message::HeaderHover(None));
+            match app.my_tasks.as_ref().and_then(|l| l.sections.first()).map(|s| s.gid.clone()) {
+                Some(g) => app.update(Message::StartRenameSection(g)),
+                None => Task::none(),
+            }
+        }
+        "m4-liked-rows" => app.update(Message::SectionCancel),
+        "k0-open" => {
+            let new = app.update(Message::NewTab);
+            let nav = app.navigate(Page::MyTasks);
+            let open = match app.my_tasks.as_ref().and_then(|l| l.tasks.first()).map(|t| t.gid.clone()) {
+                Some(g) => app.update(Message::OpenTask(g)),
+                None => Task::none(),
+            };
+            Task::batch([new, nav, open])
+        }
+        "l0-open" => match std::env::var("ASANA_UI_WATCH_TASK").ok().or_else(|| app.my_tasks.as_ref().and_then(|l| l.tasks.first()).map(|t| t.gid.clone())) {
+            Some(g) => app.update(Message::OpenTask(g)),
+            None => Task::none(),
+        },
+        "l1-typed" => {
+            use iced::widget::text_editor::{Action, Edit};
+            let text = std::env::var("ASANA_UI_LIVE_TEXT").map(|t| t.replace("\\n", "\n")).unwrap_or_else(|_| "# 제목 줄\n**굵게** 와 *italic* 과 `code` 와 ~~취소~~\n> 인용 [링크](https://asana.com)\n- 목록 항목".into());
+            for ch in text.chars() {
+                let e = if ch == '\n' { Edit::Enter } else { Edit::Insert(ch) };
+                let _ = app.update(Message::CommentAction(Action::Edit(e)));
+            }
+            app.update(Message::FocusComment)
+        }
+        "l2-notes" if std::env::var("ASANA_UI_WATCH_TASK").is_ok() => {
+            use iced::widget::text_editor::{Action, Edit, Motion};
+            let text = std::env::var("ASANA_UI_LIVE_TEXT").map(|t| t.replace("\\n", "\n")).unwrap_or_else(|_| "# 제목 줄\n**굵게** 와 *italic* 과 `code` 와 ~~취소~~\n> 인용 [링크](https://asana.com)\n- 목록 항목".into());
+            let _ = app.update(Message::NotesAction(Action::Move(Motion::DocumentEnd)));
+            for ch in text.chars() {
+                let e = if ch == '\n' { Edit::Enter } else { Edit::Insert(ch) };
+                let _ = app.update(Message::NotesAction(Action::Edit(e)));
+            }
+            Task::none()
+        }
+        "l3-notes-cleared" if std::env::var("ASANA_UI_WATCH_TASK").is_ok() => {
+            use iced::widget::text_editor::{Action, Edit};
+            let _ = app.update(Message::NotesAction(Action::SelectAll));
+            let _ = app.update(Message::NotesAction(Action::Edit(Edit::Backspace)));
+            app.update(Message::FlushDraft)
+        }
+        "k1-typed" => {
+            use iced::widget::text_editor::{Action, Edit};
+            for ch in "단축키 시험".chars() {
+                let _ = app.update(Message::CommentAction(Action::Edit(Edit::Insert(ch))));
+            }
+            app.update(Message::FocusComment)
+        }
+        "p1-more-menu" => app.update(Message::PaneMenu(true)),
+        "p2-subtask-input" => {
+            app.pane_menu = false;
+            app.update(Message::StartSubtask)
+        }
+        "p3-followers" => {
+            app.subtask_input = None;
+            app.update(Message::OpenPanePicker(PickKind::Followers))
+        }
+        "p4-projects" => app.update(Message::OpenPanePicker(PickKind::Projects)),
+        "p5-file-picker" => {
+            app.pane_picker = None;
+            app.update(Message::AttachFiles)
+        }
+        "p6-comment-tools" => {
+            app.pane_picker = None;
+            let Some(g) = app.tab().pane.clone() else { return Task::none() };
+            let Some(d) = app.details.get_mut(&g) else { return Task::none() };
+            let comments: Vec<usize> = d.stories.iter().enumerate().filter(|(_, s)| s.kind == "comment").map(|(i, _)| i).collect();
+            if let Some(&idx) = comments.first() {
+                d.stories[idx].is_pinned = true;
+            }
+            app.story_hover = comments.last().map(|&idx| d.stories[idx].gid.clone());
+            iced::widget::operation::snap_to_end(pane::PANE_SCROLL_ID)
+        }
+        "p7-comment-menu" => {
+            app.story_menu = app.story_hover.clone();
+            iced::widget::operation::snap_to_end(pane::PANE_SCROLL_ID)
+        }
+        "r1-edited" => {
+            use iced::widget::text_editor::{Action, Edit, Motion};
+            let _ = app.update(Message::NotesAction(Action::Move(Motion::DocumentEnd)));
+            let _ = app.update(Message::NotesAction(Action::Edit(Edit::Enter)));
+            for ch in "앱에서 덧붙인 **굵은** 줄".chars() {
+                let _ = app.update(Message::NotesAction(Action::Edit(Edit::Insert(ch))));
+            }
+            app.update(Message::FlushDraft)
+        }
+        "r2-reload" => match app.tab().pane.clone() {
+            Some(g) => {
+                app.details.remove(&g);
+                app.draft = None;
+                app.load_task(g)
+            }
+            None => Task::none(),
+        },
+        "v0-open" | "p0-open" | "r0-open" => match std::env::var("ASANA_UI_WATCH_TASK") {
+            Ok(g) => app.update(Message::OpenTask(g)),
+            Err(_) => Task::none(),
+        },
+        "w1-create" => {
+            let open = app.update(Message::Create);
+            let _ = app.update(Message::AddEdited("[asana-desktop 테스트] UI 에서 작성".into()));
+            Task::batch([open, app.update(Message::AddSubmit)])
+        }
+        "w2-open" => {
+            app.adding = None;
+            match app.last_created.clone() {
+                Some(g) => app.update(Message::OpenTask(g)),
+                None => Task::none(),
+            }
+        }
+        "w3-title" => {
+            use iced::widget::text_editor::{Action, Edit, Motion};
+            let _ = app.update(Message::TitleAction(Action::Move(Motion::DocumentEnd)));
+            for ch in " (수정됨)".chars() {
+                let _ = app.update(Message::TitleAction(Action::Edit(Edit::Insert(ch))));
+            }
+            app.update(Message::FlushDraft)
+        }
+        "w4-notes" => {
+            use iced::widget::text_editor::{Action, Edit};
+            for ch in "설명을 앱에서 작성했습니다.".chars() {
+                let _ = app.update(Message::NotesAction(Action::Edit(Edit::Insert(ch))));
+            }
+            let _ = app.update(Message::NotesAction(Action::Edit(Edit::Enter)));
+            for ch in "둘째 줄 & <특수문자>".chars() {
+                let _ = app.update(Message::NotesAction(Action::Edit(Edit::Insert(ch))));
+            }
+            app.update(Message::FlushDraft)
+        }
+        "w5-comment" => {
+            use iced::widget::text_editor::{Action, Edit};
+            for ch in "앱에서 단 댓글입니다 👍".chars() {
+                let _ = app.update(Message::CommentAction(Action::Edit(Edit::Insert(ch))));
+            }
+            let _ = app.update(Message::CommentAction(Action::Edit(Edit::Enter)));
+            for ch in "둘째 줄".chars() {
+                let _ = app.update(Message::CommentAction(Action::Edit(Edit::Insert(ch))));
+            }
+            app.update(Message::CommentSubmit)
+        }
+        "w5b-drag" => {
+            let order = app.visible_order();
+            match app.last_created.clone() {
+                Some(g) => match order.iter().position(|x| *x == g).and_then(|idx| order.get(idx + 2)).cloned() {
+                    Some(target) => {
+                        let _ = app.update(Message::DragStart(g));
+                        let _ = app.update(Message::Hover(Some(target)));
+                        app.update(Message::DragEnd)
+                    }
+                    None => Task::none(),
+                },
+                None => Task::none(),
+            }
+        }
+        "w5c-fmt-toolbar" => {
+            use iced::widget::text_editor::{Action, Edit, Motion};
+            for ch in "서식 ".chars() {
+                let _ = app.update(Message::CommentAction(Action::Edit(Edit::Insert(ch))));
+            }
+            let _ = app.update(Message::CommentFormat(Fmt::Bold));
+            for ch in "굵게".chars() {
+                let _ = app.update(Message::CommentAction(Action::Edit(Edit::Insert(ch))));
+            }
+            let _ = app.update(Message::CommentAction(Action::Move(Motion::DocumentEnd)));
+            for ch in " 와 ".chars() {
+                let _ = app.update(Message::CommentAction(Action::Edit(Edit::Insert(ch))));
+            }
+            let _ = app.update(Message::CommentFormat(Fmt::Code));
+            for ch in "x=1".chars() {
+                let _ = app.update(Message::CommentAction(Action::Edit(Edit::Insert(ch))));
+            }
+            Task::none()
+        }
+        "w5c2-style-menu" => app.update(Message::FmtMenu(Some(0))),
+        "w5c3-more-menu" => app.update(Message::FmtMenu(Some(1))),
+        "w5d-fmt-send" => {
+            app.fmt_menu = None;
+            app.update(Message::CommentSubmit)
+        }
+        "w6-complete" => match app.tab().pane.clone() {
+            Some(g) => app.update(Message::ToggleComplete(g, true)),
+            None => Task::none(),
+        },
+        "w7-reload" => {
+            let pane = app.tab().pane.clone();
+            app.details.clear();
+            Task::batch([app.load_page(), pane.map(|g| app.load_task(g)).unwrap_or(Task::none())])
+        }
+        "my-tasks" => app.navigate(Page::MyTasks),
+        "create-input" => app.update(Message::Create),
+        "expand-subtasks" => match app.my_tasks.as_ref().and_then(|l| l.tasks.iter().find(|t| t.num_subtasks > 0)).map(|t| t.gid.clone()) {
+            Some(g) => app.update(Message::ToggleSubtasks(g)),
+            None => Task::none(),
+        },
+        "due-picker" => match app.my_tasks.as_ref().and_then(|l| l.tasks.first()).map(|t| t.gid.clone()) {
+            Some(g) => app.update(Message::OpenDuePicker(g, picker::Anchor::Row)),
+            None => Task::none(),
+        },
+        "search-empty" => {
+            app.due_picker = None;
+            app.update(Message::OpenSearch)
+        }
+        "search-typed" => app.update(Message::SearchEdited("design".into())),
+        "rich-pane" => match app.my_tasks.as_ref().and_then(|l| l.tasks.iter().find(|t| t.name.contains("통합 시험")).or(l.tasks.get(3))).map(|t| t.gid.clone()) {
+            Some(g) => app.update(Message::OpenTask(g)),
+            None => Task::none(),
+        },
+        "assignee-picker" => match app.tab().pane.clone() {
+            Some(g) => app.update(Message::OpenAssigneePicker(g)),
+            None => Task::none(),
+        },
+        "multi-select" => {
+            app.assignee_picker = None;
+            let _ = app.update(Message::ClosePane);
+            app.multi = app.my_tasks.as_ref().map(|l| l.tasks.iter().take(3).map(|t| t.gid.clone()).collect()).unwrap_or_default();
+            Task::none()
+        }
+        "dup-dialog" => match app.multi.get(1).cloned() {
+            Some(g) => {
+                app.multi.clear();
+                app.update(Message::CtxDuplicate(g))
+            }
+            None => Task::none(),
+        },
+        "board" if app.assignee_picker.is_some() || app.dup.is_some() => {
+            app.assignee_picker = None;
+            app.dup = None;
+            let close = app.update(Message::ClosePane);
+            app.tab_mut().mode = ListMode::Board;
+            close
+        }
+        "task-pane" if app.due_picker.is_some() || app.search_open => {
+            app.due_picker = None;
+            app.search_open = false;
+            match app.my_tasks.as_ref().and_then(|l| l.tasks.iter().find(|t| !t.projects.is_empty()).or(l.tasks.first())) {
+                Some(t) => {
+                    let g = t.gid.clone();
+                    app.update(Message::OpenTask(g))
+                }
+                None => Task::none(),
+            }
+        }
+        "task-pane" => match app.my_tasks.as_ref().and_then(|l| l.tasks.iter().find(|t| !t.projects.is_empty()).or(l.tasks.first())) {
+            Some(t) => {
+                let g = t.gid.clone();
+                app.update(Message::OpenTask(g))
+            }
+            None => Task::none(),
+        },
+        "board" => {
+            let close = app.update(Message::ClosePane);
+            app.tab_mut().mode = ListMode::Board;
+            close
+        }
+        "home" => {
+            app.tab_mut().mode = ListMode::List;
+            app.navigate(Page::Home)
+        }
+        "inbox" => app.navigate(Page::Inbox),
+        "project" => match app.sidebar.favorites.first().or(app.sidebar.projects.first()).cloned() {
+            Some(p) => app.navigate(Page::Project { gid: p.gid, name: p.name }),
+            None => Task::none(),
+        },
+        "dark-my-tasks" => {
+            app.pal = theme::Palette::DARK;
+            app.navigate(Page::MyTasks)
+        }
+        _ => Task::none(),
+    };
+    Task::batch([setup, Task::perform(tokio::time::sleep(Duration::from_millis(3500)), move |_| Message::ShotTake(i))])
+}

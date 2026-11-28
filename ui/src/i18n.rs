@@ -7,13 +7,43 @@ pub enum Lang {
     En,
 }
 
-/// Asana 화면 언어는 계정 설정을 따르는데 공개 API 로는 알 수 없다. 그래서 시스템 로캘이 아니라
-/// ASANA_UI_LANG(ko|en)만 보고, 없으면 영어(웹 기본값)로 둔다.
-pub fn detect() -> Lang {
-    match std::env::var("ASANA_UI_LANG") {
-        Ok(v) if v.to_ascii_lowercase().starts_with("ko") => Lang::Ko,
+/// 지정한 환경 변수 값들에서 UI 언어를 결정한다.
+/// 우선순위: `ASANA_UI_LANG` → `LC_ALL` → `LC_MESSAGES` → `LANG` (POSIX 로캘 순서).
+/// `ko` 로 시작하면 한국어, 그 외에는 영어.
+pub fn detect_from(
+    asana_lang: Option<&str>,
+    lc_all: Option<&str>,
+    lc_messages: Option<&str>,
+    lang: Option<&str>,
+) -> Lang {
+    fn pick(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|s| !s.is_empty())
+    }
+    if let Some(v) = pick(asana_lang) {
+        return if v.to_ascii_lowercase().starts_with("ko") { Lang::Ko } else { Lang::En };
+    }
+    let locale = pick(lc_all).or_else(|| pick(lc_messages)).or_else(|| pick(lang));
+    match locale {
+        Some(v) if v.to_ascii_lowercase().starts_with("ko") => Lang::Ko,
         _ => Lang::En,
     }
+}
+
+/// UI 언어를 감지한다. `ASANA_UI_LANG` 이 없으면 시스템 로캘(`LC_ALL` → `LC_MESSAGES` → `LANG`)을 따른다.
+/// 테스트 빌드에서는 호스트 로캘(`LANG=ko_KR.UTF-8` 등)로 인해 영어 기준 UI 스냅샷/상호작용 테스트가 깨지지 않도록
+/// `ASANA_UI_LANG` 이 없는 경우 영어를 기본값으로 둔다.
+pub fn detect() -> Lang {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    let asana_lang = env("ASANA_UI_LANG");
+    if cfg!(test) {
+        return detect_from(asana_lang.as_deref(), None, None, None);
+    }
+    detect_from(
+        asana_lang.as_deref(),
+        env("LC_ALL").as_deref(),
+        env("LC_MESSAGES").as_deref(),
+        env("LANG").as_deref(),
+    )
 }
 
 pub struct S {
@@ -302,10 +332,17 @@ pub fn activity(lang: Lang, rest: &str) -> String {
         ("marked this task incomplete", "이 작업을 미완료로 표시했습니다"),
         ("marked incomplete", "미완료로 표시했습니다"),
         ("created this task", "이 작업을 만들었습니다"),
+        ("duplicated this task", "이 작업을 복제했습니다"),
         ("assigned to you", "나에게 배정했습니다"),
         ("unassigned this task", "배정을 해제했습니다"),
+        ("removed the assignee", "담당자를 해제했습니다"),
         ("removed the due date", "마감일을 지웠습니다"),
+        ("removed the start date", "시작일을 지웠습니다"),
+        ("changed the due date", "마감일을 바꿨습니다"),
+        ("changed the start date", "시작일을 바꿨습니다"),
         ("changed the description", "설명을 바꿨습니다"),
+        ("added dependency", "종속성을 추가했습니다"),
+        ("removed dependency", "종속성을 제거했습니다"),
         ("liked this task", "이 작업을 좋아합니다"),
         ("liked your comment", "내 댓글을 좋아합니다"),
         ("liked your task", "내 작업을 좋아합니다"),
@@ -315,6 +352,11 @@ pub fn activity(lang: Lang, rest: &str) -> String {
         ("attached", "파일을 첨부했습니다"),
         ("reacted to your comment", "내 댓글에 반응했습니다"),
         ("completed this milestone", "이 마일스톤을 완료했습니다"),
+        ("marked this task as a milestone", "이 작업을 마일스톤으로 표시했습니다"),
+        ("marked this task as an approval", "이 작업을 승인으로 표시했습니다"),
+        ("marked this task as a task", "이 작업을 일반 작업으로 바꿨습니다"),
+        ("pinned a comment", "댓글을 고정했습니다"),
+        ("unpinned a comment", "댓글 고정을 해제했습니다"),
     ];
     if let Some((_, k)) = fixed.iter().find(|(e, _)| *e == r) {
         return k.to_string();
@@ -326,20 +368,54 @@ pub fn activity(lang: Lang, rest: &str) -> String {
     if let Some(x) = pat("changed the due date to ", "") {
         return format!("마감일을 {x}(으)로 바꿨습니다");
     }
+    if let Some(x) = pat("changed the due date from ", "")
+        && let Some((a, b)) = x.split_once(" to ")
+    {
+        return format!("마감일을 {a}에서 {b}(으)로 바꿨습니다");
+    }
+    if let Some(x) = pat("changed the start date to ", "") {
+        return format!("시작일을 {x}(으)로 바꿨습니다");
+    }
+    if let Some(x) = pat("changed the start date from ", "")
+        && let Some((a, b)) = x.split_once(" to ")
+    {
+        return format!("시작일을 {a}에서 {b}(으)로 바꿨습니다");
+    }
     if let Some(x) = pat("changed the name to ", "") {
         return format!("이름을 {x}(으)로 바꿨습니다");
     }
     if let Some(x) = pat("added subtask ", "") {
         return format!("하위 작업 {x} 을(를) 추가했습니다");
     }
+    if let Some(x) = pat("added dependency on ", "").or_else(|| pat("added dependency ", "")) {
+        return format!("종속성 {x} 을(를) 추가했습니다");
+    }
+    if let Some(x) = pat("removed dependency on ", "").or_else(|| pat("removed dependency ", "")) {
+        return format!("종속성 {x} 을(를) 제거했습니다");
+    }
+    if let Some(x) = pat("added tag ", "") {
+        return format!("태그 {x} 을(를) 추가했습니다");
+    }
+    if let Some(x) = pat("removed tag ", "") {
+        return format!("태그 {x} 을(를) 제거했습니다");
+    }
+    if let Some(x) = pat("duplicated this task from ", "") {
+        return format!("{x}에서 이 작업을 복제했습니다");
+    }
     if let Some(x) = pat("added ", " as a collaborator") {
         return format!("{x} 님을 협업자로 추가했습니다");
+    }
+    if let Some(x) = pat("removed ", " as a collaborator") {
+        return format!("{x} 님을 협업자에서 뺐습니다");
     }
     if let Some(x) = pat("removed this task from ", "") {
         return format!("{x}에서 이 작업을 뺐습니다");
     }
     if let Some(x) = pat("added this task to ", "").or_else(|| pat("added to ", "")) {
         return format!("{x}에 추가했습니다");
+    }
+    if let Some(x) = pat("attached ", "") {
+        return format!("{x} 파일을 첨부했습니다");
     }
     // moved this task from "A" to "B" in P
     if let Some(x) = pat("moved this task from ", "")
@@ -373,5 +449,29 @@ mod activity_tests {
         assert_eq!(ko("added Alex as a collaborator"), "Alex 님을 협업자로 추가했습니다");
         assert_eq!(ko("did something new"), "did something new", "unknown stays");
         assert_eq!(activity(Lang::En, "completed this task"), "completed this task");
+        // 신규 활동 번역
+        assert_eq!(ko("changed the start date"), "시작일을 바꿨습니다");
+        assert_eq!(ko("changed the start date to Nov 10"), "시작일을 Nov 10(으)로 바꿨습니다");
+        assert_eq!(ko("changed the start date from Nov 1 to Nov 10"), "시작일을 Nov 1에서 Nov 10(으)로 바꿨습니다");
+        assert_eq!(ko("added dependency"), "종속성을 추가했습니다");
+        assert_eq!(ko("added dependency on Spec"), "종속성 Spec 을(를) 추가했습니다");
+        assert_eq!(ko("removed dependency"), "종속성을 제거했습니다");
+        assert_eq!(ko("removed dependency on Spec"), "종속성 Spec 을(를) 제거했습니다");
+        assert_eq!(ko("added tag Urgent"), "태그 Urgent 을(를) 추가했습니다");
+        assert_eq!(ko("removed tag Urgent"), "태그 Urgent 을(를) 제거했습니다");
+        assert_eq!(ko("duplicated this task"), "이 작업을 복제했습니다");
+        assert_eq!(ko("duplicated this task from Template"), "Template에서 이 작업을 복제했습니다");
+    }
+
+    #[test]
+    fn locale_detection_priority() {
+        assert_eq!(detect_from(Some("ko"), None, None, Some("en_US.UTF-8")), Lang::Ko);
+        assert_eq!(detect_from(Some("en"), Some("ko_KR.UTF-8"), None, Some("ko_KR.UTF-8")), Lang::En);
+        assert_eq!(detect_from(None, Some("ko_KR.UTF-8"), Some("en_US.UTF-8"), Some("en_US.UTF-8")), Lang::Ko);
+        assert_eq!(detect_from(None, Some("C"), Some("ko_KR.UTF-8"), Some("ko_KR.UTF-8")), Lang::En);
+        assert_eq!(detect_from(None, None, Some("ko_KR.UTF-8"), Some("en_US.UTF-8")), Lang::Ko);
+        assert_eq!(detect_from(None, None, None, Some("ko_KR.UTF-8")), Lang::Ko);
+        assert_eq!(detect_from(None, None, None, Some("en_US.UTF-8")), Lang::En);
+        assert_eq!(detect_from(None, None, None, None), Lang::En);
     }
 }

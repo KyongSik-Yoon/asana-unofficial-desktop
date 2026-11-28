@@ -265,6 +265,14 @@ fn undated_sidebar<'a>(app: &'a App, undated: &[&'a TaskRow], close_msg: Message
             }),
         );
     }
+    if undated.len() > 80 {
+        let rem = undated.len() - 80;
+        col = col.push(
+            container(t(if ko { format!("+{rem}개 더") } else { format!("+{rem} more") }, ty::SMALL, pal.text_weak, theme::regular()))
+                .center_x(Length::Fill)
+                .padding([6, 0]),
+        );
+    }
     container(column![head, widgets::divider(pal.border), scrollable(col).height(Length::Fill).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(pal))])
         .width(Length::Fixed(280.0))
         .height(Length::Fill)
@@ -506,7 +514,12 @@ pub fn timeline<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
             .padding([4, 8])
             .style(widgets::ghost_style(pal, 6.0, pal.text_weak)),
         t(l(app, "Weeks", "주"), ty::SMALL, pal.text_weak, theme::regular()),
-        widgets::icon_button(pal, Icon::ChevronLeft, 12.0, 24.0, Message::TimelineZoom(-1)),
+        button(container(t("−", (14.0, 16.0), pal.icon, theme::medium())).center(Length::Fill))
+            .on_press(Message::TimelineZoom(-1))
+            .padding(0)
+            .width(Length::Fixed(24.0))
+            .height(Length::Fixed(24.0))
+            .style(widgets::ghost_style(pal, 6.0, pal.icon)),
         widgets::icon_button(pal, Icon::Plus, 12.0, 24.0, Message::TimelineZoom(1)),
     ]
     .spacing(8)

@@ -12,8 +12,8 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
     let ko = app.lang == crate::i18n::Lang::Ko;
     let n = app.multi.len();
     let fg = Color::WHITE;
-    let ic = |icon: Icon, msg: Option<Message>| -> Element<'a, Message> {
-        button(container(icon.view(18.0, if msg.is_some() { fg } else { fg.scale_alpha(0.4) })).center(Length::Fill))
+    let ic = |icon: Icon, label: &'static str, msg: Option<Message>| -> Element<'a, Message> {
+        let btn = button(container(icon.view(18.0, if msg.is_some() { fg } else { fg.scale_alpha(0.4) })).center(Length::Fill))
             .on_press_maybe(msg)
             .width(Length::Fixed(32.0))
             .height(Length::Fixed(32.0))
@@ -24,8 +24,8 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
                 border: Border { radius: 6.0.into(), ..Border::default() },
                 shadow: Shadow::default(),
                 snap: true,
-            })
-            .into()
+            });
+        widgets::tip_top(pal, btn, label)
     };
 
     // 섹션 이동 팝오버
@@ -46,7 +46,7 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
             }
             container(scrollable(col).height(Length::Shrink)).max_height(260.0).width(Length::Fixed(220.0)).style(widgets::menu_style(pal)).into()
         });
-        crate::popover::popover(ic(Icon::Sort, Some(Message::BulkMenu(if open { None } else { Some(0) }))), popup, Message::BulkMenu(None)).into()
+        crate::popover::popover(ic(Icon::Sort, if ko { "섹션으로 이동" } else { "Move to section" }, Some(Message::BulkMenu(if open { None } else { Some(0) }))), popup, Message::BulkMenu(None)).into()
     };
 
     // 프로젝트 추가 팝오버
@@ -69,7 +69,7 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
             }
             container(scrollable(col).height(Length::Shrink)).max_height(260.0).width(Length::Fixed(240.0)).style(widgets::menu_style(pal)).into()
         });
-        crate::popover::popover(ic(Icon::Clipboard, Some(Message::BulkMenu(if open { None } else { Some(1) }))), popup, Message::BulkMenu(None)).into()
+        crate::popover::popover(ic(Icon::Clipboard, if ko { "프로젝트에 추가" } else { "Add to project" }, Some(Message::BulkMenu(if open { None } else { Some(1) }))), popup, Message::BulkMenu(None)).into()
     };
 
     let assignee_btn: Element<Message> = {
@@ -86,12 +86,12 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
             .width(Length::Fixed(450.0));
             column![input, crate::pane::assignee_dropdown(app, p, "https://app.asana.com/0/home".into())].into()
         });
-        crate::popover::popover(ic(Icon::Person, Some(Message::BulkAssignee)), popup, Message::CloseAssigneePicker).into()
+        crate::popover::popover(ic(Icon::Person, if ko { "담당자 지정" } else { "Assign" }, Some(Message::BulkAssignee)), popup, Message::CloseAssigneePicker).into()
     };
 
     let due_btn: Element<Message> = {
         let open = app.due_picker.as_ref().filter(|p| p.anchor == crate::picker::Anchor::Bulk);
-        crate::popover::popover(ic(Icon::Calendar, Some(Message::BulkDue)), open.map(|p| crate::picker::view(app, p, None)), Message::CloseDuePicker).into()
+        crate::popover::popover(ic(Icon::Calendar, if ko { "마감일 지정" } else { "Set due date" }, Some(Message::BulkDue)), open.map(|p| crate::picker::view(app, p, None)), Message::CloseDuePicker).into()
     };
 
     // 더보기(일괄 완료 / 미완료)
@@ -117,7 +117,7 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
             .style(widgets::menu_style(pal))
             .into()
         });
-        crate::popover::popover(ic(Icon::More, Some(Message::BulkMenu(if open { None } else { Some(2) }))), popup, Message::BulkMenu(None)).into()
+        crate::popover::popover(ic(Icon::More, if ko { "더보기" } else { "More actions" }, Some(Message::BulkMenu(if open { None } else { Some(2) }))), popup, Message::BulkMenu(None)).into()
     };
 
     let bar = container(
@@ -128,9 +128,9 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
             proj_btn,
             assignee_btn,
             due_btn,
-            ic(Icon::Trash, Some(Message::DeleteSelected)),
+            ic(Icon::Trash, if ko { "선택한 작업 삭제" } else { "Delete selected" }, Some(Message::DeleteSelected)),
             more_btn,
-            ic(Icon::Close, Some(Message::ClearMulti)),
+            ic(Icon::Close, if ko { "선택 해제" } else { "Clear selection" }, Some(Message::ClearMulti)),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
