@@ -61,7 +61,7 @@ sh scripts/demo.sh
 
 ## 설치
 
-필요한 것: Go 1.27+, Rust 1.85+(edition 2024), Noto Color Emoji(댓글 반응). IBM Plex Sans KR 과 JetBrains Mono 는 바이너리에 내장되어 있습니다(SIL OFL 1.1).
+필요한 것: Go 1.22+, Rust 1.85+(edition 2024), Noto Color Emoji(댓글 반응). IBM Plex Sans KR 과 JetBrains Mono 는 바이너리에 내장되어 있습니다(SIL OFL 1.1).
 Arch Linux + Hyprland(Wayland)에서 만들고 시험했습니다.
 
 ```bash
@@ -74,7 +74,10 @@ asanad doctor                 # 토큰·API·소켓 점검
 
 ### 로그인
 
-Asana 에서 [개인 액세스 토큰](https://developers.asana.com/docs/personal-access-token)을 만든 뒤 다음 중 **하나**로 넣습니다(이 순서로 찾습니다).
+Asana 에서 [개인 액세스 토큰](https://developers.asana.com/docs/personal-access-token)을 만듭니다.
+토큰 없이 앱을 처음 실행하면 인앱 로그인 화면이 나타나며, 토큰을 붙여넣으면 유효성 확인 뒤 `~/.config/asana-desktop/token`(`0600`)에 안전하게 저장됩니다.
+
+직접 설정하려면 다음 중 **하나**로 넣을 수도 있습니다(이 순서로 찾습니다).
 
 1. 환경 변수 `ASANA_TOKEN`
 2. 파일 `~/.config/asana-desktop/token`

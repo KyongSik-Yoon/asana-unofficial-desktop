@@ -63,7 +63,7 @@ is sent anywhere. You can complete tasks, edit them and leave comments; everythi
 
 ## Install
 
-Requirements: Go 1.27+, Rust 1.85+ (edition 2024), and Noto Color Emoji (comment reactions). IBM Plex Sans KR and JetBrains Mono are embedded in the binary (SIL OFL 1.1).
+Requirements: Go 1.22+, Rust 1.85+ (edition 2024), and Noto Color Emoji (comment reactions). IBM Plex Sans KR and JetBrains Mono are embedded in the binary (SIL OFL 1.1).
 It is developed and tested on Arch Linux with Hyprland (Wayland).
 
 ```bash
@@ -76,8 +76,10 @@ Then start **Asana Unofficial** from your launcher, or run `asana-ui`. The app s
 
 ### Sign in
 
-Create a [personal access token](https://developers.asana.com/docs/personal-access-token) in Asana, then provide it in
-**one** of these ways (checked in this order):
+Create a [personal access token](https://developers.asana.com/docs/personal-access-token) in Asana.
+On first launch without a token, **Asana Unofficial** shows a sign-in screen where you can paste your token — it validates against Asana and saves it locally to `~/.config/asana-desktop/token` (`0600`).
+
+You can also provide a token manually in **one** of these ways (checked in this order):
 
 1. the `ASANA_TOKEN` environment variable
 2. the file `~/.config/asana-desktop/token`

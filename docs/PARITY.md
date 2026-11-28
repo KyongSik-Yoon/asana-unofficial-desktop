@@ -48,7 +48,7 @@ DOM 실측(getBoundingClientRect·getComputedStyle)과 스크린샷을 asana-ui 
 | 사이드바 폭·항목 높이 | 240px, 32px, radius 6 | 추정 | |
 | 사이드바 그룹 머리글 | chevron + 14px medium + "+" | 추정 | |
 | 본문 카드 | 흰 배경, radius 8, 1px nav-border, 우·하 8px 여백 | 추정 | |
-| 폰트 | IBM Plex Sans KR(라틴·한글, 내장), 고정폭 JetBrains Mono(내장) | 의도적으로 웹과 다름 — 사용자가 agent-world 와 같은 글꼴을 골랐고, 미설치 환경 폴백 튐을 막기 위해 바이너리에 직접 내장(SIL OFL 1.1). | |
+| 폰트 | IBM Plex Sans KR(라틴·한글, 내장), 고정폭 JetBrains Mono(내장) | 의도적으로 웹과 다름 — 한글·라틴 가독성과 미설치 환경 폴백 튐 방지를 위해 바이너리에 직접 내장(SIL OFL 1.1). | |
 | 색 | 맥 앱 CSS 토큰(라이트 :root, 다크 theme--darkMode) | 확정 | |
 
 ## 3. 맥 앱 단축키 (번들 main/index.js 메뉴 템플릿에서 추출, CmdOrCtrl → Ctrl)
