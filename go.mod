@@ -1,3 +1,3 @@
 module github.com/KyongSik-Yoon/asana-unofficial-desktop
 
-go 1.27.3
+go 1.22

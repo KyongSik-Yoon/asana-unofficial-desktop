@@ -5,7 +5,7 @@
 use iced::font::{Family, Weight};
 use iced::{Color, Font};
 
-/// 화면 글꼴: IBM Plex Sans KR(라틴·한글 한 벌, agent-world 와 같음), 고정폭: JetBrains Mono.
+/// 화면 글꼴: IBM Plex Sans KR(라틴·한글 한 벌, 바이너리 내장), 고정폭: JetBrains Mono.
 /// 둘 다 SIL OFL 1.1 오픈소스 글꼴을 바이너리에 내장해 시스템 글꼴 설치 여부와 무관하게 동일하게 그린다.
 pub const FONT_FAMILY: &str = "IBM Plex Sans KR";
 pub const MONO_FAMILY: &str = "JetBrains Mono";
