@@ -70,3 +70,28 @@ func TestWorkspaceFileAndSocket(t *testing.T) {
 		t.Fatal(SocketPath())
 	}
 }
+
+func TestTokenFilePermUnsafe(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+	if _, unsafe := TokenFilePermUnsafe(missing); unsafe {
+		t.Fatal("missing file should not be reported unsafe")
+	}
+	safe := filepath.Join(dir, "token-safe")
+	if err := os.WriteFile(safe, []byte("1/tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if perm, unsafe := TokenFilePermUnsafe(safe); unsafe || perm != 0o600 {
+		t.Fatalf("0600 file: perm=%o unsafe=%v", perm, unsafe)
+	}
+	wide := filepath.Join(dir, "token-wide")
+	if err := os.WriteFile(wide, []byte("1/tok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(wide, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if perm, unsafe := TokenFilePermUnsafe(wide); !unsafe || perm != 0o644 {
+		t.Fatalf("0644 file should be unsafe: perm=%o unsafe=%v", perm, unsafe)
+	}
+}

@@ -62,14 +62,30 @@ func LoadFile() File {
 	return f
 }
 
+// TokenFilePath returns the default token file path (~/.config/asana-desktop/token).
+func TokenFilePath() string {
+	return filepath.Join(Dir(), "token")
+}
+
+// TokenFilePermUnsafe reports whether path exists and grants any group/other permissions (mode & 0077 != 0).
+func TokenFilePermUnsafe(path string) (os.FileMode, bool) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0, false
+	}
+	perm := st.Mode().Perm()
+	return perm, perm&0o077 != 0
+}
+
 // ResolveToken returns the token and a human-readable source label (never the token itself in the label).
 func ResolveToken() (token, source string, err error) {
 	if t := strings.TrimSpace(os.Getenv("ASANA_TOKEN")); t != "" {
 		return t, "env ASANA_TOKEN", nil
 	}
-	if data, rerr := os.ReadFile(filepath.Join(Dir(), "token")); rerr == nil {
+	tf := TokenFilePath()
+	if data, rerr := os.ReadFile(tf); rerr == nil {
 		if t := strings.TrimSpace(string(data)); t != "" {
-			return t, "file " + filepath.Join(Dir(), "token"), nil
+			return t, "file " + tf, nil
 		}
 	}
 	if t, ok := claudeCredentialsToken(filepath.Join(home(), ".claude", ".credentials.json")); ok {

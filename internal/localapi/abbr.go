@@ -2,6 +2,7 @@ package localapi
 
 import (
 	"context"
+	"log"
 	"net/url"
 	"strings"
 	"sync"
@@ -135,7 +136,11 @@ func (s *Server) loadCustomTypeOptions(ctx context.Context, gids []string) typeO
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			defer func() { _ = recover() }()
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("asanad: customTypeOptions panic: %v", r)
+				}
+			}()
 			opts, err := s.customTypes.Get(ctx, gid, func(ctx context.Context) ([]CustomStatusOption, error) {
 				var ct struct {
 					StatusOptions []struct {
@@ -144,7 +149,7 @@ func (s *Server) loadCustomTypeOptions(ctx context.Context, gids []string) typeO
 						Color string `json:"color"`
 					} `json:"status_options"`
 				}
-				if err := s.ac.Get(ctx, "/custom_types/"+url.PathEscape(gid), url.Values{"opt_fields": {"status_options.gid,status_options.name,status_options.color"}}, &ct); err != nil {
+				if err := s.client().Get(ctx, "/custom_types/"+url.PathEscape(gid), url.Values{"opt_fields": {"status_options.gid,status_options.name,status_options.color"}}, &ct); err != nil {
 					return nil, err
 				}
 				names := make([]string, 0, len(ct.StatusOptions))

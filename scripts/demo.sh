@@ -5,7 +5,14 @@ set -e
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 daemon=
-trap '[ -n "$daemon" ] && kill $daemon 2>/dev/null; rm -rf "$tmp"' EXIT INT TERM
+cleanup() {
+  if [ -n "$daemon" ]; then
+    kill "$daemon" 2>/dev/null || true
+    wait "$daemon" 2>/dev/null || true
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT INT TERM
 real_config=${XDG_CONFIG_HOME:-$HOME/.config}
 export ASANA_DESKTOP_SOCKET="$tmp/demo.sock" XDG_CONFIG_HOME="$tmp/config" ASANA_UI_NO_SPAWN=1
 mkdir -p "$XDG_CONFIG_HOME"
@@ -17,5 +24,18 @@ ui=${ASANA_UI:-$root/ui/target/release/asana-ui}
 [ -x "$ui" ] || (cd "$root/ui" && cargo build --release)
 "$asanad" demo &
 daemon=$!
-for _ in $(seq 1 50); do [ -S "$ASANA_DESKTOP_SOCKET" ] && break; sleep 0.1; done
+for _ in $(seq 1 50); do
+  if [ -S "$ASANA_DESKTOP_SOCKET" ]; then
+    break
+  fi
+  if ! kill -0 "$daemon" 2>/dev/null; then
+    echo "demo.sh: asanad demo 가 소켓 생성 전에 종료되었습니다" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+if [ ! -S "$ASANA_DESKTOP_SOCKET" ]; then
+  echo "demo.sh: asanad demo 소켓($ASANA_DESKTOP_SOCKET) 대기 시간 초과" >&2
+  exit 1
+fi
 "$ui" "$@"

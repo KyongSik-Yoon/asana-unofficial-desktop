@@ -1,9 +1,11 @@
-// Command asanad is the Asana desktop daemon: it serves docs/IPC.md on a Unix socket.
+// Command asanad is the Asana Unofficial desktop daemon: it serves docs/IPC.md on a Unix socket.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -20,7 +22,10 @@ import (
 	"github.com/KyongSik-Yoon/asana-unofficial-desktop/internal/localapi"
 )
 
-const usage = `usage: asanad [serve | demo | doctor | service install | service uninstall]`
+// version can be overridden at build time via -ldflags "-X main.version=...".
+var version = "v0.2.0"
+
+const usage = `usage: asanad [serve | demo | doctor | version | service install | service uninstall]`
 
 func main() {
 	args := os.Args[1:]
@@ -36,6 +41,9 @@ func main() {
 		err = demo()
 	case "doctor":
 		err = doctor()
+	case "version", "-v", "--version":
+		fmt.Println("asanad", version)
+		return
 	case "service":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, usage)
@@ -76,6 +84,28 @@ func serve() error {
 	sock := config.SocketPath()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// SIGHUP 수신 시 토큰을 다시 읽어 무토큰 기동 후에도 재시작 없이 복구할 수 있게 한다(유휴 폴링 0).
+	sighup := make(chan os.Signal, 1)
+	signal.Notify(sighup, syscall.SIGHUP)
+	defer signal.Stop(sighup)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-sighup:
+				tok, src, rerr := config.ResolveToken()
+				if rerr != nil {
+					fmt.Fprintln(os.Stderr, "asanad: SIGHUP token reload failed:", rerr)
+					continue
+				}
+				srv.SetClient(asana.New(tok))
+				fmt.Fprintln(os.Stderr, "asanad: reloaded token from", src)
+			}
+		}
+	}()
+
 	fmt.Fprintln(os.Stderr, "asanad: listening on", sock)
 	return srv.Serve(ctx, sock)
 }
@@ -98,32 +128,89 @@ func demo() error {
 	return srv.Serve(ctx, sock)
 }
 
+type socketHealth struct {
+	listening     bool
+	ok            bool
+	authenticated bool
+	err           error
+}
+
+func probeSocketHealth(ctx context.Context, sock string) socketHealth {
+	c, err := net.DialTimeout("unix", sock, time.Second)
+	if err != nil {
+		return socketHealth{listening: false}
+	}
+	_ = c.Close()
+	hc := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", sock)
+			},
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/health", nil)
+	if err != nil {
+		return socketHealth{listening: true, err: err}
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return socketHealth{listening: true, err: err}
+	}
+	defer resp.Body.Close()
+	var body struct {
+		OK            bool `json:"ok"`
+		Authenticated bool `json:"authenticated"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body); err != nil {
+		return socketHealth{listening: true, err: err}
+	}
+	return socketHealth{listening: true, ok: body.OK, authenticated: body.Authenticated}
+}
+
 func doctor() error {
+	return runDoctor(os.Stdout, asana.DefaultBase)
+}
+
+func runDoctor(w io.Writer, apiBase string) error {
 	failed := false
+	tokenFile := config.TokenFilePath()
+	if perm, unsafe := config.TokenFilePermUnsafe(tokenFile); unsafe {
+		fmt.Fprintf(w, "WARN token file %s has permissions %04o (recommend chmod 600)\n", tokenFile, perm)
+	}
 	token, src, err := config.ResolveToken()
 	if err != nil {
-		fmt.Println("FAIL token:", err)
+		fmt.Fprintln(w, "FAIL token:", err)
 		failed = true
 	} else {
-		fmt.Println("ok   token found via", src)
+		fmt.Fprintln(w, "ok   token found via", src)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		var me struct {
 			Name string `json:"name"`
 		}
-		if err := asana.New(token).Get(ctx, "/users/me", map[string][]string{"opt_fields": {"name"}}, &me); err != nil {
-			fmt.Println("FAIL GET /users/me:", err)
+		if err := asana.NewWithBase(token, apiBase).Get(ctx, "/users/me", map[string][]string{"opt_fields": {"name"}}, &me); err != nil {
+			fmt.Fprintln(w, "FAIL GET /users/me:", err)
 			failed = true
 		} else {
-			fmt.Println("ok   GET /users/me as", me.Name)
+			fmt.Fprintln(w, "ok   GET /users/me as", me.Name)
 		}
 	}
 	sock := config.SocketPath()
-	if c, err := net.DialTimeout("unix", sock, time.Second); err == nil {
-		c.Close()
-		fmt.Println("ok   socket", sock, "(daemon running)")
-	} else {
-		fmt.Println("info socket", sock, "(no daemon listening)")
+	hctx, hcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer hcancel()
+	sh := probeSocketHealth(hctx, sock)
+	switch {
+	case !sh.listening:
+		fmt.Fprintln(w, "info socket", sock, "(no daemon listening)")
+	case sh.err != nil:
+		fmt.Fprintln(w, "WARN socket", sock, "(daemon listening, /health error:", sh.err, ")")
+	case sh.ok && sh.authenticated:
+		fmt.Fprintln(w, "ok   socket", sock, "(daemon running, authenticated)")
+	case sh.ok && !sh.authenticated:
+		fmt.Fprintln(w, "WARN socket", sock, "(daemon running, NOT authenticated — send SIGHUP or restart)")
+	default:
+		fmt.Fprintln(w, "WARN socket", sock, "(daemon unhealthy)")
 	}
 	if failed {
 		return fmt.Errorf("doctor found problems")
@@ -151,6 +238,26 @@ func systemctl(args ...string) error {
 	return nil
 }
 
+func renderServiceUnit(exe string) string {
+	return fmt.Sprintf(`[Unit]
+Description=Asana Unofficial desktop daemon (asanad)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%s serve
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
+`, exe)
+}
+
 func serviceInstall() error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -166,18 +273,7 @@ func serviceInstall() error {
 	if err != nil {
 		return err
 	}
-	unit := fmt.Sprintf(`[Unit]
-Description=Asana desktop daemon (asanad)
-
-[Service]
-Type=simple
-ExecStart=%s serve
-Restart=on-failure
-RestartSec=3
-
-[Install]
-WantedBy=default.target
-`, exe)
+	unit := renderServiceUnit(exe)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
@@ -188,10 +284,13 @@ WantedBy=default.target
 	if err := systemctl("daemon-reload"); err != nil {
 		return err
 	}
-	if err := systemctl("enable", "--now", "asanad.service"); err != nil {
+	if err := systemctl("enable", "asanad.service"); err != nil {
 		return err
 	}
-	fmt.Println("asanad.service enabled and started")
+	if err := systemctl("restart", "asanad.service"); err != nil {
+		return err
+	}
+	fmt.Println("asanad.service enabled and restarted")
 	return nil
 }
 

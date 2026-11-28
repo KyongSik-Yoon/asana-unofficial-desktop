@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -18,9 +20,10 @@ import (
 const DefaultBase = "https://app.asana.com/api/1.0"
 
 const (
-	pageLimit  = 100
-	maxRetries = 2
-	maxWait    = 30 * time.Second
+	pageLimit        = 100
+	maxRetries       = 2
+	maxWait          = 60 * time.Second
+	defaultRetryBase = 200 * time.Millisecond
 )
 
 // Error is an Asana API error carrying the HTTP status and first error message.
@@ -34,9 +37,10 @@ func (e *Error) Error() string { return fmt.Sprintf("asana: %d: %s", e.Status, e
 
 // Client talks to Asana with a PAT. Safe for concurrent use.
 type Client struct {
-	base  string
-	token string
-	hc    *http.Client
+	base      string
+	token     string
+	hc        *http.Client
+	retryBase time.Duration
 }
 
 // New creates a client against the production API.
@@ -44,6 +48,8 @@ func New(token string) *Client { return NewWithBase(token, DefaultBase) }
 
 // NewWithBase creates a client against a custom base URL (tests).
 func NewWithBase(token, base string) *Client {
+	trimmed := strings.TrimRight(base, "/")
+	baseURL, _ := url.Parse(trimmed)
 	tr := &http.Transport{
 		Proxy:               http.ProxyFromEnvironment,
 		MaxIdleConns:        16,
@@ -52,7 +58,21 @@ func NewWithBase(token, base string) *Client {
 		TLSHandshakeTimeout: 10 * time.Second,
 		ForceAttemptHTTP2:   true,
 	}
-	return &Client{base: strings.TrimRight(base, "/"), token: token, hc: &http.Client{Transport: tr, Timeout: 30 * time.Second}}
+	checkRedirect := func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if baseURL == nil || !strings.EqualFold(req.URL.Host, baseURL.Host) || !strings.EqualFold(req.URL.Scheme, baseURL.Scheme) {
+			req.Header.Del("Authorization")
+		}
+		return nil
+	}
+	return &Client{
+		base:      trimmed,
+		token:     token,
+		hc:        &http.Client{Transport: tr, Timeout: 30 * time.Second, CheckRedirect: checkRedirect},
+		retryBase: defaultRetryBase,
+	}
 }
 
 // Envelope is the raw Asana response envelope.
@@ -94,7 +114,7 @@ func (c *Client) Upload(ctx context.Context, path string, fields map[string]stri
 // open is called once per attempt (so 429 retries can re-read the file).
 func (c *Client) UploadStream(ctx context.Context, path string, fields map[string]string, fileName string, open func() (io.ReadCloser, error), out any) error {
 	u := c.base + path
-	uploadHC := &http.Client{Transport: c.hc.Transport, Timeout: 5 * time.Minute}
+	uploadHC := &http.Client{Transport: c.hc.Transport, Timeout: 5 * time.Minute, CheckRedirect: c.hc.CheckRedirect}
 	for attempt := 0; ; attempt++ {
 		f, err := open()
 		if err != nil {
@@ -103,7 +123,9 @@ func (c *Client) UploadStream(ctx context.Context, path string, fields map[strin
 		pr, pw := io.Pipe()
 		mw := multipart.NewWriter(pw)
 		ctype := mw.FormDataContentType()
+		done := make(chan struct{})
 		go func() {
+			defer close(done)
 			defer f.Close()
 			for k, v := range fields {
 				if err := mw.WriteField(k, v); err != nil {
@@ -125,6 +147,7 @@ func (c *Client) UploadStream(ctx context.Context, path string, fields map[strin
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, pr)
 		if err != nil {
 			_ = pr.Close()
+			<-done
 			return err
 		}
 		req.Header.Set("Authorization", "Bearer "+c.token)
@@ -133,6 +156,7 @@ func (c *Client) UploadStream(ctx context.Context, path string, fields map[strin
 		req.Header.Set("Content-Type", ctype)
 		resp, err := uploadHC.Do(req)
 		_ = pr.Close()
+		<-done
 		if err != nil {
 			return redact(err)
 		}
@@ -142,19 +166,10 @@ func (c *Client) UploadStream(ctx context.Context, path string, fields map[strin
 			return rerr
 		}
 		if resp.StatusCode == http.StatusTooManyRequests && attempt < maxRetries {
-			wait := time.Second
-			if s, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && s >= 0 {
-				wait = time.Duration(s) * time.Second
+			if err := sleepCtx(ctx, retryAfterDelay(resp.Header.Get("Retry-After"))); err != nil {
+				return err
 			}
-			if wait > maxWait {
-				wait = maxWait
-			}
-			select {
-			case <-time.After(wait):
-				continue
-			case <-ctx.Done():
-				return ctx.Err()
-			}
+			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
 			return parseError(resp.StatusCode, raw)
@@ -169,6 +184,69 @@ func (c *Client) UploadStream(ctx context.Context, path string, fields map[strin
 			}
 		}
 		return nil
+	}
+}
+
+func isTransientStatus(code int) bool {
+	return code == http.StatusBadGateway || code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
+}
+
+// retryAfterDelay parses Retry-After (integer seconds or HTTP-date), adds jitter when > 0, and caps at maxWait.
+func retryAfterDelay(header string) time.Duration {
+	h := strings.TrimSpace(header)
+	wait := time.Second
+	if h != "" {
+		if s, err := strconv.Atoi(h); err == nil && s >= 0 {
+			wait = time.Duration(s) * time.Second
+		} else if t, err := http.ParseTime(h); err == nil {
+			wait = time.Until(t)
+			if wait < 0 {
+				wait = 0
+			}
+		}
+	}
+	if wait > 0 {
+		jitterMax := wait / 5
+		if jitterMax < 50*time.Millisecond {
+			jitterMax = 50 * time.Millisecond
+		}
+		if jitterMax > 5*time.Second {
+			jitterMax = 5 * time.Second
+		}
+		wait += time.Duration(rand.Int64N(int64(jitterMax) + 1))
+	}
+	if wait > maxWait {
+		wait = maxWait
+	}
+	return wait
+}
+
+func (c *Client) transientDelay(attempt int) time.Duration {
+	base := c.retryBase
+	if base <= 0 {
+		base = defaultRetryBase
+	}
+	wait := base << attempt
+	if jitterMax := wait / 4; jitterMax > 0 {
+		wait += time.Duration(rand.Int64N(int64(jitterMax) + 1))
+	}
+	if wait > maxWait {
+		wait = maxWait
+	}
+	return wait
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -190,27 +268,40 @@ func (c *Client) do(ctx context.Context, method, u string, payload []byte, ctype
 		}
 		resp, err := c.hc.Do(req)
 		if err != nil {
+			if method == http.MethodGet && attempt < maxRetries && ctx.Err() == nil {
+				if serr := sleepCtx(ctx, c.transientDelay(attempt)); serr != nil {
+					return nil, serr
+				}
+				continue
+			}
 			return nil, redact(err)
 		}
 		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 		resp.Body.Close()
 		if rerr != nil {
+			if method == http.MethodGet && attempt < maxRetries && ctx.Err() == nil {
+				if serr := sleepCtx(ctx, c.transientDelay(attempt)); serr != nil {
+					return nil, serr
+				}
+				continue
+			}
 			return nil, rerr
 		}
 		if resp.StatusCode == http.StatusTooManyRequests && attempt < maxRetries {
-			wait := time.Second
-			if s, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && s >= 0 {
-				wait = time.Duration(s) * time.Second
+			if err := sleepCtx(ctx, retryAfterDelay(resp.Header.Get("Retry-After"))); err != nil {
+				return nil, err
 			}
-			if wait > maxWait {
-				wait = maxWait
+			continue
+		}
+		if method == http.MethodGet && isTransientStatus(resp.StatusCode) && attempt < maxRetries {
+			wait := c.transientDelay(attempt)
+			if resp.StatusCode == http.StatusServiceUnavailable && strings.TrimSpace(resp.Header.Get("Retry-After")) != "" {
+				wait = retryAfterDelay(resp.Header.Get("Retry-After"))
 			}
-			select {
-			case <-time.After(wait):
-				continue
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			if err := sleepCtx(ctx, wait); err != nil {
+				return nil, err
 			}
+			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
 			return nil, parseError(resp.StatusCode, raw)

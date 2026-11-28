@@ -137,7 +137,7 @@ func (s *Server) typeaheadGet(ctx context.Context, ws, typ, query string, count 
 }
 
 func (s *Server) typeaheadFetch(ctx context.Context, ws, resourceType, fields, query string, count int, out any) error {
-	return s.ac.Get(ctx, "/workspaces/"+url.PathEscape(ws)+"/typeahead", url.Values{
+	return s.client().Get(ctx, "/workspaces/"+url.PathEscape(ws)+"/typeahead", url.Values{
 		"resource_type": {resourceType}, "query": {query}, "count": {strconv.Itoa(count)}, "opt_fields": {fields}}, out)
 }
 

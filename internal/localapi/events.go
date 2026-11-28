@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"sort"
@@ -31,6 +32,7 @@ type hub struct {
 	clients    map[*sseClient]struct{}
 	cancel     context.CancelFunc
 	graceTimer *time.Timer
+	graceGen   uint64
 }
 
 func newHub(s *Server) *hub { return &hub{s: s, clients: map[*sseClient]struct{}{}} }
@@ -39,6 +41,7 @@ func (h *hub) add(c *sseClient) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.clients[c] = struct{}{}
+	h.graceGen++
 	if h.graceTimer != nil {
 		h.graceTimer.Stop()
 		h.graceTimer = nil
@@ -59,6 +62,7 @@ func (h *hub) remove(c *sseClient) {
 	}
 	grace := h.s.pollGrace
 	if grace <= 0 {
+		h.graceGen++
 		h.cancel()
 		h.cancel = nil
 		return
@@ -66,9 +70,14 @@ func (h *hub) remove(c *sseClient) {
 	if h.graceTimer != nil {
 		h.graceTimer.Stop()
 	}
+	h.graceGen++
+	gen := h.graceGen
 	h.graceTimer = time.AfterFunc(grace, func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
+		if h.graceGen != gen {
+			return
+		}
 		h.graceTimer = nil
 		if len(h.clients) == 0 && h.cancel != nil {
 			h.cancel()
@@ -80,6 +89,7 @@ func (h *hub) remove(c *sseClient) {
 func (h *hub) stop() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.graceGen++
 	if h.graceTimer != nil {
 		h.graceTimer.Stop()
 		h.graceTimer = nil
@@ -148,7 +158,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(200)
-	fmt.Fprint(w, ": connected\n\n")
+	if _, err := fmt.Fprint(w, ": connected\n\n"); err != nil {
+		return
+	}
 	fl.Flush()
 	hb := time.NewTicker(s.heartbeat) // exists only while this client is connected
 	defer hb.Stop()
@@ -159,10 +171,14 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		case <-s.quit:
 			return
 		case b := <-c.ch:
-			fmt.Fprintf(w, "event: changed\ndata: %s\n\n", b)
+			if _, err := fmt.Fprintf(w, "event: changed\ndata: %s\n\n", b); err != nil {
+				return
+			}
 			fl.Flush()
 		case <-hb.C:
-			fmt.Fprint(w, ": ping\n\n")
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
 			fl.Flush()
 		}
 	}
@@ -190,19 +206,25 @@ func (s *Server) change(resource, gid string) {
 }
 
 func safeCall(fn func()) {
-	defer func() { _ = recover() }()
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("asanad: poller panic: %v", r)
+		}
+	}()
 	fn()
+}
+
+type pollSigState struct {
+	inbox, myTasks         string
+	haveInbox, haveMyTasks bool
 }
 
 // poll runs while at least one SSE client is connected (ctx is cancelled after pollGrace with 0 clients).
 func (s *Server) poll(ctx context.Context) {
 	syncTokens := map[string]string{}
-	var sigs struct {
-		inbox, myTasks string
-		have           bool
-	}
+	var sigs pollSigState
 	safeCall(func() { s.pollEvents(ctx, syncTokens) })
-	safeCall(func() { s.pollSignatures(ctx, &sigs.inbox, &sigs.myTasks, &sigs.have) })
+	safeCall(func() { s.pollSignatures(ctx, &sigs) })
 
 	evT := time.NewTicker(s.eventsEvery)
 	defer evT.Stop()
@@ -217,12 +239,16 @@ func (s *Server) poll(ctx context.Context) {
 		case <-evT.C:
 			safeCall(func() { s.pollEvents(ctx, syncTokens) })
 		case <-sigT.C:
-			safeCall(func() { s.pollSignatures(ctx, &sigs.inbox, &sigs.myTasks, &sigs.have) })
+			safeCall(func() { s.pollSignatures(ctx, &sigs) })
 		}
 	}
 }
 
 func (s *Server) pollEvents(ctx context.Context, tokens map[string]string) {
+	ac := s.client()
+	if ac == nil {
+		return
+	}
 	watched := s.hub.watched()
 	live := map[string]bool{}
 	for _, w := range watched {
@@ -232,11 +258,14 @@ func (s *Server) pollEvents(ctx context.Context, tokens map[string]string) {
 		touched := map[string]bool{}
 		changed := false
 		for page := 0; page < 5; page++ {
-			q := url.Values{"resource": {w.gid}}
+			q := url.Values{
+				"resource":   {w.gid},
+				"opt_fields": {"resource.gid,resource.resource_type"},
+			}
 			if had {
 				q.Set("sync", tok)
 			}
-			env, err := s.ac.Do(ctx, http.MethodGet, "/events", q, nil)
+			env, err := ac.Do(ctx, http.MethodGet, "/events", q, nil)
 			var ae *asana.Error
 			switch {
 			case err == nil:
@@ -269,6 +298,9 @@ func (s *Server) pollEvents(ctx context.Context, tokens map[string]string) {
 				page = 5
 			default:
 				// transient failure (network, 429, 404): keep the token, try again next tick
+				if ctx.Err() == nil {
+					log.Printf("asanad: poll events (%s): %v", key, err)
+				}
 				page = 5
 			}
 		}
@@ -283,46 +315,59 @@ func (s *Server) pollEvents(ctx context.Context, tokens map[string]string) {
 	}
 }
 
-func (s *Server) pollSignatures(ctx context.Context, inboxSig, tasksSig *string, have *bool) {
-	ws, err := s.defaultWorkspace(ctx)
-	if err != nil {
+func (s *Server) pollSignatures(ctx context.Context, st *pollSigState) {
+	ac := s.client()
+	if ac == nil {
 		return
 	}
-	var ib, mt string
-	ibOK, mtOK := false, false
-	if ns, err := s.fetchInbox(ctx, ws); err == nil {
+	ws, err := s.defaultWorkspace(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("asanad: poll workspace: %v", err)
+		}
+		return
+	}
+	// 수신함 시그니처는 작업별 메타 보강 없이 gid·is_read 만 경량 조회한다.
+	type notifSig struct {
+		GID    string `json:"gid"`
+		IsRead bool   `json:"is_read"`
+	}
+	if ns, err := asana.GetAll[notifSig](ctx, ac, "/users/me/notifications", url.Values{
+		"workspace":  {ws},
+		"opt_fields": {"gid,is_read"},
+	}, 50); err == nil {
 		var sb strings.Builder
 		for _, n := range ns {
 			fmt.Fprintf(&sb, "%s:%t;", n.GID, n.IsRead)
 		}
-		ib, ibOK = sb.String(), true
+		ib := sb.String()
+		if st.haveInbox && ib != st.inbox {
+			s.change("inbox", "")
+		}
+		st.inbox = ib
+		st.haveInbox = true
+	} else if ctx.Err() == nil {
+		log.Printf("asanad: poll inbox signature: %v", err)
 	}
+
 	if list, err := s.userTaskListGID(ctx, ws); err == nil {
-		ts, err := asana.GetAll[aTask](ctx, s.ac, "/user_task_lists/"+list+"/tasks", url.Values{
+		ts, err := asana.GetAll[aTask](ctx, ac, "/user_task_lists/"+list+"/tasks", url.Values{
 			"completed_since": {"now"}, "opt_fields": {"gid,modified_at"}}, 100)
 		if err == nil {
 			var sb strings.Builder
 			for _, t := range ts {
 				fmt.Fprintf(&sb, "%s:%s;", t.GID, t.ModifiedAt)
 			}
-			mt, mtOK = sb.String(), true
+			mt := sb.String()
+			if st.haveMyTasks && mt != st.myTasks {
+				s.change("my-tasks", "")
+			}
+			st.myTasks = mt
+			st.haveMyTasks = true
+		} else if ctx.Err() == nil {
+			log.Printf("asanad: poll my-tasks signature: %v", err)
 		}
-	}
-	if *have {
-		if ibOK && ib != *inboxSig {
-			s.change("inbox", "")
-		}
-		if mtOK && mt != *tasksSig {
-			s.change("my-tasks", "")
-		}
-	}
-	if ibOK {
-		*inboxSig = ib
-	}
-	if mtOK {
-		*tasksSig = mt
-	}
-	if ibOK && mtOK {
-		*have = true
+	} else if ctx.Err() == nil {
+		log.Printf("asanad: poll user_task_list: %v", err)
 	}
 }

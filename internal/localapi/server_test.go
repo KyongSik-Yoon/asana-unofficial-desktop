@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -244,7 +245,7 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 		f.mu.Lock()
 		f.dupBody = string(b)
 		f.mu.Unlock()
-		if r.URL.Query().Get("opt_fields") != "status,new_task.gid" {
+		if r.URL.Query().Get("opt_fields") != "gid,status,new_task.gid" {
 			t.Errorf("duplicate opt_fields: %q", r.URL.RawQuery)
 		}
 		data(w, `{"gid":"j1","status":"not_started","new_task":null}`)
@@ -2744,22 +2745,512 @@ func TestImportProjectCSV(t *testing.T) {
 	if _, hasDue := t2["due_on"]; hasDue {
 		t.Fatalf("invalid due_on should be ignored: %+v", t2)
 	}
-	if len(addedToSec) != 2 {
-		t.Fatalf("addedToSec = %+v", addedToSec)
+	// 섹션이 있는 CSV 행은 addTask 재호출 대신 POST /tasks 의 memberships 로 한 번에 배치된다.
+	if len(addedToSec) != 0 {
+		t.Fatalf("expected 0 addTask calls (memberships used directly), got %+v", addedToSec)
 	}
-	secSet := map[string]bool{}
-	for _, entry := range addedToSec {
-		secSet[strings.SplitN(entry, ":", 2)[0]] = true
+	checkMembership := func(task map[string]any, wantSec string) {
+		ms, ok := task["memberships"].([]any)
+		if !ok || len(ms) != 1 {
+			t.Fatalf("expected memberships on task %+v", task)
+		}
+		m := ms[0].(map[string]any)
+		if m["project"] != "p1" || m["section"] != wantSec {
+			t.Fatalf("membership = %+v, want project=p1 section=%s", m, wantSec)
+		}
 	}
-	if !secSet["s1"] || !secSet["s_new"] {
-		t.Fatalf("addedToSec = %+v", addedToSec)
-	}
+	checkMembership(t1, "s1")
+	checkMembership(t2, "s_new")
 	mu.Unlock()
 
 	// 캐시 무효화 확인
 	_ = call("GET", "/v1/projects/p1", "")
 	if atomic.LoadInt32(&projHits) != 2 {
 		t.Fatalf("expected project cache invalidation, projHits=%d", projHits)
+	}
+}
+
+func TestTTLMapBoundsAndInlinePrune(t *testing.T) {
+	c := newTTLMap[int](40*time.Millisecond, 3)
+	c.Put("a", 1)
+	c.Put("b", 2)
+	c.Put("c", 3)
+	c.Put("d", 4) // 상한 3 초과 → 가장 오래된 "a" 축출
+	if _, ok := c.Peek("a"); ok {
+		t.Fatal("oldest entry 'a' should have been evicted")
+	}
+	if v, ok := c.Peek("d"); !ok || v != 4 {
+		t.Fatalf("expected 'd'=4, got %d %v", v, ok)
+	}
+	time.Sleep(55 * time.Millisecond)
+	// 만료 후 Get/Put 시 백그라운드 고루틴 없이 인라인 정리
+	c.Put("e", 5)
+	c.mu.Lock()
+	n := len(c.m)
+	c.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("expected expired entries pruned inline, len=%d", n)
+	}
+}
+
+func TestPollSignaturesLightweightAndIndependent(t *testing.T) {
+	var notifOptFields string
+	var taskMetaCalls int32
+	var inboxFail atomic.Bool
+	var modVer atomic.Int32
+	modVer.Store(1)
+	var mu sync.Mutex
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/users/me":
+			_, _ = w.Write([]byte(`{"data":{"gid":"u1","name":"Me","workspaces":[{"gid":"w1","name":"W"}]}}`))
+		case "/users/me/user_task_list":
+			_, _ = w.Write([]byte(`{"data":{"gid":"L1"}}`))
+		case "/users/me/notifications":
+			mu.Lock()
+			notifOptFields = r.URL.Query().Get("opt_fields")
+			mu.Unlock()
+			if inboxFail.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"errors":[{"message":"boom"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"gid":"n1","is_read":false}]}`))
+		case "/user_task_lists/L1/tasks":
+			_, _ = w.Write([]byte(fmt.Sprintf(`{"data":[{"gid":"t1","modified_at":"m%d"}]}`, modVer.Load())))
+		case "/tasks/t1":
+			atomic.AddInt32(&taskMetaCalls, 1)
+			_, _ = w.Write([]byte(`{"data":{"gid":"t1"}}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer up.Close()
+
+	s := New(asana.NewWithBase("t", up.URL), "w1")
+	c := &sseClient{ch: make(chan []byte, 8)}
+	s.hub.mu.Lock()
+	s.hub.clients[c] = struct{}{}
+	s.hub.mu.Unlock()
+	defer func() {
+		s.hub.mu.Lock()
+		delete(s.hub.clients, c)
+		s.hub.mu.Unlock()
+	}()
+
+	// 수신함이 계속 실패해도 my-tasks 기준선은 독립적으로 수립되어 변경을 감지해야 한다.
+	inboxFail.Store(true)
+	var st pollSigState
+	s.pollSignatures(context.Background(), &st)
+	if !st.haveMyTasks || st.haveInbox {
+		t.Fatalf("unexpected sig state: %+v", st)
+	}
+	modVer.Store(2)
+	s.pollSignatures(context.Background(), &st)
+	select {
+	case msg := <-c.ch:
+		if !strings.Contains(string(msg), `"my-tasks"`) {
+			t.Fatalf("expected my-tasks event, got %s", msg)
+		}
+	default:
+		t.Fatal("expected my-tasks change event even when inbox failed")
+	}
+
+	// 수신함 정상 조회 시 경량 opt_fields 만 쓰고 개별 /tasks/{gid} 메타 조회는 하지 않는다.
+	inboxFail.Store(false)
+	s.pollSignatures(context.Background(), &st)
+	mu.Lock()
+	gotOpt := notifOptFields
+	mu.Unlock()
+	if gotOpt != "gid,is_read" {
+		t.Fatalf("expected lightweight opt_fields gid,is_read, got %q", gotOpt)
+	}
+	if atomic.LoadInt32(&taskMetaCalls) != 0 {
+		t.Fatalf("pollSignatures should not fetch per-task metadata, got %d calls", taskMetaCalls)
+	}
+}
+
+func TestOpenRegularFileRejectsFIFOWithoutBlocking(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "pipe.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("mkfifo unavailable: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		f, _, err := openRegularFile(fifo, maxUploadBytes)
+		if f != nil {
+			f.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected FIFO to be rejected as non-regular")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("openRegularFile blocked on FIFO")
+	}
+}
+
+func TestAttachmentFileChunkedStreamingAndHeaderEncoding(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"gid":"a_kr","name":"보고서\r\n\t최종.pdf","host":"asana","download_url":"https://app.asana.com/0/chunk","view_url":"https://app.asana.com/0/chunk"}}`))
+	}))
+	defer up.Close()
+
+	s := New(asana.NewWithBase("t", up.URL), "")
+	payload := strings.Repeat("chunked-data-", 100)
+	s.imgClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		h := make(http.Header)
+		h.Set("Content-Type", "application/pdf")
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			ContentLength: -1, // chunked / unknown length
+			Header:        h,
+			Body:          io.NopCloser(strings.NewReader(payload)),
+		}, nil
+	})}
+
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/attachments/a_kr/file", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != payload {
+		t.Fatalf("chunked payload mismatch: len=%d want=%d", rec.Body.Len(), len(payload))
+	}
+	if rec.Header().Get("Content-Length") != "" {
+		t.Fatalf("chunked response should stream without buffering Content-Length, got %q", rec.Header().Get("Content-Length"))
+	}
+	if got := rec.Header().Get("X-Attachment-Name"); got != "보고서최종.pdf" {
+		t.Fatalf("X-Attachment-Name = %q, want control chars stripped", got)
+	}
+	cd := rec.Header().Get("Content-Disposition")
+	if !strings.Contains(cd, "filename*=UTF-8''"+url.PathEscape("보고서최종.pdf")) {
+		t.Fatalf("Content-Disposition missing RFC 5987 encoding: %q", cd)
+	}
+}
+
+func TestCacheInvalidationRefinementsAndDefaultCustomType(t *testing.T) {
+	var overviewHits, inboxHits, teamHits, sidebarHits, projectsHits, taskHits, customizeHits, myTasksHits, profileHits, jobPolls int32
+	var failAddCF atomic.Bool
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/users/me":
+			_, _ = w.Write([]byte(`{"data":{"gid":"u1","name":"Me","workspaces":[{"gid":"w1","name":"W"}]}}`))
+		case r.Method == "GET" && r.URL.Path == "/users/me/user_task_list":
+			_, _ = w.Write([]byte(`{"data":{"gid":"L1"}}`))
+		case r.Method == "GET" && r.URL.Path == "/projects/L1/sections":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == "GET" && r.URL.Path == "/user_task_lists/L1/tasks":
+			atomic.AddInt32(&myTasksHits, 1)
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == "GET" && r.URL.Path == "/projects/p1":
+			if strings.Contains(r.URL.Query().Get("opt_fields"), "project_brief") {
+				atomic.AddInt32(&overviewHits, 1)
+			}
+			_, _ = w.Write([]byte(`{"data":{"gid":"p1","name":"P1"}}`))
+		case r.Method == "GET" && r.URL.Path == "/status_updates":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == "GET" && r.URL.Path == "/projects/p1/sections":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == "GET" && r.URL.Path == "/projects/p1/tasks":
+			// 동률(각 1건): GID 오름차순으로 "ct_a" 가 항상 선택되어야 한다.
+			_, _ = w.Write([]byte(`{"data":[{"gid":"t1","name":"A","custom_type":{"gid":"ct_b","name":"Beta"}},{"gid":"t2","name":"B","custom_type":{"gid":"ct_a","name":"Alpha"}}]}`))
+		case r.Method == "GET" && r.URL.Path == "/users/me/notifications":
+			atomic.AddInt32(&inboxHits, 1)
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == "GET" && r.URL.Path == "/teams/tm1":
+			atomic.AddInt32(&teamHits, 1)
+			_, _ = w.Write([]byte(`{"data":{"gid":"tm1","name":"T"}}`))
+		case r.Method == "GET" && (r.URL.Path == "/teams/tm1/users" || r.URL.Path == "/teams/tm1/projects"):
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == "GET" && r.URL.Path == "/users/me/favorites":
+			atomic.AddInt32(&sidebarHits, 1)
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == "GET" && r.URL.Path == "/users/me/teams":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == "GET" && r.URL.Path == "/portfolios":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == "GET" && r.URL.Path == "/projects":
+			atomic.AddInt32(&projectsHits, 1)
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == "GET" && r.URL.Path == "/tasks/t1":
+			atomic.AddInt32(&taskHits, 1)
+			_, _ = w.Write([]byte(`{"data":{"gid":"t1","name":"A"}}`))
+		case r.Method == "GET" && (r.URL.Path == "/tasks/t1/subtasks" || r.URL.Path == "/tasks/t1/stories" || r.URL.Path == "/attachments"):
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == "PUT" && r.URL.Path == "/tasks/t1":
+			_, _ = w.Write([]byte(`{"data":{"gid":"t1"}}`))
+		case r.Method == "PUT" && r.URL.Path == "/stories/st1":
+			_, _ = w.Write([]byte(`{"data":{"gid":"st1","text":"ok"}}`))
+		case r.Method == "POST" && r.URL.Path == "/status_updates":
+			_, _ = w.Write([]byte(`{"data":{"gid":"su1"}}`))
+		case r.Method == "POST" && r.URL.Path == "/projects/p1/addMembers":
+			_, _ = w.Write([]byte(`{"data":{"gid":"p1"}}`))
+		case r.Method == "GET" && r.URL.Path == "/task_templates":
+			atomic.AddInt32(&customizeHits, 1)
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == "GET" && r.URL.Path == "/workspaces/w1/custom_fields":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == "POST" && r.URL.Path == "/custom_fields":
+			_, _ = w.Write([]byte(`{"data":{"gid":"cf_created"}}`))
+		case r.Method == "POST" && r.URL.Path == "/projects/p1/addCustomFieldSetting":
+			if failAddCF.Load() {
+				w.WriteHeader(500)
+				_, _ = w.Write([]byte(`{"errors":[{"message":"attach failed"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":{"gid":"cfs1"}}`))
+		case r.Method == "GET" && r.URL.Path == "/users/u2":
+			atomic.AddInt32(&profileHits, 1)
+			_, _ = w.Write([]byte(`{"data":{"gid":"u2","name":"U2"}}`))
+		case r.Method == "GET" && (r.URL.Path == "/users/u2/teams" || r.URL.Path == "/tasks"):
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == "POST" && r.URL.Path == "/projects/p1/duplicate":
+			// 이미 succeeded 로 돌아오면 /jobs 폴링을 생략해야 한다.
+			_, _ = w.Write([]byte(`{"data":{"gid":"j_done","status":"succeeded","new_project":{"gid":"p_dup"}}}`))
+		case r.Method == "GET" && r.URL.Path == "/jobs/j_done":
+			atomic.AddInt32(&jobPolls, 1)
+			_, _ = w.Write([]byte(`{"data":{"gid":"j_done","status":"succeeded","new_project":{"gid":"p_dup"}}}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer up.Close()
+
+	s := New(asana.NewWithBase("t", up.URL), "w1")
+	h := s.Handler()
+	call := func(m, p, b string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(m, p, strings.NewReader(b)))
+		return rec
+	}
+
+	// 1. DefaultCustomType 동률 시 GID 오름차순("ct_a") 결정적 선택
+	for i := 0; i < 10; i++ {
+		rec := call("GET", "/v1/projects/p1?refresh=1", "")
+		var pv ProjectView
+		_ = json.Unmarshal(rec.Body.Bytes(), &pv)
+		if pv.DefaultCustomType == nil || pv.DefaultCustomType.GID != "ct_a" {
+			t.Fatalf("want deterministic ct_a, got %+v", pv.DefaultCustomType)
+		}
+	}
+
+	// 2. 태스크 PATCH 시 projectOverview 는 불필요하게 무효화되지 않는다.
+	_ = call("GET", "/v1/projects/p1/overview", "")
+	_ = call("PATCH", "/v1/tasks/t1", `{"completed":true}`)
+	_ = call("GET", "/v1/projects/p1/overview", "")
+	if atomic.LoadInt32(&overviewHits) != 1 {
+		t.Fatalf("task mutation should not invalidate projectOverview, hits=%d", overviewHits)
+	}
+
+	// 3. invalidateStory → inbox 무효화
+	_ = call("GET", "/v1/inbox?workspace=w1", "")
+	_ = call("PATCH", "/v1/stories/st1?task=t1", `{"liked":true}`)
+	_ = call("GET", "/v1/inbox?workspace=w1", "")
+	if atomic.LoadInt32(&inboxHits) != 2 {
+		t.Fatalf("story patch should invalidate inbox, hits=%d", inboxHits)
+	}
+
+	// 4. handleProjectStatus → teamDetail 무효화
+	_ = call("GET", "/v1/teams/tm1", "")
+	_ = call("POST", "/v1/projects/p1/status", `{"status_type":"on_track","title":"Good"}`)
+	_ = call("GET", "/v1/teams/tm1", "")
+	if atomic.LoadInt32(&teamHits) != 2 {
+		t.Fatalf("project status should invalidate teamDetail, hits=%d", teamHits)
+	}
+
+	// 5. handleProjectMember → sidebar & projects 무효화
+	_ = call("GET", "/v1/sidebar?workspace=w1", "")
+	_ = call("GET", "/v1/projects?workspace=w1", "")
+	_ = call("POST", "/v1/projects/p1/members", `{"gid":"u2"}`)
+	_ = call("GET", "/v1/sidebar?workspace=w1", "")
+	_ = call("GET", "/v1/projects?workspace=w1", "")
+	if atomic.LoadInt32(&sidebarHits) != 2 || atomic.LoadInt32(&projectsHits) != 2 {
+		t.Fatalf("project member should invalidate sidebar/projects: %d/%d", sidebarHits, projectsHits)
+	}
+
+	// 6. handleProjectAddCustomField: POST /custom_fields 성공 후 addCustomFieldSetting 실패 시 projectCustomize 무효화, 성공 시 task 무효화
+	_ = call("GET", "/v1/projects/p1/customize?workspace=w1", "")
+	failAddCF.Store(true)
+	if rec := call("POST", "/v1/projects/p1/custom-fields", `{"name":"Size","type":"number"}`); rec.Code != 500 {
+		t.Fatalf("expected 500 on attach failure, got %d", rec.Code)
+	}
+	_ = call("GET", "/v1/projects/p1/customize?workspace=w1", "")
+	if atomic.LoadInt32(&customizeHits) != 2 {
+		t.Fatalf("created custom field must invalidate projectCustomize even if attach fails, hits=%d", customizeHits)
+	}
+	failAddCF.Store(false)
+	tBefore := atomic.LoadInt32(&taskHits)
+	_ = call("GET", "/v1/tasks/t1", "")
+	_ = call("POST", "/v1/projects/p1/custom-fields", `{"custom_field_gid":"cf_created"}`)
+	_ = call("GET", "/v1/tasks/t1", "")
+	if atomic.LoadInt32(&taskHits) <= tBefore+1 {
+		t.Fatalf("addCustomField should invalidate task cache, before=%d after=%d", tBefore, taskHits)
+	}
+
+	// 7. handleProjectJob duplicate: 이미 succeeded 면 폴링 생략 + myTasks/userProfile 무효화
+	_ = call("GET", "/v1/my-tasks?workspace=w1", "")
+	_ = call("GET", "/v1/users/u2?workspace=w1", "")
+	rec := call("POST", "/v1/projects/p1/duplicate", `{"name":"Dup"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"gid":"p_dup"`) {
+		t.Fatalf("project duplicate: %d %s", rec.Code, rec.Body.String())
+	}
+	if atomic.LoadInt32(&jobPolls) != 0 {
+		t.Fatalf("already-succeeded project duplicate should skip job polling, polls=%d", jobPolls)
+	}
+	_ = call("GET", "/v1/my-tasks?workspace=w1", "")
+	_ = call("GET", "/v1/users/u2?workspace=w1", "")
+	if atomic.LoadInt32(&myTasksHits) != 2 || atomic.LoadInt32(&profileHits) != 2 {
+		t.Fatalf("project duplicate should invalidate myTasks/userProfile: %d/%d", myTasksHits, profileHits)
+	}
+}
+
+func TestPartialFailureDoesNotPoisonCache(t *testing.T) {
+	var favFail atomic.Bool
+	var favHits int32
+	var tasks500 atomic.Bool
+	favFail.Store(true)
+	tasks500.Store(true)
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/portfolios":
+			_, _ = w.Write([]byte(`{"data":[{"gid":"pf1","name":"Owned"}]}`))
+		case "/users/me/favorites":
+			atomic.AddInt32(&favHits, 1)
+			if favFail.Load() {
+				w.WriteHeader(500)
+				_, _ = w.Write([]byte(`{"errors":[{"message":"tmp"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"gid":"pf2","name":"Fav"}]}`))
+		case "/users/u2":
+			_, _ = w.Write([]byte(`{"data":{"gid":"u2","name":"U2"}}`))
+		case "/users/u2/teams":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case "/tasks":
+			if tasks500.Load() {
+				w.WriteHeader(500)
+				_, _ = w.Write([]byte(`{"errors":[{"message":"upstream 500"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"gid":"t1","name":"Work"}]}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer up.Close()
+
+	s := New(asana.NewWithBase("t", up.URL), "w1")
+	h := s.Handler()
+
+	// 1. favorites 가 500 이면 owned 를 반환하되 캐시하지 않으므로 다음 호출에서 즉시 재시도한다.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/portfolios?workspace=w1", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Owned") {
+		t.Fatalf("first portfolios: %d %s", rec.Code, rec.Body.String())
+	}
+	favFail.Store(false)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/portfolios?workspace=w1", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Fav") || atomic.LoadInt32(&favHits) != 2 {
+		t.Fatalf("partial portfolios must not be cached: code=%d body=%s favHits=%d", rec.Code, rec.Body.String(), favHits)
+	}
+
+	// 2. userProfile 에서 /tasks 가 500 이면 빈 배열로 삼키지 않고 500 오류를 반환한다.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/users/u2?workspace=w1", nil))
+	if rec.Code != 500 {
+		t.Fatalf("userProfile 500 on tasks should not be swallowed, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCountsUsesInlineImgRegexOnly(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/batch" {
+			// <a data-asana-gid="9001"> 는 링크 멘션이므로 첨부 9001 을 인라인 이미지로 오인하면 안 된다.
+			_, _ = io.WriteString(w, `{"data":[
+				{"status_code":200,"body":{"data":{"html_notes":"<body><a data-asana-gid=\"9001\">link</a><img data-asana-gid=\"9002\"/></body>"}}},
+				{"status_code":200,"body":{"data":[]}},
+				{"status_code":200,"body":{"data":[{"gid":"9001","name":"doc.pdf"},{"gid":"9002","name":"pic.png"}]}},
+				{"status_code":200,"body":{"data":[]}}]}`)
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer up.Close()
+	s := New(asana.NewWithBase("t", up.URL), "w1")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/counts?gids=t1", nil))
+	var got map[string]Counts
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if got["t1"].Attachments != 1 {
+		t.Fatalf("expected 1 non-inline attachment (9001), got %+v", got["t1"])
+	}
+}
+
+func TestSetClientReloadsAndClearsCache(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"gid":"u1","name":"Reloaded","workspaces":[{"gid":"w1","name":"W"}]}}`))
+	}))
+	defer up.Close()
+
+	s := New(nil, "")
+	h := s.Handler()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/me", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("want 401 before SetClient, got %d", rec.Code)
+	}
+	s.SetClient(asana.NewWithBase("tok", up.URL))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/me", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Reloaded") {
+		t.Fatalf("want 200 after SetClient, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGetSidebarEarlyStopAt100Projects(t *testing.T) {
+	var teamCalls int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/users/me/favorites" || r.URL.Path == "/portfolios":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.URL.Path == "/users/me/teams":
+			var ts []string
+			for i := 0; i < 20; i++ {
+				ts = append(ts, fmt.Sprintf(`{"gid":"tm%d","name":"T%d"}`, i, i))
+			}
+			_, _ = w.Write([]byte(`{"data":[` + strings.Join(ts, ",") + `]}`))
+		case strings.HasPrefix(r.URL.Path, "/teams/") && strings.HasSuffix(r.URL.Path, "/projects"):
+			atomic.AddInt32(&teamCalls, 1)
+			var ps []string
+			for i := 0; i < 100; i++ {
+				ps = append(ps, fmt.Sprintf(`{"gid":"p%d","name":"P%d"}`, i, i))
+			}
+			_, _ = w.Write([]byte(`{"data":[` + strings.Join(ps, ",") + `]}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer up.Close()
+
+	s := New(asana.NewWithBase("t", up.URL), "w1")
+	sb, err := s.getSidebar(context.Background(), "w1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sb.Projects) != 100 {
+		t.Fatalf("expected 100 projects, got %d", len(sb.Projects))
+	}
+	if calls := atomic.LoadInt32(&teamCalls); calls >= 20 {
+		t.Fatalf("expected early stop before fetching all 20 teams, got %d calls", calls)
 	}
 }
 

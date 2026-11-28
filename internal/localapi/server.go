@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,6 +18,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/KyongSik-Yoon/asana-unofficial-desktop/internal/asana"
@@ -94,12 +97,12 @@ type inboxTaskMeta struct {
 
 // Server implements the IPC contract.
 type Server struct {
-	ac              *asana.Client // nil when no token was found
-	workspace       string        // preferred workspace gid from config ("" = first)
-	me              *ttlMap[*Me]
-	sidebar         *ttlMap[*Sidebar]
-	myTasks         *ttlMap[*MyTasks]
-	projects        *ttlMap[[]ProjectSummary]
+	acPtr            atomic.Pointer[asana.Client] // nil when no token was found
+	workspace        string                       // preferred workspace gid from config ("" = first)
+	me               *ttlMap[*Me]
+	sidebar          *ttlMap[*Sidebar]
+	myTasks          *ttlMap[*MyTasks]
+	projects         *ttlMap[[]ProjectSummary]
 	project          *ttlMap[*ProjectView]
 	projectOverview  *ttlMap[*ProjectOverview]
 	projectCustomize *ttlMap[*ProjectCustomize]
@@ -114,23 +117,56 @@ type Server struct {
 	// taskMeta: 수신함 카드 위 프로젝트·상태·완료 정보(알림은 work_objects 상세를 비워 준다)
 	taskMeta *ttlMap[inboxTaskMeta]
 	// counts: 목록 행의 댓글·첨부·미완료 하위 작업 수·커버 이미지(작업별 10분 캐시)
-	counts      *ttlMap[Counts]
-	typeahead   *ttlMap[*Typeahead]
-	listGIDs    *ttlMap[string]
-	customTypes *ttlMap[[]CustomStatusOption]
-	images      *imageCache
-	imgSF       singleflightGroup[cachedImage]
-	imgClient   *http.Client
-	attClient   *http.Client
-	hub         *hub
-	quit        chan struct{}
-	quitOnce    sync.Once
-	eventsEvery time.Duration
-	sigEvery    time.Duration
-	heartbeat   time.Duration
-	pollGrace   time.Duration // grace window before cancelling poll on 0 SSE clients
-	dupTimeout  time.Duration // max wait for a duplicate-task job
-	dupBackoff  time.Duration // first job poll interval (grows x1.5 up to dupBackoffMax)
+	counts         *ttlMap[Counts]
+	typeahead      *ttlMap[*Typeahead]
+	listGIDs       *ttlMap[string]
+	customTypes    *ttlMap[[]CustomStatusOption]
+	images         *imageCache
+	imgSF          singleflightGroup[cachedImage]
+	imgClient      *http.Client
+	hub            *hub
+	quit           chan struct{}
+	quitOnce       sync.Once
+	eventsEvery    time.Duration
+	sigEvery       time.Duration
+	heartbeat      time.Duration
+	pollGrace      time.Duration // grace window before cancelling poll on 0 SSE clients
+	dupTimeout     time.Duration // max wait for a duplicate-task job
+	projJobTimeout time.Duration // max wait for a project duplicate/template job
+	dupBackoff     time.Duration // first job poll interval (grows x1.5 up to dupBackoffMax)
+}
+
+func (s *Server) client() *asana.Client {
+	return s.acPtr.Load()
+}
+
+// SetClient atomically replaces the Asana API client (e.g. on SIGHUP token reload) and clears all caches.
+func (s *Server) SetClient(ac *asana.Client) {
+	s.acPtr.Store(ac)
+	s.invalidateAllCaches()
+}
+
+func (s *Server) invalidateAllCaches() {
+	s.me.InvalidateAll()
+	s.sidebar.InvalidateAll()
+	s.myTasks.InvalidateAll()
+	s.projects.InvalidateAll()
+	s.project.InvalidateAll()
+	s.projectOverview.InvalidateAll()
+	s.projectCustomize.InvalidateAll()
+	s.portfolios.InvalidateAll()
+	s.portfolioDetail.InvalidateAll()
+	s.teamDetail.InvalidateAll()
+	s.userProfile.InvalidateAll()
+	s.task.InvalidateAll()
+	s.inbox.InvalidateAll()
+	s.assigned.InvalidateAll()
+	s.search.InvalidateAll()
+	s.taskMeta.InvalidateAll()
+	s.counts.InvalidateAll()
+	s.typeahead.InvalidateAll()
+	s.listGIDs.InvalidateAll()
+	s.customTypes.InvalidateAll()
 }
 
 type cachedImage struct {
@@ -151,27 +187,27 @@ func checkAllowedRedirect(req *http.Request, via []*http.Request) error {
 // New builds a Server. ac may be nil (unauthenticated: /health works, /v1 returns 401).
 func New(ac *asana.Client, workspaceGID string) *Server {
 	s := &Server{
-		ac: ac, workspace: workspaceGID,
-		me:               newTTLMap[*Me](10 * time.Minute),
-		sidebar:          newTTLMap[*Sidebar](5 * time.Minute),
-		myTasks:          newTTLMap[*MyTasks](30 * time.Second),
-		projects:         newTTLMap[[]ProjectSummary](60 * time.Second),
-		project:          newTTLMap[*ProjectView](30 * time.Second),
-		projectOverview:  newTTLMap[*ProjectOverview](60 * time.Second),
-		projectCustomize: newTTLMap[*ProjectCustomize](60 * time.Second),
-		portfolios:       newTTLMap[[]PortfolioRef](60 * time.Second),
-		portfolioDetail:  newTTLMap[*PortfolioDetail](60 * time.Second),
-		teamDetail:       newTTLMap[*TeamDetail](60 * time.Second),
-		userProfile:      newTTLMap[*UserProfile](60 * time.Second),
-		task:             newTTLMap[*TaskDetail](15 * time.Second),
-		assigned:         newTTLMap[[]TaskRow](60 * time.Second),
-		search:           newTTLMap[[]TaskRow](30 * time.Second),
-		taskMeta:         newTTLMap[inboxTaskMeta](10 * time.Minute),
-		counts:           newTTLMap[Counts](10 * time.Minute),
-		inbox:            newTTLMap[[]Notification](30 * time.Second),
-		typeahead:        newTTLMap[*Typeahead](typeaheadTTL),
-		listGIDs:         newTTLMap[string](10 * time.Minute),
-		customTypes:      newTTLMap[[]CustomStatusOption](customTypeTTL),
+		workspace:        workspaceGID,
+		me:               newTTLMap[*Me](10*time.Minute, 16),
+		sidebar:          newTTLMap[*Sidebar](5*time.Minute, 32),
+		myTasks:          newTTLMap[*MyTasks](30*time.Second, 64),
+		projects:         newTTLMap[[]ProjectSummary](60*time.Second, 64),
+		project:          newTTLMap[*ProjectView](30*time.Second, 256),
+		projectOverview:  newTTLMap[*ProjectOverview](60*time.Second, 256),
+		projectCustomize: newTTLMap[*ProjectCustomize](60*time.Second, 256),
+		portfolios:       newTTLMap[[]PortfolioRef](60*time.Second, 64),
+		portfolioDetail:  newTTLMap[*PortfolioDetail](60*time.Second, 256),
+		teamDetail:       newTTLMap[*TeamDetail](60*time.Second, 256),
+		userProfile:      newTTLMap[*UserProfile](60*time.Second, 256),
+		task:             newTTLMap[*TaskDetail](15*time.Second, 512),
+		assigned:         newTTLMap[[]TaskRow](60*time.Second, 64),
+		search:           newTTLMap[[]TaskRow](30*time.Second, 256),
+		taskMeta:         newTTLMap[inboxTaskMeta](10*time.Minute, 2048),
+		counts:           newTTLMap[Counts](10*time.Minute, 2048),
+		inbox:            newTTLMap[[]Notification](30*time.Second, 32),
+		typeahead:        newTTLMap[*Typeahead](typeaheadTTL, 512),
+		listGIDs:         newTTLMap[string](10*time.Minute, 64),
+		customTypes:      newTTLMap[[]CustomStatusOption](customTypeTTL, 512),
 		images:           newImageCache(32 << 20),
 		quit:             make(chan struct{}),
 		eventsEvery:      15 * time.Second,
@@ -179,8 +215,10 @@ func New(ac *asana.Client, workspaceGID string) *Server {
 		heartbeat:        25 * time.Second,
 		pollGrace:        1 * time.Second,
 		dupTimeout:       10 * time.Second,
+		projJobTimeout:   30 * time.Second,
 		dupBackoff:       300 * time.Millisecond,
 	}
+	s.acPtr.Store(ac)
 	s.imgClient = &http.Client{
 		Timeout:       20 * time.Second,
 		CheckRedirect: checkAllowedRedirect,
@@ -195,7 +233,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /health", s.handleHealth)
 	v1 := func(pattern string, h http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			if s.ac == nil {
+			if s.client() == nil {
 				writeJSON(w, http.StatusUnauthorized, errBody{"no asana token configured", http.StatusUnauthorized})
 				return
 			}
@@ -263,6 +301,8 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
+var listenUmaskMu sync.Mutex
+
 // Serve listens on sock until ctx is done.
 func (s *Server) Serve(ctx context.Context, sock string) error {
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
@@ -278,7 +318,12 @@ func (s *Server) Serve(ctx context.Context, sock string) error {
 		}
 		_ = os.Remove(sock) // stale
 	}
+	// 소켓 생성 시점의 umask 를 0177 로 제한해 listen~chmod 사이의 권한 TOCTOU 를 막는다.
+	listenUmaskMu.Lock()
+	oldMask := syscall.Umask(0o177)
 	ln, err := net.Listen("unix", sock)
+	syscall.Umask(oldMask)
+	listenUmaskMu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -327,10 +372,15 @@ func writeErr(w http.ResponseWriter, err error) {
 		if code < 400 || code > 599 {
 			code = http.StatusBadGateway
 		}
+		if code >= 500 {
+			log.Printf("asanad: upstream error (%d): %v", code, err)
+		}
 		writeJSON(w, code, errBody{ae.Message, ae.Status})
 	case errors.Is(err, context.DeadlineExceeded):
+		log.Printf("asanad: upstream timeout: %v", err)
 		writeJSON(w, http.StatusGatewayTimeout, errBody{"upstream timeout", http.StatusGatewayTimeout})
 	default:
+		log.Printf("asanad: upstream error (502): %v", err)
 		writeJSON(w, http.StatusBadGateway, errBody{err.Error(), http.StatusBadGateway})
 	}
 }
@@ -349,7 +399,7 @@ func (s *Server) getMe(ctx context.Context) (*Me, error) {
 			Workspaces []aRef `json:"workspaces"`
 		}
 		q := url.Values{"opt_fields": {"gid,name,email,photo.image_60x60,workspaces.gid,workspaces.name"}}
-		if err := s.ac.Get(ctx, "/users/me", q, &raw); err != nil {
+		if err := s.client().Get(ctx, "/users/me", q, &raw); err != nil {
 			return nil, err
 		}
 		u = raw.aUser
@@ -385,58 +435,100 @@ func (s *Server) defaultWorkspace(ctx context.Context) (string, error) {
 	return m.Workspace.GID, nil
 }
 
+func isPlanPermOrNotFound(err error) bool {
+	var ae *asana.Error
+	return errors.As(err, &ae) && (ae.Status == http.StatusPaymentRequired || ae.Status == http.StatusForbidden || ae.Status == http.StatusNotFound)
+}
+
 func (s *Server) getSidebar(ctx context.Context, ws string) (*Sidebar, error) {
-	return s.sidebar.Get(ctx, ws, func(ctx context.Context) (*Sidebar, error) {
+	return s.sidebar.GetCond(ctx, ws, func(ctx context.Context) (*Sidebar, bool, error) {
+		ac := s.client()
 		out := &Sidebar{Favorites: []ProjectRef{}, Projects: []ProjectRef{}, Teams: []Ref{}, Portfolios: []ProjectRef{}}
 		var favs []aProject
 		var teams []aRef
 		var ports []aProject
 		var teamsErr error
+		var portsPartial atomic.Bool
 		err := par(
 			func() (err error) {
-				favs, err = asana.GetAll[aProject](ctx, s.ac, "/users/me/favorites", url.Values{
+				favs, err = asana.GetAll[aProject](ctx, ac, "/users/me/favorites", url.Values{
 					"resource_type": {"project"}, "workspace": {ws}, "opt_fields": {"gid,name,color,icon"}}, 100)
 				return
 			},
 			func() error {
-				teams, teamsErr = asana.GetAll[aRef](ctx, s.ac, "/users/me/teams", url.Values{
+				teams, teamsErr = asana.GetAll[aRef](ctx, ac, "/users/me/teams", url.Values{
 					"workspace": {ws}, "opt_fields": {"gid,name"}}, 100)
 				return nil
 			},
 			func() error {
-				// 포트폴리오는 유료 플랜 전용이거나 비어 있을 수 있으므로 실패해도 사이드바 전체를 막지 않는다
-				_ = s.ac.Get(ctx, "/portfolios", url.Values{
-					"workspace": {ws}, "owner": {"me"}, "limit": {"100"}, "opt_fields": {"gid,name,color"}}, &ports)
+				// 포트폴리오는 유료 플랜 전용(402/403)이거나 미지원(404)일 수 있다. 일시적 오류(401/429/5xx)는 빈 결과로 캐시 오염시키지 않는다.
+				if perr := ac.Get(ctx, "/portfolios", url.Values{
+					"workspace": {ws}, "owner": {"me"}, "limit": {"100"}, "opt_fields": {"gid,name,color"}}, &ports); perr != nil {
+					if !isPlanPermOrNotFound(perr) {
+						portsPartial.Store(true)
+						log.Printf("asanad: sidebar portfolios fetch failed (skipping cache): %v", perr)
+					}
+				}
 				return nil
 			},
 		)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if teamsErr != nil { // personal workspaces have no teams
 			var ae *asana.Error
 			if !errors.As(teamsErr, &ae) || ae.Status >= 500 || ae.Status == 401 || ae.Status == 429 {
-				return nil, teamsErr
+				return nil, false, teamsErr
 			}
 			teams = nil
 		}
 		out.Favorites = projectRefs(favs)
 		out.Teams = refs(teams)
 		out.Portfolios = projectRefs(ports)
+
+		// 팀별 프로젝트 조회: 100개 상한에 도달하면 남은 팀 호출을 조기 중단한다.
 		perTeam := make([][]aProject, len(teams))
+		teamCtx, cancelTeams := context.WithCancel(ctx)
+		defer cancelTeams()
+		var seenMu sync.Mutex
+		seenQuick := make(map[string]bool, 100)
 		sem := make(chan struct{}, 4)
 		fns := make([]func() error, len(teams))
 		for i, t := range teams {
-			fns[i] = func() (err error) {
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				perTeam[i], err = asana.GetAll[aProject](ctx, s.ac, "/teams/"+t.GID+"/projects", url.Values{
+			fns[i] = func() error {
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-teamCtx.Done():
+					return nil
+				}
+				if teamCtx.Err() != nil {
+					return nil
+				}
+				ps, terr := asana.GetAll[aProject](teamCtx, ac, "/teams/"+url.PathEscape(t.GID)+"/projects", url.Values{
 					"archived": {"false"}, "opt_fields": {"gid,name,color,icon"}}, 100)
-				return
+				if terr != nil {
+					if ctx.Err() == nil && teamCtx.Err() != nil {
+						return nil // 100개 상한 도달로 조기 중단됨
+					}
+					cancelTeams()
+					return terr
+				}
+				perTeam[i] = ps
+				seenMu.Lock()
+				for _, p := range ps {
+					seenQuick[p.GID] = true
+				}
+				reached := len(seenQuick) >= 100
+				seenMu.Unlock()
+				if reached {
+					cancelTeams()
+				}
+				return nil
 			}
 		}
 		if err := par(fns...); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		seen := map[string]bool{}
 	outer:
@@ -452,14 +544,14 @@ func (s *Server) getSidebar(ctx context.Context, ws string) (*Sidebar, error) {
 				}
 			}
 		}
-		return out, nil
+		return out, !portsPartial.Load(), nil
 	})
 }
 
 func (s *Server) userTaskListGID(ctx context.Context, ws string) (string, error) {
 	return s.listGIDs.Get(ctx, ws, func(ctx context.Context) (string, error) {
 		var l aRef
-		if err := s.ac.Get(ctx, "/users/me/user_task_list", url.Values{"workspace": {ws}, "opt_fields": {"gid"}}, &l); err != nil {
+		if err := s.client().Get(ctx, "/users/me/user_task_list", url.Values{"workspace": {ws}, "opt_fields": {"gid"}}, &l); err != nil {
 			return "", err
 		}
 		return l.GID, nil
@@ -476,6 +568,7 @@ func (s *Server) getMyTasks(ctx context.Context, ws string, allCompleted bool) (
 		key = ws + "|all"
 	}
 	return s.myTasks.Get(ctx, key, func(ctx context.Context) (*MyTasks, error) {
+		ac := s.client()
 		list, err := s.userTaskListGID(ctx, ws)
 		if err != nil {
 			return nil, err
@@ -484,7 +577,7 @@ func (s *Server) getMyTasks(ctx context.Context, ws string, allCompleted bool) (
 		var tasks []aTask
 		err = par(
 			func() (err error) {
-				secs, err = asana.GetAll[aRef](ctx, s.ac, "/projects/"+list+"/sections", url.Values{"opt_fields": {"gid,name"}}, maxListItems)
+				secs, err = asana.GetAll[aRef](ctx, ac, "/projects/"+list+"/sections", url.Values{"opt_fields": {"gid,name"}}, maxListItems)
 				return
 			},
 			func() (err error) {
@@ -492,7 +585,7 @@ func (s *Server) getMyTasks(ctx context.Context, ws string, allCompleted bool) (
 				if !allCompleted {
 					q.Set("completed_since", completedSince(recentCompleted))
 				}
-				tasks, err = asana.GetAll[aTask](ctx, s.ac, "/user_task_lists/"+list+"/tasks", q, maxListItems)
+				tasks, err = asana.GetAll[aTask](ctx, ac, "/user_task_lists/"+list+"/tasks", q, maxListItems)
 				return
 			},
 		)
@@ -510,19 +603,20 @@ func (s *Server) getMyTasks(ctx context.Context, ws string, allCompleted bool) (
 
 func (s *Server) getProject(ctx context.Context, gid string) (*ProjectView, error) {
 	return s.project.Get(ctx, gid, func(ctx context.Context) (*ProjectView, error) {
+		ac := s.client()
 		var p aProject
 		var secs []aRef
 		var tasks []aTask
 		err := par(
 			func() error {
-				return s.ac.Get(ctx, "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {projectFields}}, &p)
+				return ac.Get(ctx, "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {projectFields}}, &p)
 			},
 			func() (err error) {
-				secs, err = asana.GetAll[aRef](ctx, s.ac, "/projects/"+url.PathEscape(gid)+"/sections", url.Values{"opt_fields": {"gid,name"}}, maxListItems)
+				secs, err = asana.GetAll[aRef](ctx, ac, "/projects/"+url.PathEscape(gid)+"/sections", url.Values{"opt_fields": {"gid,name"}}, maxListItems)
 				return
 			},
 			func() (err error) {
-				tasks, err = asana.GetAll[aTask](ctx, s.ac, "/projects/"+url.PathEscape(gid)+"/tasks", url.Values{
+				tasks, err = asana.GetAll[aTask](ctx, ac, "/projects/"+url.PathEscape(gid)+"/tasks", url.Values{
 					"opt_fields": {taskRowFields}}, maxListItems)
 				return
 			},
@@ -551,7 +645,7 @@ func (s *Server) getProject(ctx context.Context, gid string) (*ProjectView, erro
 				out.CustomFieldSettings = append(out.CustomFieldSettings, toCustomField(*s.CustomField))
 			}
 		}
-		// 프로젝트 작업들에 공통으로 쓰이는 커스텀 타입(예: "클라라 이슈")을 감지해 "+ Add <유형>" 버튼에 쓴다
+		// 프로젝트 작업들에 공통으로 쓰이는 커스텀 타입(예: "클라라 이슈")을 감지해 "+ Add <유형>" 버튼에 쓴다(동률 시 GID 오름차순).
 		typeCounts := map[string]int{}
 		typeNames := map[string]string{}
 		for _, t := range tasks {
@@ -563,7 +657,7 @@ func (s *Server) getProject(ctx context.Context, gid string) (*ProjectView, erro
 		}
 		bestGID, bestN := "", 0
 		for g, n := range typeCounts {
-			if n > bestN {
+			if n > bestN || (n == bestN && (bestGID == "" || g < bestGID)) {
 				bestGID, bestN = g, n
 			}
 		}
@@ -576,6 +670,7 @@ func (s *Server) getProject(ctx context.Context, gid string) (*ProjectView, erro
 
 func (s *Server) getProjectOverview(ctx context.Context, gid string) (*ProjectOverview, error) {
 	return s.projectOverview.Get(ctx, gid, func(ctx context.Context) (*ProjectOverview, error) {
+		ac := s.client()
 		var p aProject
 		var updates []struct {
 			GID       string `json:"gid"`
@@ -588,13 +683,18 @@ func (s *Server) getProjectOverview(ctx context.Context, gid string) (*ProjectOv
 		}
 		err := par(
 			func() error {
-				return s.ac.Get(ctx, "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {projectOverviewFields}}, &p)
+				return ac.Get(ctx, "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {projectOverviewFields}}, &p)
 			},
 			func() error {
-				_ = s.ac.Get(ctx, "/status_updates", url.Values{
+				if e := ac.Get(ctx, "/status_updates", url.Values{
 					"parent": {gid}, "limit": {"20"},
 					"opt_fields": {"gid,status_type,title,text,html_text,created_at,created_by.gid,created_by.name,created_by.photo.image_60x60"},
-				}, &updates)
+				}, &updates); e != nil {
+					if isPlanPermOrNotFound(e) {
+						return nil
+					}
+					return e
+				}
 				return nil
 			},
 		)
@@ -631,6 +731,7 @@ var reInlineImg = regexp.MustCompile(`(?i)<img[^>]*data-asana-gid="(\d+)"[^>]*>`
 
 func (s *Server) getTask(ctx context.Context, gid string) (*TaskDetail, error) {
 	return s.task.Get(ctx, gid, func(ctx context.Context) (*TaskDetail, error) {
+		ac := s.client()
 		var t aTask
 		var subs []aTask
 		var stories []aStory
@@ -638,16 +739,16 @@ func (s *Server) getTask(ctx context.Context, gid string) (*TaskDetail, error) {
 		p := "/tasks/" + url.PathEscape(gid)
 		err := par(
 			func() (err error) {
-				atts, err = asana.GetAll[Attachment](ctx, s.ac, "/attachments", url.Values{"parent": {gid}, "opt_fields": {attachmentFields}}, maxListItems)
+				atts, err = asana.GetAll[Attachment](ctx, ac, "/attachments", url.Values{"parent": {gid}, "opt_fields": {attachmentFields}}, maxListItems)
 				return
 			},
-			func() error { return s.ac.Get(ctx, p, url.Values{"opt_fields": {taskDetailFields}}, &t) },
+			func() error { return ac.Get(ctx, p, url.Values{"opt_fields": {taskDetailFields}}, &t) },
 			func() (err error) {
-				subs, err = asana.GetAll[aTask](ctx, s.ac, p+"/subtasks", url.Values{"opt_fields": {taskRowFields}}, maxListItems)
+				subs, err = asana.GetAll[aTask](ctx, ac, p+"/subtasks", url.Values{"opt_fields": {taskRowFields}}, maxListItems)
 				return
 			},
 			func() (err error) {
-				stories, err = asana.GetAll[aStory](ctx, s.ac, p+"/stories", url.Values{"opt_fields": {storyFields}}, maxListItems)
+				stories, err = asana.GetAll[aStory](ctx, ac, p+"/stories", url.Values{"opt_fields": {storyFields}}, maxListItems)
 				return
 			},
 		)
@@ -671,7 +772,7 @@ func (s *Server) getTask(ctx context.Context, gid string) (*TaskDetail, error) {
 						return nil
 					}
 					var x aTaskLink
-					if err := s.ac.Get(ctx, "/tasks/"+url.PathEscape(dep.GID), url.Values{"opt_fields": {"name,completed"}}, &x); err == nil {
+					if err := ac.Get(ctx, "/tasks/"+url.PathEscape(dep.GID), url.Values{"opt_fields": {"name,completed"}}, &x); err == nil {
 						dep.Name = x.Name
 						dep.Completed = x.Completed
 					}
@@ -715,26 +816,31 @@ func (s *Server) getTask(ctx context.Context, gid string) (*TaskDetail, error) {
 }
 
 func (s *Server) getInbox(ctx context.Context, ws string) ([]Notification, error) {
-	return s.inbox.Get(ctx, ws, func(ctx context.Context) ([]Notification, error) { return s.fetchInbox(ctx, ws) })
+	return s.inbox.GetCond(ctx, ws, func(ctx context.Context) ([]Notification, bool, error) {
+		out, partial, err := s.fetchInbox(ctx, ws)
+		return out, !partial, err
+	})
 }
 
-func (s *Server) fetchInbox(ctx context.Context, ws string) ([]Notification, error) {
-	raw, err := asana.GetAll[aNotification](ctx, s.ac, "/users/me/notifications", url.Values{
+func (s *Server) fetchInbox(ctx context.Context, ws string) ([]Notification, bool, error) {
+	raw, err := asana.GetAll[aNotification](ctx, s.client(), "/users/me/notifications", url.Values{
 		"workspace": {ws}, "opt_fields": {notifFields}}, 50)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	out := make([]Notification, 0, len(raw))
 	for _, n := range raw {
 		out = append(out, toNotification(n))
 	}
-	s.fillInboxTaskMeta(ctx, raw, out)
-	return out, nil
+	partial := s.fillInboxTaskMeta(ctx, raw, out)
+	return out, partial, nil
 }
 
 // fillInboxTaskMeta enriches task notifications with project, completed, resource_subtype and custom_status:
 // one GET /tasks/{gid} per distinct task (10-minute cache, at most 6 in flight).
-func (s *Server) fillInboxTaskMeta(ctx context.Context, raw []aNotification, out []Notification) {
+// Returns true if any task lookup failed transiently (caller should avoid caching partial inbox data).
+func (s *Server) fillInboxTaskMeta(ctx context.Context, raw []aNotification, out []Notification) bool {
+	ac := s.client()
 	type target struct{ notifIdx, objIdx int }
 	need := map[string][]target{}
 	for i := range out {
@@ -746,16 +852,22 @@ func (s *Server) fillInboxTaskMeta(ctx context.Context, raw []aNotification, out
 		}
 	}
 	var mu sync.Mutex
+	var partial atomic.Bool
 	sem := make(chan struct{}, 6)
 	var fns []func() error
 	for g, targets := range need {
 		fns = append(fns, func() error {
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				partial.Store(true)
+				return nil
+			}
 			meta, err := s.taskMeta.Get(ctx, g, func(ctx context.Context) (inboxTaskMeta, error) {
 				var t aTask
 				q := url.Values{"opt_fields": {"projects.name,projects.color,projects.icon,completed,resource_subtype,num_likes,custom_type.gid,custom_type_status_option.gid,custom_type_status_option.name,custom_type_status_option.color"}}
-				if err := s.ac.Get(ctx, "/tasks/"+url.PathEscape(g), q, &t); err != nil {
+				if err := ac.Get(ctx, "/tasks/"+url.PathEscape(g), q, &t); err != nil {
 					return inboxTaskMeta{}, err
 				}
 				m := inboxTaskMeta{
@@ -771,6 +883,9 @@ func (s *Server) fillInboxTaskMeta(ctx context.Context, raw []aNotification, out
 				return m, nil
 			})
 			if err != nil {
+				if !isPlanPermOrNotFound(err) {
+					partial.Store(true)
+				}
 				return nil
 			}
 			mu.Lock()
@@ -790,9 +905,10 @@ func (s *Server) fillInboxTaskMeta(ctx context.Context, raw []aNotification, out
 		})
 	}
 	_ = par(fns...)
+	return partial.Load()
 }
 
-// invalidateMutation drops the affected task plus every my-tasks, project, inbox and typeahead view.
+// invalidateMutation drops the affected task plus task-list, inbox, search, userProfile and typeahead views.
 func (s *Server) invalidateMutation(taskGID string) {
 	if taskGID != "" {
 		s.task.Invalidate(taskGID)
@@ -806,7 +922,6 @@ func (s *Server) invalidateMutation(taskGID string) {
 	s.search.InvalidateAll()
 	s.myTasks.InvalidateAll()
 	s.project.InvalidateAll()
-	s.projectOverview.InvalidateAll()
 	s.userProfile.InvalidateAll()
 	s.typeahead.InvalidateAll()
 }
@@ -821,6 +936,7 @@ func par(fns ...func() error) error {
 			defer wg.Done()
 			defer func() {
 				if r := recover(); r != nil {
+					log.Printf("asanad: par panic: %v", r)
 					errs[i] = fmt.Errorf("internal panic: %v", r)
 				}
 			}()
@@ -848,6 +964,7 @@ func parCtx(ctx context.Context, fns ...func(context.Context) error) error {
 			defer wg.Done()
 			defer func() {
 				if r := recover(); r != nil {
+					log.Printf("asanad: parCtx panic: %v", r)
 					errs[i] = fmt.Errorf("internal panic: %v", r)
 					cancel()
 				}
@@ -871,7 +988,7 @@ func parCtx(ctx context.Context, fns ...func(context.Context) error) error {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	auth := false
-	if s.ac != nil {
+	if s.client() != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
 		_, err := s.getMe(ctx)
@@ -943,16 +1060,18 @@ func (s *Server) handleAssignedByMe(w http.ResponseWriter, r *http.Request) {
 		s.assigned.Invalidate(ws)
 	}
 	rows, err := s.assigned.Get(r.Context(), ws, func(ctx context.Context) ([]TaskRow, error) {
-		// 검색 API 는 completed_since 를 받지 않는다: 미완료 + 최근 7일 완료를 따로 받는다
+		ac := s.client()
+		// 검색 API 는 completed_since 를 받지 않는다: 미완료 + 최근 90일 완료를 따로 받는다
 		var open, done []aTask
 		p := "/workspaces/" + url.PathEscape(ws) + "/tasks/search"
 		if err := par(
 			func() error {
-				return s.ac.Get(ctx, p, url.Values{"assigned_by.any": {"me"}, "completed": {"false"}, "sort_by": {"due_date"}, "sort_ascending": {"true"},
+				return ac.Get(ctx, p, url.Values{"assigned_by.any": {"me"}, "completed": {"false"}, "sort_by": {"due_date"}, "sort_ascending": {"true"},
 					"limit": {"50"}, "opt_fields": {taskRowFields}}, &open)
 			},
 			func() error {
-				return s.ac.Get(ctx, p, url.Values{"assigned_by.any": {"me"}, "completed_at.after": {completedSince(recentCompleted)},
+				return ac.Get(ctx, p, url.Values{"assigned_by.any": {"me"}, "completed_at.after": {completedSince(recentCompleted)},
+					"sort_by": {"completed_at"}, "sort_ascending": {"false"},
 					"limit": {"20"}, "opt_fields": {taskRowFields}}, &done)
 			},
 		); err != nil {
@@ -1010,7 +1129,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		var raw []aTask
 		p := "/workspaces/" + url.PathEscape(ws) + "/tasks/search"
-		if err := s.ac.Get(ctx, p, params, &raw); err != nil {
+		if err := s.client().Get(ctx, p, params, &raw); err != nil {
 			return nil, err
 		}
 		out := make([]TaskRow, 0, len(raw))
@@ -1026,8 +1145,6 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"tasks": rows})
 }
-
-var reAsanaGID = regexp.MustCompile(`data-asana-gid="(\d+)"`)
 
 // Counts is what the web shows next to a row name: comments, attachments, incomplete subtasks, and board cover image.
 type Counts struct {
@@ -1119,7 +1236,7 @@ func (s *Server) handleCounts(w http.ResponseWriter, r *http.Request) {
 				StatusCode int             `json:"status_code"`
 				Body       json.RawMessage `json:"body"`
 			}
-			if err := s.ac.Post(ctx, "/batch", nil, map[string]any{"actions": acts}, &res); err != nil {
+			if err := s.client().Post(ctx, "/batch", nil, map[string]any{"actions": acts}, &res); err != nil {
 				return err
 			}
 			mu.Lock()
@@ -1152,7 +1269,7 @@ func (s *Server) handleCounts(w http.ResponseWriter, r *http.Request) {
 						html += x.HTMLText
 					}
 				}
-				for _, m := range reAsanaGID.FindAllStringSubmatch(html, -1) {
+				for _, m := range reInlineImg.FindAllStringSubmatch(html, -1) {
 					inline[m[1]] = true
 				}
 				for _, x := range list(4*k + 2) {
@@ -1202,7 +1319,7 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 		s.projects.Invalidate(ws)
 	}
 	list, err := s.projects.Get(r.Context(), ws, func(ctx context.Context) ([]ProjectSummary, error) {
-		raw, err := asana.GetAll[aProject](ctx, s.ac, "/projects", url.Values{
+		raw, err := asana.GetAll[aProject](ctx, s.client(), "/projects", url.Values{
 			"workspace":  {ws},
 			"archived":   {"false"},
 			"opt_fields": {projectListFields},
@@ -1288,7 +1405,7 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		data["notes"] = body.Notes
 	}
 	var out aProject
-	if err := s.ac.Post(ctx, "/projects", url.Values{"opt_fields": {"gid,name,color,icon"}}, data, &out); err != nil {
+	if err := s.client().Post(ctx, "/projects", url.Values{"opt_fields": {"gid,name,color,icon"}}, data, &out); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -1362,7 +1479,7 @@ func (s *Server) handleCreateTag(w http.ResponseWriter, r *http.Request) {
 		data["color"] = body.Color
 	}
 	var out aTag
-	if err := s.ac.Post(ctx, "/tags", url.Values{"opt_fields": {"gid,name,color"}}, data, &out); err != nil {
+	if err := s.client().Post(ctx, "/tags", url.Values{"opt_fields": {"gid,name,color"}}, data, &out); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -1492,7 +1609,7 @@ func (s *Server) handlePatchTask(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "no fields to update")
 		return
 	}
-	err := s.ac.Put(r.Context(), "/tasks/"+url.PathEscape(gid), url.Values{"opt_fields": {"gid"}}, data, nil)
+	err := s.client().Put(r.Context(), "/tasks/"+url.PathEscape(gid), url.Values{"opt_fields": {"gid"}}, data, nil)
 	s.invalidateMutation(gid) // also on error: state is unknown
 	if err != nil {
 		writeErr(w, err)
@@ -1508,7 +1625,7 @@ func (s *Server) handlePatchTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	gid := r.PathValue("gid")
-	_, err := s.ac.Do(r.Context(), http.MethodDelete, "/tasks/"+url.PathEscape(gid), nil, nil)
+	_, err := s.client().Do(r.Context(), http.MethodDelete, "/tasks/"+url.PathEscape(gid), nil, nil)
 	s.invalidateMutation(gid) // also on error: state is unknown
 	if err != nil {
 		writeErr(w, err)
@@ -1586,8 +1703,9 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	case body.SectionGID != "":
 		myTasksSection = true
 	}
+	ac := s.client()
 	var t aTask
-	err := s.ac.Post(ctx, "/tasks", url.Values{"opt_fields": {taskRowFields}}, data, &t)
+	err := ac.Post(ctx, "/tasks", url.Values{"opt_fields": {taskRowFields}}, data, &t)
 	if err != nil {
 		s.invalidateMutation("")
 		writeErr(w, err)
@@ -1600,10 +1718,14 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		} else if body.InsertBefore != "" {
 			add["insert_before"] = body.InsertBefore
 		}
-		err = s.ac.Post(ctx, "/sections/"+url.PathEscape(body.SectionGID)+"/addTask", nil, add, nil)
+		err = ac.Post(ctx, "/sections/"+url.PathEscape(body.SectionGID)+"/addTask", nil, add, nil)
 		if err != nil {
-			// 작업이 이미 생성됐으므로 고아 방지를 위해 삭제를 시도한다(실패해도 원본 오류 전달).
-			_, _ = s.ac.Do(ctx, http.MethodDelete, "/tasks/"+url.PathEscape(t.GID), nil, nil)
+			// 작업이 이미 생성됐으므로 요청 취소와 무관하게 5초 타임아웃으로 고아 삭제를 시도한다.
+			delCtx, delCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			if _, delErr := ac.Do(delCtx, http.MethodDelete, "/tasks/"+url.PathEscape(t.GID), nil, nil); delErr != nil {
+				log.Printf("asanad: orphan task %s cleanup failed: %v", t.GID, delErr)
+			}
+			delCancel()
 			s.invalidateMutation(t.GID)
 			writeErr(w, err)
 			return
@@ -1662,7 +1784,7 @@ func (s *Server) handleTaskRelation(w http.ResponseWriter, r *http.Request) {
 	if op == "addProject" && body.SectionGID != "" {
 		data["section"] = body.SectionGID
 	}
-	err := s.ac.Post(r.Context(), "/tasks/"+url.PathEscape(gid)+"/"+op, nil, data, nil)
+	err := s.client().Post(r.Context(), "/tasks/"+url.PathEscape(gid)+"/"+op, url.Values{"opt_fields": {"gid"}}, data, nil)
 	s.invalidateMutation(gid)
 	if err != nil {
 		writeErr(w, err)
@@ -1676,16 +1798,9 @@ func (s *Server) handleTaskRelation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, d)
 }
 
-type limitedReadCloser struct {
-	io.Reader
-	c io.Closer
-}
-
-func (l *limitedReadCloser) Close() error { return l.c.Close() }
-
-// openRegularFile opens path once and verifies it is a regular file within maxBytes (no Stat/ReadFile TOCTOU).
+// openRegularFile opens path once with O_NONBLOCK (prevents hanging on FIFOs) and verifies it is a regular file within maxBytes.
 func openRegularFile(path string, maxBytes int64) (*os.File, os.FileInfo, error) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1725,15 +1840,19 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "path must be a regular file")
 		return
 	}
-	f.Close()
+	defer f.Close()
+	// 이미 열어 검증한 파일 디스크립터를 그대로 스트리밍해 재오픈 TOCTOU 를 제거한다.
+	firstAttempt := true
 	var a Attachment
-	err = s.ac.UploadStream(r.Context(), "/attachments?opt_fields="+url.QueryEscape(attachmentFields),
+	err = s.client().UploadStream(r.Context(), "/attachments?opt_fields="+url.QueryEscape(attachmentFields),
 		map[string]string{"parent": gid}, filepath.Base(body.Path), func() (io.ReadCloser, error) {
-			rf, _, oerr := openRegularFile(body.Path, maxUploadBytes)
-			if oerr != nil {
-				return nil, oerr
+			if !firstAttempt {
+				if _, serr := f.Seek(0, io.SeekStart); serr != nil {
+					return nil, serr
+				}
 			}
-			return &limitedReadCloser{Reader: io.LimitReader(rf, maxUploadBytes), c: rf}, nil
+			firstAttempt = false
+			return io.NopCloser(io.LimitReader(f, maxUploadBytes)), nil
 		}, &a)
 	s.invalidateMutation(gid)
 	if err != nil {
@@ -1745,7 +1864,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteAttachment deletes an attachment; ?task= is the parent whose cache to drop.
 func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) {
-	_, err := s.ac.Do(r.Context(), http.MethodDelete, "/attachments/"+url.PathEscape(r.PathValue("gid")), nil, nil)
+	_, err := s.client().Do(r.Context(), http.MethodDelete, "/attachments/"+url.PathEscape(r.PathValue("gid")), nil, nil)
 	s.invalidateMutation(r.URL.Query().Get("task"))
 	if err != nil {
 		writeErr(w, err)
@@ -1754,12 +1873,44 @@ func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
+// sanitizeAttachmentHeader strips invalid UTF-8 and ASCII control characters (<0x20, 0x7f) for safe HTTP header values.
+func sanitizeAttachmentHeader(name string) string {
+	valid := strings.ToValidUTF8(name, "")
+	var sb strings.Builder
+	sb.Grow(len(valid))
+	for _, r := range valid {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+// asciiAttachmentFallback builds an ASCII-only filename for Content-Disposition's legacy filename parameter.
+func asciiAttachmentFallback(clean string) string {
+	var sb strings.Builder
+	sb.Grow(len(clean))
+	for _, r := range clean {
+		if r >= 0x20 && r <= 0x7e && r != '"' && r != '\\' && r != '/' {
+			sb.WriteRune(r)
+		} else {
+			sb.WriteByte('_')
+		}
+	}
+	out := strings.TrimSpace(sb.String())
+	if out == "" {
+		return "file"
+	}
+	return out
+}
+
 // handleAttachmentFile 은 Asana 호스팅 첨부 파일의 신선한 download_url 을 조회해
-// Authorization 헤더 없이 스트리밍으로 내려받아 원본 Content-Type·X-Attachment-Name 과 함께 반환한다.
+// Authorization 헤더 없이 스트리밍으로 내려받아 원본 Content-Type·X-Attachment-Name·Content-Disposition 과 함께 반환한다.
 func (s *Server) handleAttachmentFile(w http.ResponseWriter, r *http.Request) {
 	gid := r.PathValue("gid")
 	var a Attachment
-	err := s.ac.Get(r.Context(), "/attachments/"+url.PathEscape(gid), url.Values{"opt_fields": {"name,host,download_url,view_url"}}, &a)
+	err := s.client().Get(r.Context(), "/attachments/"+url.PathEscape(gid), url.Values{"opt_fields": {"name,host,download_url,view_url"}}, &a)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -1801,48 +1952,39 @@ func (s *Server) handleAttachmentFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	head = head[:hn]
-	if resp.ContentLength < 0 {
-		rest, rerr := io.ReadAll(io.LimitReader(resp.Body, maxUploadBytes+1-int64(len(head))))
-		if rerr != nil {
-			writeErr(w, &asana.Error{Status: http.StatusBadGateway, Message: "attachment read failed"})
-			return
-		}
-		if int64(len(head))+int64(len(rest)) > maxUploadBytes {
-			writeJSON(w, http.StatusRequestEntityTooLarge, errBody{"attachment is larger than 100MB", http.StatusRequestEntityTooLarge})
-			return
-		}
-		ct := resp.Header.Get("Content-Type")
-		if ct == "" {
-			ct = http.DetectContentType(head)
-		}
-		name := strings.NewReplacer("\r", "", "\n", "").Replace(a.Name)
-		w.Header().Set("Content-Type", ct)
-		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(head)+len(rest)))
-		if name != "" {
-			w.Header().Set("X-Attachment-Name", name)
-		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(head)
-		_, _ = w.Write(rest)
-		return
-	}
 	ct := resp.Header.Get("Content-Type")
 	if ct == "" {
 		ct = http.DetectContentType(head)
 	}
-	name := strings.NewReplacer("\r", "", "\n", "").Replace(a.Name)
+	cleanName := sanitizeAttachmentHeader(a.Name)
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", resp.ContentLength))
-	if name != "" {
-		w.Header().Set("X-Attachment-Name", name)
+	// Content-Length 가 확정된 경우에만 헤더에 쓰고, 청크/미확정 응답은 전량 RAM 버퍼링 없이 스트리밍한다.
+	knownLen := resp.ContentLength > 0 || (resp.ContentLength == 0 && len(head) == 0)
+	if knownLen {
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", resp.ContentLength))
+	}
+	if cleanName != "" {
+		w.Header().Set("X-Attachment-Name", cleanName)
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`,
+			asciiAttachmentFallback(cleanName), url.PathEscape(cleanName)))
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	if len(head) > 0 {
-		_, _ = w.Write(head)
+		if _, werr := w.Write(head); werr != nil {
+			return
+		}
 	}
-	_, _ = io.Copy(w, io.LimitReader(resp.Body, maxUploadBytes-int64(len(head))))
+	if knownLen {
+		_, _ = io.Copy(w, io.LimitReader(resp.Body, maxUploadBytes-int64(len(head))))
+		return
+	}
+	// 미확정/청크 응답: 100MB+1 까지만 스트리밍(초과 시 클라이언트가 크기 상한으로 거부할 수 있게 하며 메모리 스파이크 차단).
+	limit := maxUploadBytes + 1 - int64(len(head))
+	n, _ := io.Copy(w, io.LimitReader(resp.Body, limit))
+	if int64(len(head))+n > maxUploadBytes {
+		log.Printf("asanad: attachment %s stream exceeded %d bytes", gid, maxUploadBytes)
+	}
 }
 
 // handleCreateSubtask adds a subtask at the end: POST /tasks/{gid}/subtasks {"data":{name}} → TaskRow.
@@ -1856,7 +1998,7 @@ func (s *Server) handleCreateSubtask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var t aTask
-	err := s.ac.Post(r.Context(), "/tasks/"+url.PathEscape(gid)+"/subtasks", url.Values{"opt_fields": {taskRowFields}}, map[string]any{"name": body.Name}, &t)
+	err := s.client().Post(r.Context(), "/tasks/"+url.PathEscape(gid)+"/subtasks", url.Values{"opt_fields": {taskRowFields}}, map[string]any{"name": body.Name}, &t)
 	s.invalidateMutation(gid)
 	if err != nil {
 		writeErr(w, err)
@@ -1893,7 +2035,7 @@ func (s *Server) handleCreateSection(w http.ResponseWriter, r *http.Request) {
 		data["insert_after"] = body.InsertAfter
 	}
 	var sec aRef
-	err := s.ac.Post(r.Context(), "/projects/"+url.PathEscape(body.ProjectGID)+"/sections", url.Values{"opt_fields": {"gid,name"}}, data, &sec)
+	err := s.client().Post(r.Context(), "/projects/"+url.PathEscape(body.ProjectGID)+"/sections", url.Values{"opt_fields": {"gid,name"}}, data, &sec)
 	s.invalidateMutation("")
 	if err != nil {
 		writeErr(w, err)
@@ -1982,7 +2124,7 @@ func (s *Server) handlePatchProject(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "no fields to update")
 		return
 	}
-	err := s.ac.Put(r.Context(), "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {"gid"}}, data, nil)
+	err := s.client().Put(r.Context(), "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {"gid"}}, data, nil)
 	s.project.Invalidate(gid)
 	s.projectOverview.Invalidate(gid)
 	s.projects.InvalidateAll()
@@ -2012,9 +2154,11 @@ func (s *Server) handleProjectMember(w http.ResponseWriter, r *http.Request) {
 		}
 		user, op = body.GID, "addMembers"
 	}
-	err := s.ac.Post(r.Context(), "/projects/"+url.PathEscape(gid)+"/"+op, url.Values{"opt_fields": {"gid"}}, map[string]any{"members": []string{user}}, nil)
+	err := s.client().Post(r.Context(), "/projects/"+url.PathEscape(gid)+"/"+op, url.Values{"opt_fields": {"gid"}}, map[string]any{"members": []string{user}}, nil)
 	s.project.Invalidate(gid)
 	s.projectOverview.Invalidate(gid)
+	s.sidebar.InvalidateAll()
+	s.projects.InvalidateAll()
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -2044,11 +2188,12 @@ func (s *Server) handleProjectStatus(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "title is required")
 		return
 	}
-	err := s.ac.Post(r.Context(), "/status_updates", url.Values{"opt_fields": {"gid"}},
+	err := s.client().Post(r.Context(), "/status_updates", url.Values{"opt_fields": {"gid"}},
 		map[string]any{"parent": gid, "status_type": body.Type, "title": body.Title, "text": body.Text}, nil)
 	s.project.Invalidate(gid)
 	s.projectOverview.Invalidate(gid)
 	s.projects.InvalidateAll()
+	s.teamDetail.InvalidateAll()
 	s.portfolioDetail.InvalidateAll()
 	if err != nil {
 		writeErr(w, err)
@@ -2059,7 +2204,12 @@ func (s *Server) handleProjectStatus(w http.ResponseWriter, r *http.Request) {
 
 // waitJob polls /jobs/{gid} (same backoff/timeout as task duplicate) until it succeeds, returning the gid in field.
 func (s *Server) waitJob(ctx context.Context, jobGID, status, field string) (string, int, error) {
-	pctx, cancel := context.WithTimeout(ctx, s.dupTimeout)
+	return s.waitJobWithTimeout(ctx, s.dupTimeout, jobGID, status, field)
+}
+
+func (s *Server) waitJobWithTimeout(ctx context.Context, timeout time.Duration, jobGID, status, field string) (string, int, error) {
+	ac := s.client()
+	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	wait := s.dupBackoff
 	q := url.Values{"opt_fields": {"status," + field + ".gid"}}
@@ -2080,7 +2230,7 @@ func (s *Server) waitJob(ctx context.Context, jobGID, status, field string) (str
 			wait = dupBackoffMax
 		}
 		var job map[string]json.RawMessage
-		if err := s.ac.Get(pctx, "/jobs/"+url.PathEscape(jobGID), q, &job); err != nil {
+		if err := ac.Get(pctx, "/jobs/"+url.PathEscape(jobGID), q, &job); err != nil {
 			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 				return "", http.StatusGatewayTimeout, errors.New("job timed out")
 			}
@@ -2106,11 +2256,12 @@ func (s *Server) handleProjectJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	ac := s.client()
 	op, field, data := "duplicate", "new_project", map[string]any{"name": body.Name,
 		"include": []string{"members", "notes", "task_notes", "task_assignee", "task_subtasks", "task_attachments", "task_dates", "task_dependencies", "task_followers", "task_tags", "task_projects"}}
 	if strings.HasSuffix(r.URL.Path, "/template") {
 		var p aProject
-		if err := s.ac.Get(ctx, "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {"team.gid"}}, &p); err != nil {
+		if err := ac.Get(ctx, "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {"team.gid"}}, &p); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -2127,18 +2278,40 @@ func (s *Server) handleProjectJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var job struct {
-		GID    string `json:"gid"`
-		Status string `json:"status"`
+		GID                string `json:"gid"`
+		Status             string `json:"status"`
+		NewProject         *aRef  `json:"new_project"`
+		NewProjectTemplate *aRef  `json:"new_project_template"`
 	}
-	if err := s.ac.Post(ctx, "/projects/"+url.PathEscape(gid)+"/"+op, url.Values{"opt_fields": {"gid,status"}}, data, &job); err != nil {
+	if err := ac.Post(ctx, "/projects/"+url.PathEscape(gid)+"/"+op, url.Values{"opt_fields": {"gid,status," + field + ".gid"}}, data, &job); err != nil {
 		writeErr(w, err)
 		return
 	}
-	newGID, code, err := s.waitJob(ctx, job.GID, job.Status, field)
+	var newGID string
+	var code int
+	var err error
+	if job.Status == "succeeded" {
+		if field == "new_project" && job.NewProject != nil {
+			newGID = job.NewProject.GID
+		} else if field == "new_project_template" && job.NewProjectTemplate != nil {
+			newGID = job.NewProjectTemplate.GID
+		}
+	}
+	if newGID == "" {
+		timeout := s.projJobTimeout
+		if timeout <= 0 {
+			timeout = s.dupTimeout
+		}
+		newGID, code, err = s.waitJobWithTimeout(ctx, timeout, job.GID, job.Status, field)
+	}
 	s.sidebar.InvalidateAll()
 	s.projects.InvalidateAll()
 	s.teamDetail.InvalidateAll()
 	s.typeahead.InvalidateAll()
+	if op == "duplicate" {
+		s.myTasks.InvalidateAll()
+		s.userProfile.InvalidateAll()
+	}
 	if err != nil {
 		if code != 0 {
 			writeJSON(w, code, errBody{err.Error(), code})
@@ -2152,7 +2325,7 @@ func (s *Server) handleProjectJob(w http.ResponseWriter, r *http.Request) {
 
 // handlePortfolios 는 내 포트폴리오(GET /portfolios?workspace&owner=me)와 즐겨찾기 포트폴리오
 // (GET /users/me/favorites?workspace&resource_type=portfolio)를 병렬 조회해 중복 제거 후 반환한다(60초 TTL 캐시, ?refresh=1 우회).
-// favorites 조회 실패는 무시하고, 기본 포트폴리오 조회의 402/403 등 오류는 그대로 전달한다.
+// favorites 조회의 402/403/404 는 무시하고, 일시적 오류(401/429/5xx)는 부분 결과로 반환하되 캐시하지 않는다. 기본 포트폴리오 조회 오류는 그대로 전달한다.
 func (s *Server) handlePortfolios(w http.ResponseWriter, r *http.Request) {
 	ws, err := s.workspaceFor(r.Context(), r)
 	if err != nil {
@@ -2162,30 +2335,35 @@ func (s *Server) handlePortfolios(w http.ResponseWriter, r *http.Request) {
 	if isRefresh(r) {
 		s.portfolios.Invalidate(ws)
 	}
-	out, err := s.portfolios.Get(r.Context(), ws, func(ctx context.Context) ([]PortfolioRef, error) {
+	out, err := s.portfolios.GetCond(r.Context(), ws, func(ctx context.Context) ([]PortfolioRef, bool, error) {
+		ac := s.client()
 		var owned []aPortfolio
 		var favs []aPortfolio
 		var ownedErr error
+		var favPartial atomic.Bool
 		_ = par(
 			func() error {
-				owned, ownedErr = asana.GetAll[aPortfolio](ctx, s.ac, "/portfolios", url.Values{
+				owned, ownedErr = asana.GetAll[aPortfolio](ctx, ac, "/portfolios", url.Values{
 					"workspace": {ws}, "owner": {"me"}, "opt_fields": {"gid,name,color"},
 				}, maxPortfolioItems)
 				return nil
 			},
 			func() error {
-				// 공유받은 즐겨찾기 포트폴리오 보강 — 실패해도 내 포트폴리오 목록을 막지 않는다
-				fs, e := asana.GetAll[aPortfolio](ctx, s.ac, "/users/me/favorites", url.Values{
+				// 공유받은 즐겨찾기 포트폴리오 보강 — 일시 오류 시 빈 결과로 캐시 오염시키지 않는다.
+				fs, e := asana.GetAll[aPortfolio](ctx, ac, "/users/me/favorites", url.Values{
 					"workspace": {ws}, "resource_type": {"portfolio"}, "opt_fields": {"gid,name,color"},
 				}, maxPortfolioItems)
 				if e == nil {
 					favs = fs
+				} else if !isPlanPermOrNotFound(e) {
+					favPartial.Store(true)
+					log.Printf("asanad: portfolio favorites fetch failed (skipping cache): %v", e)
 				}
 				return nil
 			},
 		)
 		if ownedErr != nil {
-			return nil, ownedErr
+			return nil, false, ownedErr
 		}
 		list := make([]PortfolioRef, 0, len(owned)+len(favs))
 		seen := make(map[string]bool, len(owned)+len(favs))
@@ -2203,7 +2381,7 @@ func (s *Server) handlePortfolios(w http.ResponseWriter, r *http.Request) {
 			seen[p.GID] = true
 			list = append(list, toPortfolioRef(p))
 		}
-		return list, nil
+		return list, !favPartial.Load(), nil
 	})
 	if err != nil {
 		writeErr(w, err)
@@ -2219,16 +2397,17 @@ func (s *Server) handlePortfolioDetail(w http.ResponseWriter, r *http.Request) {
 		s.portfolioDetail.Invalidate(gid)
 	}
 	detail, err := s.portfolioDetail.Get(r.Context(), gid, func(ctx context.Context) (*PortfolioDetail, error) {
+		ac := s.client()
 		var rawPort aPortfolio
 		var rawItems []aPortfolioItem
 		err := par(
 			func() error {
-				return s.ac.Get(ctx, "/portfolios/"+url.PathEscape(gid), url.Values{
+				return ac.Get(ctx, "/portfolios/"+url.PathEscape(gid), url.Values{
 					"opt_fields": {portfolioFields},
 				}, &rawPort)
 			},
 			func() (err error) {
-				rawItems, err = asana.GetAll[aPortfolioItem](ctx, s.ac, "/portfolios/"+url.PathEscape(gid)+"/items", url.Values{
+				rawItems, err = asana.GetAll[aPortfolioItem](ctx, ac, "/portfolios/"+url.PathEscape(gid)+"/items", url.Values{
 					"opt_fields": {portfolioItemFields},
 				}, maxPortfolioItems)
 				return
@@ -2285,7 +2464,7 @@ func (s *Server) createIn(w http.ResponseWriter, r *http.Request, path, ws strin
 	}
 	data["workspace"] = ws
 	var out aRef
-	if err := s.ac.Post(ctx, path, url.Values{"opt_fields": {"gid,name"}}, data, &out); err != nil {
+	if err := s.client().Post(ctx, path, url.Values{"opt_fields": {"gid,name"}}, data, &out); err != nil {
 		writeErr(w, err)
 		return false
 	}
@@ -2303,7 +2482,7 @@ func (s *Server) handlePortfolioItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	gid := r.PathValue("gid")
-	if err := s.ac.Post(r.Context(), "/portfolios/"+url.PathEscape(gid)+"/addItem", nil, map[string]any{"item": body.GID}, nil); err != nil {
+	if err := s.client().Post(r.Context(), "/portfolios/"+url.PathEscape(gid)+"/addItem", nil, map[string]any{"item": body.GID}, nil); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -2319,7 +2498,7 @@ func (s *Server) handlePortfolioRemoveItem(w http.ResponseWriter, r *http.Reques
 		badRequest(w, "gid and item are required")
 		return
 	}
-	if err := s.ac.Post(r.Context(), "/portfolios/"+url.PathEscape(gid)+"/removeItem", nil, map[string]any{"item": item}, nil); err != nil {
+	if err := s.client().Post(r.Context(), "/portfolios/"+url.PathEscape(gid)+"/removeItem", nil, map[string]any{"item": item}, nil); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -2334,23 +2513,24 @@ func (s *Server) handleTeamDetail(w http.ResponseWriter, r *http.Request) {
 		s.teamDetail.Invalidate(gid)
 	}
 	detail, err := s.teamDetail.Get(r.Context(), gid, func(ctx context.Context) (*TeamDetail, error) {
+		ac := s.client()
 		var rawTeam aTeam
 		var rawUsers []aUser
 		var rawProjects []aProject
 		err := par(
 			func() error {
-				return s.ac.Get(ctx, "/teams/"+url.PathEscape(gid), url.Values{
+				return ac.Get(ctx, "/teams/"+url.PathEscape(gid), url.Values{
 					"opt_fields": {teamFields},
 				}, &rawTeam)
 			},
 			func() (err error) {
-				rawUsers, err = asana.GetAll[aUser](ctx, s.ac, "/teams/"+url.PathEscape(gid)+"/users", url.Values{
+				rawUsers, err = asana.GetAll[aUser](ctx, ac, "/teams/"+url.PathEscape(gid)+"/users", url.Values{
 					"opt_fields": {teamUserFields},
 				}, maxTeamUsers)
 				return
 			},
 			func() (err error) {
-				rawProjects, err = asana.GetAll[aProject](ctx, s.ac, "/teams/"+url.PathEscape(gid)+"/projects", url.Values{
+				rawProjects, err = asana.GetAll[aProject](ctx, ac, "/teams/"+url.PathEscape(gid)+"/projects", url.Values{
 					"archived":   {"false"},
 					"opt_fields": {projectListFields},
 				}, maxTeamProjects)
@@ -2412,7 +2592,7 @@ func (s *Server) handleCreateTeam(w http.ResponseWriter, r *http.Request) {
 		data["visibility"] = body.Visibility
 	}
 	var out aRef
-	if err := s.ac.Post(ctx, "/teams", url.Values{"opt_fields": {"gid,name"}}, data, &out); err != nil {
+	if err := s.client().Post(ctx, "/teams", url.Values{"opt_fields": {"gid,name"}}, data, &out); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -2438,9 +2618,10 @@ func (s *Server) handleInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	ac := s.client()
 	teamGID := strings.TrimSpace(body.TeamGID)
 	if teamGID != "" {
-		if err := s.ac.Post(ctx, "/teams/"+url.PathEscape(teamGID)+"/addUser", nil, map[string]any{"user": user}, nil); err != nil {
+		if err := ac.Post(ctx, "/teams/"+url.PathEscape(teamGID)+"/addUser", url.Values{"opt_fields": {"gid"}}, map[string]any{"user": user}, nil); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -2454,7 +2635,7 @@ func (s *Server) handleInvite(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := s.ac.Post(ctx, "/workspaces/"+url.PathEscape(ws)+"/addUser", nil, map[string]any{"user": user}, nil); err != nil {
+		if err := ac.Post(ctx, "/workspaces/"+url.PathEscape(ws)+"/addUser", url.Values{"opt_fields": {"gid"}}, map[string]any{"user": user}, nil); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -2474,7 +2655,7 @@ func (s *Server) handleRemoveTeamMember(w http.ResponseWriter, r *http.Request) 
 		badRequest(w, "gid and user are required")
 		return
 	}
-	if err := s.ac.Post(r.Context(), "/teams/"+url.PathEscape(gid)+"/removeUser", nil, map[string]any{"user": user}, nil); err != nil {
+	if err := s.client().Post(r.Context(), "/teams/"+url.PathEscape(gid)+"/removeUser", nil, map[string]any{"user": user}, nil); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -2503,37 +2684,47 @@ func (s *Server) handleUserProfile(w http.ResponseWriter, r *http.Request) {
 		s.userProfile.Invalidate(key)
 	}
 	profile, err := s.userProfile.Get(ctx, key, func(ctx context.Context) (*UserProfile, error) {
+		ac := s.client()
 		var rawUser aUser
 		var rawTeams []aRef
 		var rawTasks []aTask
 		err := parCtx(ctx,
 			func(ctx context.Context) error {
-				return s.ac.Get(ctx, "/users/"+url.PathEscape(gid), url.Values{
+				return ac.Get(ctx, "/users/"+url.PathEscape(gid), url.Values{
 					"opt_fields": {"gid,name,email,photo.image_60x60"},
 				}, &rawUser)
 			},
 			func(ctx context.Context) error {
-				// 개인 워크스페이스 등 팀 API 미지원 환경에서는 빈 배열을 허용한다.
-				ts, e := asana.GetAll[aRef](ctx, s.ac, "/users/"+url.PathEscape(gid)+"/teams", url.Values{
+				// 개인 워크스페이스 등 팀 API 미지원(400/402/403/404)일 때만 빈 배열 폴백하고, 401/429/5xx 는 오류로 돌려보낸다.
+				ts, e := asana.GetAll[aRef](ctx, ac, "/users/"+url.PathEscape(gid)+"/teams", url.Values{
 					"organization": {ws},
 					"opt_fields":   {"gid,name"},
 				}, maxTeamProjects)
-				if e == nil {
-					rawTeams = ts
+				if e != nil {
+					var ae *asana.Error
+					if errors.As(e, &ae) && (ae.Status == http.StatusBadRequest || ae.Status == http.StatusPaymentRequired || ae.Status == http.StatusForbidden || ae.Status == http.StatusNotFound) {
+						return nil
+					}
+					return e
 				}
+				rawTeams = ts
 				return nil
 			},
 			func(ctx context.Context) error {
-				// 권한·요금제 등으로 담당 작업 조회가 실패해도 프로필 기본 정보는 표시할 수 있게 빈 배열을 허용한다.
-				ts, e := asana.GetAll[aTask](ctx, s.ac, "/tasks", url.Values{
+				// 요금제·권한 제한(402/403)일 때만 빈 배열 폴백하고, 401/429/5xx 는 캐시 오염 방지를 위해 오류로 반환한다.
+				ts, e := asana.GetAll[aTask](ctx, ac, "/tasks", url.Values{
 					"assignee":        {gid},
 					"workspace":       {ws},
 					"completed_since": {"now"},
 					"opt_fields":      {taskRowFields},
 				}, maxListItems)
-				if e == nil {
-					rawTasks = ts
+				if e != nil {
+					if isPlanOrPermErr(e) {
+						return nil
+					}
+					return e
 				}
+				rawTasks = ts
 				return nil
 			},
 		)
@@ -2593,11 +2784,12 @@ func (s *Server) handleProjectCustomize(w http.ResponseWriter, r *http.Request) 
 		s.projectCustomize.Invalidate(key)
 	}
 	res, err := s.projectCustomize.Get(ctx, key, func(ctx context.Context) (*ProjectCustomize, error) {
+		ac := s.client()
 		var rawTemplates []aRef
 		var rawFields []aCustomField
 		err := parCtx(ctx,
 			func(ctx context.Context) error {
-				ts, e := asana.GetAll[aRef](ctx, s.ac, "/task_templates", url.Values{
+				ts, e := asana.GetAll[aRef](ctx, ac, "/task_templates", url.Values{
 					"project":    {gid},
 					"opt_fields": {"gid,name"},
 				}, maxProjectsList)
@@ -2611,7 +2803,7 @@ func (s *Server) handleProjectCustomize(w http.ResponseWriter, r *http.Request) 
 				return nil
 			},
 			func(ctx context.Context) error {
-				fs, e := asana.GetAll[aCustomField](ctx, s.ac, "/workspaces/"+url.PathEscape(ws)+"/custom_fields", url.Values{
+				fs, e := asana.GetAll[aCustomField](ctx, ac, "/workspaces/"+url.PathEscape(ws)+"/custom_fields", url.Values{
 					"opt_fields": {"gid,name,type,enabled"},
 				}, maxProjectsList)
 				if e != nil {
@@ -2665,7 +2857,9 @@ func (s *Server) handleProjectAddCustomField(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	ctx := r.Context()
+	ac := s.client()
 	fieldGID := strings.TrimSpace(body.CustomFieldGID)
+	createdNew := false
 	if fieldGID == "" {
 		name := strings.TrimSpace(body.Name)
 		if name == "" {
@@ -2687,7 +2881,7 @@ func (s *Server) handleProjectAddCustomField(w http.ResponseWriter, r *http.Requ
 			}
 		}
 		var created aRef
-		if err := s.ac.Post(ctx, "/custom_fields", url.Values{"opt_fields": {"gid"}}, map[string]any{
+		if err := ac.Post(ctx, "/custom_fields", url.Values{"opt_fields": {"gid"}}, map[string]any{
 			"workspace":        ws,
 			"name":             name,
 			"resource_subtype": body.Type,
@@ -2696,19 +2890,24 @@ func (s *Server) handleProjectAddCustomField(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		fieldGID = created.GID
+		createdNew = true
 	}
-	if err := s.ac.Post(ctx, "/projects/"+url.PathEscape(gid)+"/addCustomFieldSetting", nil, map[string]any{
+	if err := ac.Post(ctx, "/projects/"+url.PathEscape(gid)+"/addCustomFieldSetting", url.Values{"opt_fields": {"gid"}}, map[string]any{
 		"custom_field": fieldGID,
 	}, nil); err != nil {
+		if createdNew {
+			s.projectCustomize.InvalidateAll()
+		}
 		writeErr(w, err)
 		return
 	}
 	s.project.Invalidate(gid)
 	s.projectCustomize.InvalidateAll()
+	s.task.InvalidateAll()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
-// handleProjectRemoveCustomField 는 프로젝트에서 커스텀 필드 연결을 제거하고 프로젝트 캐시를 무효화한다.
+// handleProjectRemoveCustomField 는 프로젝트에서 커스텀 필드 연결을 제거하고 프로젝트·작업 캐시를 무효화한다.
 func (s *Server) handleProjectRemoveCustomField(w http.ResponseWriter, r *http.Request) {
 	gid := r.PathValue("gid")
 	field := r.PathValue("field")
@@ -2716,7 +2915,7 @@ func (s *Server) handleProjectRemoveCustomField(w http.ResponseWriter, r *http.R
 		badRequest(w, "gid and field are required")
 		return
 	}
-	if err := s.ac.Post(r.Context(), "/projects/"+url.PathEscape(gid)+"/removeCustomFieldSetting", nil, map[string]any{
+	if err := s.client().Post(r.Context(), "/projects/"+url.PathEscape(gid)+"/removeCustomFieldSetting", url.Values{"opt_fields": {"gid"}}, map[string]any{
 		"custom_field": field,
 	}, nil); err != nil {
 		writeErr(w, err)
@@ -2724,6 +2923,7 @@ func (s *Server) handleProjectRemoveCustomField(w http.ResponseWriter, r *http.R
 	}
 	s.project.Invalidate(gid)
 	s.projectCustomize.Invalidate(gid)
+	s.task.InvalidateAll()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -2742,6 +2942,7 @@ func (s *Server) handleInstantiateTaskTemplate(w http.ResponseWriter, r *http.Re
 		return
 	}
 	ctx := r.Context()
+	ac := s.client()
 	data := map[string]any{}
 	if name := strings.TrimSpace(body.Name); name != "" {
 		data["name"] = name
@@ -2751,7 +2952,7 @@ func (s *Server) handleInstantiateTaskTemplate(w http.ResponseWriter, r *http.Re
 		Status  string `json:"status"`
 		NewTask *aRef  `json:"new_task"`
 	}
-	if err := s.ac.Post(ctx, "/task_templates/"+url.PathEscape(gid)+"/instantiateTask", url.Values{
+	if err := ac.Post(ctx, "/task_templates/"+url.PathEscape(gid)+"/instantiateTask", url.Values{
 		"opt_fields": {"gid,status,new_task.gid"},
 	}, data, &job); err != nil {
 		writeErr(w, err)
@@ -2775,7 +2976,7 @@ func (s *Server) handleInstantiateTaskTemplate(w http.ResponseWriter, r *http.Re
 		}
 	}
 	var t aTask
-	if err := s.ac.Get(ctx, "/tasks/"+url.PathEscape(newGID), url.Values{"opt_fields": {taskRowFields}}, &t); err != nil {
+	if err := ac.Get(ctx, "/tasks/"+url.PathEscape(newGID), url.Values{"opt_fields": {taskRowFields}}, &t); err != nil {
 		s.invalidateMutation("")
 		writeErr(w, err)
 		return
@@ -2797,7 +2998,7 @@ func (s *Server) handleInstantiateTaskTemplate(w http.ResponseWriter, r *http.Re
 // handleDeleteProject deletes a project (web project ▾ "Delete project"): DELETE /projects/{gid}.
 func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	gid := r.PathValue("gid")
-	_, err := s.ac.Do(r.Context(), http.MethodDelete, "/projects/"+url.PathEscape(gid), nil, nil)
+	_, err := s.client().Do(r.Context(), http.MethodDelete, "/projects/"+url.PathEscape(gid), nil, nil)
 	s.project.Invalidate(gid)
 	s.projectOverview.Invalidate(gid)
 	s.projectCustomize.Invalidate(gid)
@@ -2826,7 +3027,7 @@ func (s *Server) handleRenameSection(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "name is required")
 		return
 	}
-	err := s.ac.Put(r.Context(), "/sections/"+url.PathEscape(gid), url.Values{"opt_fields": {"gid"}}, map[string]any{"name": body.Name}, nil)
+	err := s.client().Put(r.Context(), "/sections/"+url.PathEscape(gid), url.Values{"opt_fields": {"gid"}}, map[string]any{"name": body.Name}, nil)
 	s.invalidateMutation("")
 	if err != nil {
 		writeErr(w, err)
@@ -2838,7 +3039,7 @@ func (s *Server) handleRenameSection(w http.ResponseWriter, r *http.Request) {
 // handleDeleteSection deletes a section. Asana only deletes empty sections (and never the last one); its 4xx is passed on.
 func (s *Server) handleDeleteSection(w http.ResponseWriter, r *http.Request) {
 	gid := r.PathValue("gid")
-	_, err := s.ac.Do(r.Context(), http.MethodDelete, "/sections/"+url.PathEscape(gid), nil, nil)
+	_, err := s.client().Do(r.Context(), http.MethodDelete, "/sections/"+url.PathEscape(gid), nil, nil)
 	s.invalidateMutation("")
 	if err != nil {
 		writeErr(w, err)
@@ -2869,17 +3070,18 @@ func (s *Server) handleDuplicateSection(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
+	ac := s.client()
 	name := strings.TrimSpace(body.Name)
 	if name == "" {
 		var orig aRef
-		if err := s.ac.Get(ctx, "/sections/"+url.PathEscape(gid), url.Values{"opt_fields": {"name"}}, &orig); err != nil {
+		if err := ac.Get(ctx, "/sections/"+url.PathEscape(gid), url.Values{"opt_fields": {"name"}}, &orig); err != nil {
 			writeErr(w, err)
 			return
 		}
 		name = "Copy of " + orig.Name
 	}
 	var newSec aRef
-	err := s.ac.Post(ctx, "/projects/"+url.PathEscape(body.ProjectGID)+"/sections", url.Values{"opt_fields": {"gid,name"}},
+	err := ac.Post(ctx, "/projects/"+url.PathEscape(body.ProjectGID)+"/sections", url.Values{"opt_fields": {"gid,name"}},
 		map[string]any{"name": name, "insert_after": gid}, &newSec)
 	s.invalidateMutation("")
 	if err != nil {
@@ -2891,7 +3093,7 @@ func (s *Server) handleDuplicateSection(w http.ResponseWriter, r *http.Request) 
 		Name            string `json:"name"`
 		ResourceSubtype string `json:"resource_subtype"`
 	}
-	err = s.ac.Get(ctx, "/sections/"+url.PathEscape(gid)+"/tasks",
+	err = ac.Get(ctx, "/sections/"+url.PathEscape(gid)+"/tasks",
 		url.Values{"opt_fields": {"gid,name,resource_subtype"}, "limit": {fmt.Sprintf("%d", maxDupSectionTask)}}, &tasks)
 	if err != nil {
 		writeErr(w, err)
@@ -2907,14 +3109,18 @@ func (s *Server) handleDuplicateSection(w http.ResponseWriter, r *http.Request) 
 	}
 	// 1단계: 작업 복제 + Job 대기를 제한 동시성(4)으로 병렬 실행
 	newGIDs := make([]string, len(srcs))
-	jobQ := url.Values{"opt_fields": {"status,new_task.gid"}}
+	jobQ := url.Values{"opt_fields": {"gid,status,new_task.gid"}}
 	sem := make(chan struct{}, batchWriteConcurrency)
 	var wg sync.WaitGroup
 	for i, src := range srcs {
 		wg.Add(1)
 		go func(idx int, t dupSrc) {
 			defer wg.Done()
-			defer func() { _ = recover() }()
+			defer func() {
+				if rec := recover(); rec != nil {
+					log.Printf("asanad: duplicateSection worker panic: %v", rec)
+				}
+			}()
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
@@ -2926,7 +3132,7 @@ func (s *Server) handleDuplicateSection(w http.ResponseWriter, r *http.Request) 
 				Status  string `json:"status"`
 				NewTask *aRef  `json:"new_task"`
 			}
-			if err := s.ac.Post(ctx, "/tasks/"+url.PathEscape(t.gid)+"/duplicate", jobQ,
+			if err := ac.Post(ctx, "/tasks/"+url.PathEscape(t.gid)+"/duplicate", jobQ,
 				map[string]any{"name": t.name, "include": sectionDupInclude}, &job); err != nil {
 				return
 			}
@@ -2943,7 +3149,11 @@ func (s *Server) handleDuplicateSection(w http.ResponseWriter, r *http.Request) 
 	// 2단계: 원래 순서를 유지해 새 섹션에 배치
 	copied, failed := 0, 0
 	prevGID := ""
-	for _, newTaskGID := range newGIDs {
+	for idx, newTaskGID := range newGIDs {
+		if ctx.Err() != nil {
+			failed += len(newGIDs) - idx
+			break
+		}
 		if newTaskGID == "" {
 			failed++
 			continue
@@ -2952,7 +3162,7 @@ func (s *Server) handleDuplicateSection(w http.ResponseWriter, r *http.Request) 
 		if prevGID != "" {
 			add["insert_after"] = prevGID
 		}
-		if err := s.ac.Post(ctx, "/sections/"+url.PathEscape(newSec.GID)+"/addTask", nil, add, nil); err != nil {
+		if err := ac.Post(ctx, "/sections/"+url.PathEscape(newSec.GID)+"/addTask", nil, add, nil); err != nil {
 			failed++
 			continue
 		}
@@ -3082,6 +3292,7 @@ func (s *Server) handleImportProjectCSV(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
+	ac := s.client()
 	// 프로젝트 소속 워크스페이스를 우선 사용(다중 워크스페이스 대응), 단일 워크스페이스면 추가 조회 생략
 	ws := strings.TrimSpace(r.URL.Query().Get("workspace"))
 	if ws == "" {
@@ -3094,7 +3305,7 @@ func (s *Server) handleImportProjectCSV(w http.ResponseWriter, r *http.Request) 
 			var pMeta struct {
 				Workspace *aRef `json:"workspace"`
 			}
-			if err := s.ac.Get(ctx, "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {"workspace.gid"}}, &pMeta); err == nil && pMeta.Workspace != nil && pMeta.Workspace.GID != "" {
+			if err := ac.Get(ctx, "/projects/"+url.PathEscape(gid), url.Values{"opt_fields": {"workspace.gid"}}, &pMeta); err == nil && pMeta.Workspace != nil && pMeta.Workspace.GID != "" {
 				ws = pMeta.Workspace.GID
 			}
 		}
@@ -3104,7 +3315,7 @@ func (s *Server) handleImportProjectCSV(w http.ResponseWriter, r *http.Request) 
 	}
 	secMap := map[string]string{}
 	if hasSection {
-		secs, err := asana.GetAll[aRef](ctx, s.ac, "/projects/"+url.PathEscape(gid)+"/sections", url.Values{"opt_fields": {"gid,name"}}, maxListItems)
+		secs, err := asana.GetAll[aRef](ctx, ac, "/projects/"+url.PathEscape(gid)+"/sections", url.Values{"opt_fields": {"gid,name"}}, maxListItems)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -3121,7 +3332,7 @@ func (s *Server) handleImportProjectCSV(w http.ResponseWriter, r *http.Request) 
 				continue
 			}
 			var newSec aRef
-			if err := s.ac.Post(ctx, "/projects/"+url.PathEscape(gid)+"/sections", url.Values{"opt_fields": {"gid,name"}},
+			if err := ac.Post(ctx, "/projects/"+url.PathEscape(gid)+"/sections", url.Values{"opt_fields": {"gid,name"}},
 				map[string]any{"name": row.section}, &newSec); err == nil && newSec.GID != "" {
 				secMap[k] = newSec.GID
 			}
@@ -3135,7 +3346,14 @@ func (s *Server) handleImportProjectCSV(w http.ResponseWriter, r *http.Request) 
 		wg.Add(1)
 		go func(row importRow) {
 			defer wg.Done()
-			defer func() { _ = recover() }()
+			defer func() {
+				if rec := recover(); rec != nil {
+					log.Printf("asanad: importCSV worker panic: %v", rec)
+					mu.Lock()
+					failed++
+					mu.Unlock()
+				}
+			}()
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
@@ -3149,10 +3367,15 @@ func (s *Server) handleImportProjectCSV(w http.ResponseWriter, r *http.Request) 
 			if row.section != "" {
 				secGID = secMap[strings.ToLower(row.section)]
 			}
+			// memberships 를 직접 넘겨 POST /tasks 1회로 섹션 배치까지 끝내고 고아 작업을 방지한다.
 			taskData := map[string]any{
 				"workspace": ws,
 				"name":      row.name,
-				"projects":  []string{gid},
+			}
+			if secGID != "" {
+				taskData["memberships"] = []map[string]string{{"project": gid, "section": secGID}}
+			} else {
+				taskData["projects"] = []string{gid}
 			}
 			if row.notes != "" {
 				taskData["notes"] = row.notes
@@ -3161,19 +3384,11 @@ func (s *Server) handleImportProjectCSV(w http.ResponseWriter, r *http.Request) 
 				taskData["due_on"] = row.dueOn
 			}
 			var createdTask aRef
-			if err := s.ac.Post(ctx, "/tasks", url.Values{"opt_fields": {"gid"}}, taskData, &createdTask); err != nil || createdTask.GID == "" {
+			if err := ac.Post(ctx, "/tasks", url.Values{"opt_fields": {"gid"}}, taskData, &createdTask); err != nil || createdTask.GID == "" {
 				mu.Lock()
 				failed++
 				mu.Unlock()
 				return
-			}
-			if secGID != "" {
-				if err := s.ac.Post(ctx, "/sections/"+url.PathEscape(secGID)+"/addTask", nil, map[string]string{"task": createdTask.GID}, nil); err != nil {
-					mu.Lock()
-					failed++
-					mu.Unlock()
-					return
-				}
 			}
 			mu.Lock()
 			created++
@@ -3212,7 +3427,7 @@ func (s *Server) handleMoveTask(w http.ResponseWriter, r *http.Request) {
 	} else if body.InsertBefore != "" {
 		add["insert_before"] = body.InsertBefore
 	}
-	err := s.ac.Post(r.Context(), "/sections/"+url.PathEscape(body.SectionGID)+"/addTask", nil, add, nil)
+	err := s.client().Post(r.Context(), "/sections/"+url.PathEscape(body.SectionGID)+"/addTask", nil, add, nil)
 	s.invalidateMutation(gid) // also on error: state is unknown
 	if err != nil {
 		writeErr(w, err)
@@ -3222,7 +3437,7 @@ func (s *Server) handleMoveTask(w http.ResponseWriter, r *http.Request) {
 }
 
 // duplicateInclude is the documented set of POST /tasks/{gid}/duplicate "include" values that the web
-// "Duplicate task" dialog copies by default (dependencies is left out).
+// "Duplicate task" dialog copies by default (followers and dates are left out).
 // 웹 "Duplicate task" 대화상자의 기본 체크(설명·담당자·하위작업·첨부·태그·프로젝트·종속성·상위작업; 협업자·마감일은 해제)
 var duplicateInclude = []string{"notes", "assignee", "subtasks", "attachments", "tags", "projects", "dependencies", "parent"}
 
@@ -3253,13 +3468,14 @@ func (s *Server) handleDuplicateTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ctx := r.Context()
+	ac := s.client()
 	var job struct {
 		GID     string `json:"gid"`
 		Status  string `json:"status"`
 		NewTask *aRef  `json:"new_task"`
 	}
-	jobQ := url.Values{"opt_fields": {"status,new_task.gid"}}
-	err := s.ac.Post(ctx, "/tasks/"+url.PathEscape(gid)+"/duplicate", jobQ,
+	jobQ := url.Values{"opt_fields": {"gid,status,new_task.gid"}}
+	err := ac.Post(ctx, "/tasks/"+url.PathEscape(gid)+"/duplicate", jobQ,
 		map[string]any{"name": body.Name, "include": include}, &job)
 	s.invalidateMutation("") // also on error: state is unknown
 	if err != nil {
@@ -3286,7 +3502,7 @@ func (s *Server) handleDuplicateTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var t aTask
-	if err := s.ac.Get(ctx, "/tasks/"+url.PathEscape(newGID), url.Values{"opt_fields": {taskRowFields}}, &t); err != nil {
+	if err := ac.Get(ctx, "/tasks/"+url.PathEscape(newGID), url.Values{"opt_fields": {taskRowFields}}, &t); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -3328,7 +3544,7 @@ func (s *Server) handleComment(w http.ResponseWriter, r *http.Request) {
 		payload["parent_comment"] = pc
 	}
 	var st aStory
-	err := s.ac.Post(r.Context(), "/tasks/"+url.PathEscape(gid)+"/stories", url.Values{"opt_fields": {storyFields}}, payload, &st)
+	err := s.client().Post(r.Context(), "/tasks/"+url.PathEscape(gid)+"/stories", url.Values{"opt_fields": {storyFields}}, payload, &st)
 	s.invalidateMutation(gid)
 	if err != nil {
 		writeErr(w, err)
@@ -3337,7 +3553,7 @@ func (s *Server) handleComment(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, toStory(st))
 }
 
-// invalidateStory drops what a comment change affects: that task's detail and its row counts
+// invalidateStory drops what a comment change affects: that task's detail, its row counts, and inbox
 // (or all cached tasks/counts when ?task= is omitted).
 func (s *Server) invalidateStory(taskGID string) {
 	if taskGID != "" {
@@ -3347,6 +3563,7 @@ func (s *Server) invalidateStory(taskGID string) {
 		s.task.InvalidateAll()
 		s.counts.InvalidateAll()
 	}
+	s.inbox.InvalidateAll()
 }
 
 // handlePatchStory edits a comment: PUT /stories/{gid} with any of text|html_text, is_pinned, liked.
@@ -3389,7 +3606,7 @@ func (s *Server) handlePatchStory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var st aStory
-	err := s.ac.Put(r.Context(), "/stories/"+url.PathEscape(r.PathValue("gid")), url.Values{"opt_fields": {storyFields}}, payload, &st)
+	err := s.client().Put(r.Context(), "/stories/"+url.PathEscape(r.PathValue("gid")), url.Values{"opt_fields": {storyFields}}, payload, &st)
 	s.invalidateStory(r.URL.Query().Get("task"))
 	if err != nil {
 		writeErr(w, err)
@@ -3399,7 +3616,7 @@ func (s *Server) handlePatchStory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteStory(w http.ResponseWriter, r *http.Request) {
-	_, err := s.ac.Do(r.Context(), http.MethodDelete, "/stories/"+url.PathEscape(r.PathValue("gid")), nil, nil)
+	_, err := s.client().Do(r.Context(), http.MethodDelete, "/stories/"+url.PathEscape(r.PathValue("gid")), nil, nil)
 	s.invalidateStory(r.URL.Query().Get("task"))
 	if err != nil {
 		writeErr(w, err)
@@ -3453,7 +3670,7 @@ func (s *Server) handleInboxRead(w http.ResponseWriter, r *http.Request) {
 	var out struct {
 		FailedGIDs []string `json:"failed_gids"`
 	}
-	err := s.ac.Post(ctx, "/users/me/notifications/"+op, nil, map[string]any{"workspace": body.Workspace, "notification_gids": body.GIDs}, &out)
+	err := s.client().Post(ctx, "/users/me/notifications/"+op, nil, map[string]any{"workspace": body.Workspace, "notification_gids": body.GIDs}, &out)
 	s.inbox.InvalidateAll()
 	if err != nil {
 		writeErr(w, err)
