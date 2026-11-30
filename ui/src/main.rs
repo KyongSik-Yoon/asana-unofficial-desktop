@@ -627,8 +627,12 @@ pub struct App {
     task_likes_loading: HashSet<String>,
     /// 태스크 패널에서 펼친 답글 스레드(부모 comment_gid 또는 story gid)
     pub expanded_threads: HashSet<String>,
+    /// 웹처럼 최신 댓글 3개만 보이다가 "N more comments" 를 누른 작업
+    pub comments_expanded: HashSet<String>,
     /// 태스크 패널 프로젝트 아래 커스텀 필드 접힘 여부
     pub pane_proj_collapsed: bool,
+    /// 웹 "Search fields": Some 이면 프로젝트 머리글에 검색 칸을 열고 필드 줄을 이름·값으로 거른다
+    pub pane_field_query: Option<String>,
     /// 태스크 패널 하위작업 정렬(true: 미완료 우선)
     pub subtask_sort_incomplete: bool,
     /// 마우스가 올라간 태스크 패널 프로젝트 행(× 제거 버튼 표시)
@@ -776,7 +780,9 @@ pub enum Message {
     TaskLikesHover(String),
     TaskLikesLoaded(String, Result<Vec<ipc::UserRef>, String>),
     ToggleThread(String),
+    ExpandComments(String),
     TogglePaneProjFields,
+    PaneFieldSearch(Option<String>),
     ToggleSubtaskSort,
     PaneProjHover(Option<String>),
     PaneProjUnhover(String),
@@ -1233,7 +1239,9 @@ impl App {
             task_likes: HashMap::new(),
             task_likes_loading: HashSet::new(),
             expanded_threads: HashSet::new(),
+            comments_expanded: HashSet::new(),
             pane_proj_collapsed: false,
+            pane_field_query: None,
             subtask_sort_incomplete: false,
             pane_proj_hover: None,
             grip_hover: None,
@@ -2643,6 +2651,7 @@ impl App {
                 Task::none()
             }
             Message::OpenTask(gid) => {
+                self.pane_field_query = None;
                 if self.tab().pane.as_deref() == Some(gid.as_str()) {
                     return Task::none();
                 }
@@ -4491,9 +4500,21 @@ impl App {
                 }
                 Task::none()
             }
+            Message::ExpandComments(task) => {
+                self.comments_expanded.insert(task);
+                Task::none()
+            }
             Message::ToggleThread(key) => {
                 if !self.expanded_threads.remove(&key) {
                     self.expanded_threads.insert(key);
+                }
+                Task::none()
+            }
+            Message::PaneFieldSearch(q) => {
+                let opening = self.pane_field_query.is_none() && q.is_some();
+                self.pane_field_query = q;
+                if opening {
+                    return iced::widget::operation::focus(crate::pane::FIELD_SEARCH_ID);
                 }
                 Task::none()
             }
