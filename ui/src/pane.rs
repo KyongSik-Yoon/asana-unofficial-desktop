@@ -727,6 +727,7 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
     let ko = app.lang == crate::i18n::Lang::Ko;
     let me_gid = app.me.as_ref().map(|m| m.gid.as_str()).unwrap_or("");
     let mut avatars = row![].spacing(-4.0).align_y(Alignment::Center);
+    let mut collab_tip: Option<String> = None;
     if let Some(d) = detail && !d.row.followers.is_empty() {
         let mut group = row![].spacing(-4.0).align_y(Alignment::Center);
         for f in d.row.followers.iter().take(4) {
@@ -755,9 +756,11 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
                 }
             })
             .collect();
-        avatars = avatars.push(widgets::tip_bottom(pal, group, names.join("\n")));
+        let joined = names.join("\n");
+        avatars = avatars.push(widgets::tip_bottom(pal, group, joined.clone()));
+        collab_tip = Some(joined);
     }
-    // 웹: 협업자 아바타 옆 "+" → 협업자 추가·빼기
+    // 웹: 협업자 아바타 옆 "+" → 협업자 추가·빼기(툴팁은 협업자 묶음과 같은 이름 목록)
     let followers_open = app.pane_picker.as_ref().is_some_and(|p| p.kind == crate::PickKind::Followers);
     let plus = button(container(Icon::Plus.view_hover(12.0, pal.icon, pal.icon_hover)).center(Length::Fill))
         .on_press(Message::OpenPanePicker(crate::PickKind::Followers))
@@ -769,10 +772,9 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
             border: Border { radius: 12.0.into(), width: 1.0, color: pal.border_hover },
             ..Default::default()
         });
-    let plus_anchor: Element<Message> = if followers_open {
-        plus.into()
-    } else {
-        widgets::tip_bottom(pal, plus, if ko { "협업자 추가 또는 제거" } else { "Add or remove collaborators" })
+    let plus_anchor: Element<Message> = match collab_tip.filter(|_| !followers_open) {
+        Some(names) => widgets::tip_bottom(pal, plus, names),
+        None => plus.into(),
     };
     avatars = avatars.push(crate::popover::popover(plus_anchor, detail.filter(|_| followers_open).and_then(|d| picker_popup(app, d)), Message::ClosePanePicker));
     let share = button(row![Icon::Users.view(12.0, pal.text), t(s.share, ty::SMALL, pal.text, theme::regular())].spacing(4).align_y(Alignment::Center).height(Length::Fill))
@@ -780,9 +782,9 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
         .height(Length::Fixed(28.0))
         .padding([0, 8])
         .style(chip_style(None, pal.border_strong));
-    // 웹: 좋아요, 첨부(📎), 하위작업(⧉), 링크 복사, 인앱 전체화면 토글, ⋯, 닫기
+    // 웹: 좋아요(500ms), 첨부(📎), 하위작업(⧉), 링크 복사, 인앱 전체화면 토글, ⋯, 닫기
     let liked = detail.is_some_and(|d| d.row.liked);
-    let like: Element<Message> = widgets::tip_bottom(
+    let like: Element<Message> = widgets::tip_bottom_delay(
         pal,
         button(container(if liked { Icon::LikeFilled.view(16.0, pal.primary_text) } else { Icon::Like.view_hover(16.0, pal.icon, pal.icon_hover) }).center(Length::Fill))
             .on_press(Message::ToggleLike)
@@ -791,6 +793,7 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
             .padding(0)
             .style(widgets::ghost_style(pal, 6.0, pal.icon)),
         if ko { "이 작업 좋아요" } else { "Like this task" },
+        500,
     );
     let expand_btn: Element<Message> = widgets::tip_bottom_k(
         pal,
@@ -1019,7 +1022,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     let due_anchor: Element<Message> = if open.is_some() {
         due_btn.into()
     } else {
-        widgets::tip_top_k(pal, due_btn, if ko { "마감일" } else { "Due date" }, &["Tab", "D"])
+        widgets::tip_top_k_delay(pal, due_btn, if ko { "마감일" } else { "Due date" }, &["Tab", "D"], 500)
     };
     let due: Element<Message> = crate::popover::popover(
         due_anchor,
@@ -1578,9 +1581,9 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
     };
     let mut head = row![t(name, ty::BODY, pal.text, theme::semibold()), when_el].spacing(6).align_y(Alignment::Center).height(Length::Fixed(32.0));
     if show_tools {
-        let icon_tool = |content: Element<'a, Message>, msg: Message, label: &'a str| -> Element<'a, Message> {
+        let icon_tool = |content: Element<'a, Message>, msg: Message, label: &'a str, delay_ms: u64| -> Element<'a, Message> {
             let btn = button(container(content).center(Length::Fill)).on_press(msg).width(Length::Fixed(28.0)).height(Length::Fixed(24.0)).padding(0).style(widgets::ghost_style(pal, 6.0, pal.icon));
-            widgets::tip_top(pal, btn, label)
+            widgets::tip_top_delay(pal, btn, label, delay_ms)
         };
         let text_tool = |content: Element<'a, Message>, msg: Message, label: &'a str| -> Element<'a, Message> {
             let btn = button(container(content).center_y(Length::Fill)).on_press(msg).height(Length::Fixed(24.0)).padding([0, 8]).style(widgets::ghost_style(pal, 6.0, pal.icon));
@@ -1606,10 +1609,10 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
             "React with :+1:"
         };
         let bar = row![
-            icon_tool(emoji("👍"), Message::StoryLike(task.clone(), sg.clone()), like_tip),
-            icon_tool(emoji("👀"), web.clone(), if ko { ":eyes: 반응" } else { "React with :eyes:" }),
-            icon_tool(emoji("🙌"), web.clone(), if ko { ":raised_hands: 반응" } else { "React with :raised_hands:" }),
-            icon_tool(Icon::EmojiAdd.view(16.0, pal.icon).into(), web.clone(), if ko { "반응 추가" } else { "Add reaction" }),
+            icon_tool(emoji("👍"), Message::StoryLike(task.clone(), sg.clone()), like_tip, 300),
+            icon_tool(emoji("👀"), web.clone(), if ko { ":eyes: 반응" } else { "React with :eyes:" }, 300),
+            icon_tool(emoji("🙌"), web.clone(), if ko { ":raised_hands: 반응" } else { "React with :raised_hands:" }, 300),
+            icon_tool(Icon::EmojiAdd.view(16.0, pal.icon).into(), web.clone(), if ko { "반응 추가" } else { "Add reaction" }, 500),
             sep(),
             text_tool(
                 row![Icon::Comment.view(14.0, pal.icon), t(if ko { "답글" } else { "Reply" }, ty::SMALL, pal.text_weak, theme::medium())].spacing(4).align_y(Alignment::Center).into(),
@@ -1704,10 +1707,11 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
         for r in others {
             chips = chips.push(chip(r.emoji_base.clone(), r.count, r.reacted, web.clone()));
         }
-        chips = chips.push(widgets::tip_top(
+        chips = chips.push(widgets::tip_top_delay(
             pal,
             button(Icon::EmojiAdd.view_hover(16.0, pal.icon, pal.icon_hover)).on_press(web.clone()).padding(4).style(widgets::ghost_style(pal, 6.0, pal.icon)),
             if ko { "반응 추가" } else { "Add reaction" },
+            500,
         ));
         col = col.push(container(chips).padding(Padding { top: 6.0, ..Padding::ZERO }));
     }
@@ -2018,7 +2022,7 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
     };
     let toggle_icon = |icon: Icon, open: bool, msg: Message, tip: &'static str| -> Element<'a, Message> {
         let fg = if open { pal.primary_text } else { pal.icon };
-        widgets::tip_top(
+        widgets::tip_top_delay(
             pal,
             button(container(icon.view(16.0, fg)).center(Length::Fill))
                 .on_press(msg)
@@ -2041,6 +2045,7 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
                     snap: true,
                 }),
             tip,
+            500,
         )
     };
     let emoji_btn = crate::popover::popover(
@@ -2054,9 +2059,9 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
         Message::ComposerPopup(None),
     );
     let tools = row![
-        widgets::tip_top(pal, icon_button(pal, Icon::Plus, 16.0, 24.0, Message::AttachFiles), if ko { "콘텐츠 추가" } else { "Add content" }),
+        widgets::tip_top_delay(pal, icon_button(pal, Icon::Plus, 16.0, 24.0, Message::AttachFiles), if ko { "콘텐츠 추가" } else { "Add content" }, 500),
         emoji_btn,
-        widgets::tip_top(pal, icon_button(pal, Icon::At, 16.0, 24.0, Message::InsertAt), if ko { "멘션" } else { "At-mention" }),
+        widgets::tip_top_delay(pal, icon_button(pal, Icon::At, 16.0, 24.0, Message::InsertAt), if ko { "멘션" } else { "At-mention" }, 500),
         app_btn,
         space::horizontal(),
         notify,

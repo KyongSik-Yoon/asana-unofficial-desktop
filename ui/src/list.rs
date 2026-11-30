@@ -231,7 +231,7 @@ fn header_cell<'a>(app: &'a App, label: &'a str, width: Length, pad_left: f32, p
     .into();
     let cell_el: Element<Message> = if key == Some(Col::Due) {
         let ko = app.lang == crate::i18n::Lang::Ko;
-        widgets::tip_top(pal, cell_el, if ko { "마감일" } else { "Due date" })
+        widgets::tip_top_delay(pal, cell_el, if ko { "마감일" } else { "Due date" }, 500)
     } else {
         cell_el
     };

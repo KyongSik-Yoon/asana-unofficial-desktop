@@ -102,3 +102,30 @@ DOM 실측(getBoundingClientRect·getComputedStyle)과 스크린샷을 asana-ui 
 2026-11-24 실제 계정에서 데몬 소켓 경유로 검증(비공개 테스트 작업을 만든 뒤 삭제): 생성(요청 섹션에 들어감), 완료/해제, 이름 변경,
 설명 저장(특수문자 포함 평문 → html_notes 는 이스케이프된 평문), 댓글, 변경 후 내 작업 캐시 무효화 — 모두 정상.
 UI 버튼을 눌러 보는 클릭 검증은 아직 하지 않았다(캡처 순회는 화면 상태만 확인).
+
+## 7. 호버·툴팁 (웹 실측 2026-11-30, 라이트·영어 UI)
+
+### 모양·지연·위치
+- **기본 툴팁**: 배경 `#333333`, 글자 `#f3f3f3`, `radius 4px`, `padding 8px 12px`, `12px/18px` weight 400, 긴 문구 `max_width ~174px` 줄바꿈.
+- **키캡**: 배경 `#1e1e1e`, 테두리 `1px #a0a0a0`, `radius 4px`, `12px` weight 500, 좌우 `4px` 패딩, 높이 `16px`, 문구·키 사이 `4px` 간격(앱이 실제 지원하는 단축키만 표시).
+- **지연**: 기본 `300ms`. 약 `500ms`(패널 좋아요·패널 마감일 필드·댓글 `Add reaction`·작성창 `Add content`/`Emoji`/`At-mention`/`Appreciations`·목록 `Due date` 열 머리글). `1000ms`(보드 카드 미완료 체크 원).
+- **위치**: 기본 대상 위 가운데, 창 상단 버튼은 아래.
+
+### 화면별 실측 반영
+| 영역 | 실측 툴팁·호버 동작 | 툴팁 없음 |
+|---|---|---|
+| 상단바·사이드바 | 사이드바 토글 `"Hide sidebar"`(아래), 도움말 `"Help with Asana"`, Work `+` `"New project or portfolio"` | 검색창(`Ctrl K` 포함), Create, 프로필 아바타, 사이드바 프로젝트 항목(배경 강조만, 호버 `⋯` 없음) |
+| 홈 | 위젯 `⋯` `"Actions"`, 상태 배지(상태 이름), 빈 마감일 `"Add due date"` | 자물쇠, 작업 제목, 프로젝트 칩(말줄임 포함), 완료 수, 협업자 수 |
+| 목록 보기 | 행 호버 `>` 아이콘 `"Details"`, 완료 체크 녹색 호버, 하위작업 수 `"View subtasks"`, 상태 배지(상태 이름), 빈 마감일 `"Add due date"`, 협업자 묶음(1줄 1명), Projects 칸 `"This task is also part of these projects"`, 공개 범위 `"This task is visible to everyone in <workspace>."`, 섹션 접기 `"Collapse this group"`, `Due date` 열 머리글 `"Due date"`(500ms), 열 추가 `+` `"Add field"`, 툴바 `▾` `"More actions"`, 필터 `×` `"Clear filters"`, 검색 `"Search this view"`, 제목 `▾` `"Actions"`, 탭 `+` `"Add tab"` | 왼쪽 드래그 손잡이, 목록 완료 체크, 펼침 삼각형·댓글/좋아요/첨부 수, 부모 링크·작업 제목, Add task, Filter/Sort/Group/Options |
+| 프로젝트 헤더 | 제목 `▾` `"Actions"`, 별 `"Remove from starred"` / `"Add to starred"` | 팀 브레드크럼, Set status, Share, Customize, 멤버 아바타 묶음 |
+| 보드 | 열 머리글 접기 `"Collapse group"` / `+` `"Add task"` / `⋯` `"More actions"`, 카드 연필 `"Edit"`, 미완료 체크 원 `"Mark task complete"`(1000ms), 빈 마감일 `"Add due date"` | — |
+| 캘린더·타임라인 | 캘린더 `"Previous week"` / `"Next week"`, 타임라인 `"Previous period"` / `"Next period"` / `"Zoom out"` / `"Zoom in"` | Today |
+| 태스크 패널 | Mark complete 호버색(`#d7fed8` / `#46a75a` / `#257137`), 협업자 묶음·`+` 모두 협업자 이름 1줄 1명(본인 `"You"`), 좋아요 `"Like this task"`(500ms), 링크 복사 `"Copy task link"`, 전체화면 `"Full screen"`(`Tab X`), `⋯` `"More"`, 닫기 `"Close"`(`Esc`), 담당자 `×` `"Remove assignee"`, 마감일 `"Due date"`(`Tab D`, 500ms), Projects `+` `"Add project"`, 프로젝트 행 호버 `×` `"Remove project"`, 하위작업 `+` `"Add subtask"`, 첨부 `+` `"Add attachment"`, 댓글 시각 절대 시각(`Nov 27, 2026 at 5:18pm`), 댓글 호버 바(`"React with :+1:"` / `"Remove :+1: reaction"`, `"React with :eyes:"`, `"Add reaction"` 500ms, `"Reply in thread"`, `"More options"`), 반응 추가 `+` `"Add reaction"`(500ms), 작성창 `"Add content"` / `"Emoji"` / `"At-mention"` / `"Appreciations"`(각 500ms) / 전송 `"Comment"` | Mark complete, Share |
+| 수신함 | 카드 호버 북마크 `"Add to bookmarks"`(`W`) · 보관 `"Archive"`(`E`), 우상단 `⋯` `"More actions"`, 탭 추가 `+` `"Add tab"` | — |
+
+### 미측정 · 추정 문구 · 앱에 없는 항목 · 앱 고유
+- **미측정**: 다크 테마 툴팁 색, 태그 칩, 수신함 안 읽음 점, 프로젝트 목록 섹션 헤더 `+`/`⋯`, 의존관계, 정렬/그룹 `×`, 채워진 마감일, 담당자·작성자·좋아요 열, 보드 카드 좋아요·댓글/첨부 수, 수신함 Filter/Sort/Density, 홈 My week.
+- **추정 문구**: `"Like this task"`, `"Copy task link"`(웹 실측은 커스텀 작업 유형 문구), `"Add to starred"`, `"At-mention"`.
+- **앱에 없어 미반영**: 목록 행 호버 `⇅` 이동(`"Move tasks between sections"`, `Tab U`), 상단바/레일 `Invite`, `Work with Dash`(`Tab J`), 목록 검색 단축키 `Ctrl Shift G` 키캡, 하위작업 `"Filter / Sort"`, 반응 알약 `"👍 You and <이름>"`(반응 사용자 목록 미수집), 수신함 카드 호버 `⋯`·반응 바, 보드 카드 담당자 아바타 프로필 호버 카드, My tasks `Share` 툴팁(`"Share this space with teammates to let them organize your work."`), 툴팁 작은 삼각 caret(iced 기본 `tooltip` 위젯 한계).
+- **웹 근거 없음(앱 고유 유지)**: 탭 바 닫기(`Ctrl W`)·새 탭(`Ctrl T`)·잘린 탭 제목 툴팁, 리사이즈 경계선 호버 강조, 이 PC 즐겨찾기.
+

@@ -272,13 +272,23 @@ pub fn tip_bottom<'a>(pal: Palette, content: impl Into<Element<'a, Message>>, la
     tip(pal, content, label, iced::widget::tooltip::Position::Bottom)
 }
 
+pub fn tip_bottom_delay<'a>(
+    pal: Palette,
+    content: impl Into<Element<'a, Message>>,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    delay_ms: u64,
+) -> Element<'a, Message> {
+    tip_delay(pal, content, label, iced::widget::tooltip::Position::Bottom, delay_ms)
+}
+
 /// 단축키 키캡이 함께 표시되는 툴팁(Asana 웹 실측: #1e1e1e 바탕, 1px #a0a0a0 테두리, r4, 높이 16px, 좌우 4px, 간격 4px).
-pub fn tip_keys<'a>(
+pub fn tip_keys_delay<'a>(
     pal: Palette,
     content: impl Into<Element<'a, Message>>,
     label: impl iced::widget::text::IntoFragment<'a>,
     keys: &'a [&'a str],
     pos: iced::widget::tooltip::Position,
+    delay_ms: u64,
 ) -> Element<'a, Message> {
     let fg = tooltip_fg(pal);
     let mut r = iced::widget::row![t(label, (12.0, 18.0), fg, theme::regular())]
@@ -303,12 +313,32 @@ pub fn tip_keys<'a>(
         pos,
     )
     .gap(6.0)
-    .delay(std::time::Duration::from_millis(300))
+    .delay(std::time::Duration::from_millis(delay_ms))
     .into()
+}
+
+pub fn tip_keys<'a>(
+    pal: Palette,
+    content: impl Into<Element<'a, Message>>,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    keys: &'a [&'a str],
+    pos: iced::widget::tooltip::Position,
+) -> Element<'a, Message> {
+    tip_keys_delay(pal, content, label, keys, pos, 300)
 }
 
 pub fn tip_top_k<'a>(pal: Palette, content: impl Into<Element<'a, Message>>, label: impl iced::widget::text::IntoFragment<'a>, keys: &'a [&'a str]) -> Element<'a, Message> {
     tip_keys(pal, content, label, keys, iced::widget::tooltip::Position::Top)
+}
+
+pub fn tip_top_k_delay<'a>(
+    pal: Palette,
+    content: impl Into<Element<'a, Message>>,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    keys: &'a [&'a str],
+    delay_ms: u64,
+) -> Element<'a, Message> {
+    tip_keys_delay(pal, content, label, keys, iced::widget::tooltip::Position::Top, delay_ms)
 }
 
 pub fn tip_bottom_k<'a>(pal: Palette, content: impl Into<Element<'a, Message>>, label: impl iced::widget::text::IntoFragment<'a>, keys: &'a [&'a str]) -> Element<'a, Message> {
