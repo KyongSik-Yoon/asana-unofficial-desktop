@@ -206,17 +206,23 @@ pub fn view<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Mes
 
 fn header_cell<'a>(app: &'a App, label: &'a str, width: Length, pad_left: f32, pad_right: f32, key: Option<Col>, my: bool) -> Element<'a, Message> {
     let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
     let open = app.view_menu == Some(crate::viewopts::Menu::Column(key));
     let hovered = app.header_hover == Some(key);
     // 웹: 머리글에 마우스를 올리면 ▾(열 옵션)
     let caret: Element<Message> = if hovered || open {
-        let b = button(container(Icon::ChevronDown.view(12.0, pal.icon)).center(Length::Fill))
+        let b = button(container(Icon::ChevronDown.view_hover(12.0, pal.icon, pal.icon_hover)).center(Length::Fill))
             .on_press(Message::ViewMenu(if open { None } else { Some(crate::viewopts::Menu::Column(key)) }))
             .width(Length::Fixed(22.0))
             .height(Length::Fixed(22.0))
             .padding(0)
             .style(widgets::ghost_style(pal, 4.0, pal.icon));
-        crate::popover::popover(b, open.then(|| crate::toolbar::column_menu(app, key, my)), Message::ViewMenu(None)).into()
+        let anchor: Element<Message> = if open {
+            b.into()
+        } else {
+            widgets::tip_bottom(pal, b, if ko { "열 옵션" } else { "Column options" })
+        };
+        crate::popover::popover(anchor, open.then(|| crate::toolbar::column_menu(app, key, my)), Message::ViewMenu(None)).into()
     } else {
         space().width(0).into()
     };
@@ -470,10 +476,20 @@ fn section_header<'a>(app: &'a App, gid: String, name: String, collapsed: bool, 
     };
     let mut r = row![toggle, title].spacing(2).align_y(Alignment::Center);
     let menu_open = app.section_menu.as_deref() == Some(gid.as_str());
+    let ko = app.lang == crate::i18n::Lang::Ko;
     if real && (app.section_hover.as_deref() == Some(gid.as_str()) || menu_open) {
-        r = r.push(widgets::icon_button(pal, Icon::Plus, 14.0, 24.0, Message::StartAddTop(gid.clone())));
+        r = r.push(widgets::tip_top(
+            pal,
+            widgets::icon_button(pal, Icon::Plus, 14.0, 24.0, Message::StartAddTop(gid.clone())),
+            if ko { "섹션에 작업 추가" } else { "Add task to section" },
+        ));
         let empty = deletable;
-        let more = widgets::icon_button(pal, Icon::More, 14.0, 24.0, Message::SectionMenu(if menu_open { None } else { Some(gid.clone()) }));
+        let more_btn = widgets::icon_button(pal, Icon::More, 14.0, 24.0, Message::SectionMenu(if menu_open { None } else { Some(gid.clone()) }));
+        let more: Element<Message> = if menu_open {
+            more_btn
+        } else {
+            widgets::tip_top(pal, more_btn, if ko { "섹션 더보기" } else { "More section actions" })
+        };
         let menu = menu_open.then(|| crate::toolbar::section_menu(app, &gid, empty, deletable, Some(url).filter(|u| !u.is_empty())));
         r = r.push(crate::popover::popover(more, menu, Message::SectionMenu(None)));
     }
@@ -512,14 +528,18 @@ pub fn status_badge<'a>(pal: crate::theme::Palette, st: &crate::ipc::CustomStatu
         bg = bg.scale_alpha(0.65);
     }
     let ch: String = if st.abbr.is_empty() { st.name.chars().take(1).collect() } else { st.abbr.clone() };
-    container(t(ch, (size * 0.75, size), fg, theme::medium()))
+    let badge = container(t(ch, (size * 0.75, size), fg, theme::medium()))
         .center(Length::Fixed(size))
         .style(move |_| container::Style {
             background: Some(Background::Color(bg)),
             border: Border { radius: 3.0.into(), ..Border::default() },
             ..Default::default()
-        })
-        .into()
+        });
+    if st.name.is_empty() {
+        badge.into()
+    } else {
+        widgets::tip_top(pal, badge, st.name.clone())
+    }
 }
 
 /// 커스텀 작업 유형 상태 배지. 상태가 없으면 체크 원.
@@ -532,18 +552,36 @@ pub fn status_mark<'a>(app: &'a App, task: &'a TaskRow, size: f32) -> Element<'a
 
 fn check<'a>(app: &'a App, task: &'a TaskRow, size: f32) -> Element<'a, Message> {
     let pal = app.pal;
-    let (icon, color) = if task.completed {
-        (Icon::CheckCircleFilled, pal.success_icon)
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let completed = task.completed;
+    let icon_el: Element<Message> = if completed {
+        Icon::CheckCircleFilled.view(size, pal.success_icon).into()
     } else if task.resource_subtype == "milestone" {
-        (Icon::Milestone, pal.icon)
+        Icon::Milestone.view_hover(size, pal.icon, pal.success_icon).into()
     } else {
-        (Icon::CheckCircle, pal.icon)
+        Icon::CheckCircle.view_hover(size, pal.icon, pal.success_icon).into()
     };
-    button(icon.view(size, color))
-        .on_press(Message::ToggleComplete(task.gid.clone(), !task.completed))
+    let btn = button(icon_el)
+        .on_press(Message::ToggleComplete(task.gid.clone(), !completed))
         .padding(0)
-        .style(row_style(Color::TRANSPARENT, None))
-        .into()
+        .style(move |_, st| button::Style {
+            background: if matches!(st, button::Status::Hovered) {
+                Some(Background::Color(if completed { pal.bg_hover } else { pal.success_bg }))
+            } else {
+                None
+            },
+            text_color: pal.icon,
+            border: Border { radius: (size / 2.0).into(), ..Border::default() },
+            ..Default::default()
+        });
+    let label = if completed {
+        if ko { "미완료로 표시" } else { "Mark task incomplete" }
+    } else if ko {
+        "완료로 표시"
+    } else {
+        "Mark task complete"
+    };
+    widgets::tip_top(pal, btn, label)
 }
 
 pub fn due_text<'a>(app: &'a App, due: Option<&str>) -> Element<'a, Message> {
@@ -564,10 +602,13 @@ pub fn due_text<'a>(app: &'a App, due: Option<&str>) -> Element<'a, Message> {
 
 /// 마감일 칸: 누르면 날짜·시각 선택 팝오버(웹: 칸 클릭)
 pub fn due_cell<'a>(app: &'a App, task: &'a TaskRow, anchor: crate::picker::Anchor) -> Element<'a, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
     let open = app.due_picker.as_ref().filter(|p| p.gid == task.gid && p.anchor == anchor);
-    let label: Element<Message> = match dates::range_label(task.start_on.as_deref(), task.due_on.as_deref(), task.due_at.as_deref(), app.s, app.lang, dates::today()) {
+    let range = dates::range_label(task.start_on.as_deref(), task.due_on.as_deref(), task.due_at.as_deref(), app.s, app.lang, dates::today());
+    let has_date = range.is_some();
+    let label: Element<Message> = match range {
         Some((lbl, tone)) => {
-            let pal = app.pal;
             let color = match tone {
                 DueTone::Overdue => pal.danger_text,
                 DueTone::Soon => pal.success_text,
@@ -575,14 +616,26 @@ pub fn due_cell<'a>(app: &'a App, task: &'a TaskRow, anchor: crate::picker::Anch
             };
             t(lbl, ty::BODY, color, theme::regular()).into()
         }
-        None => Icon::DueEmpty.view(24.0, app.pal.icon).into(),
+        None => Icon::DueEmpty.view_hover(24.0, pal.icon, pal.icon_hover).into(),
     };
     let base = button(label)
         .on_press(Message::OpenDuePicker(task.gid.clone(), anchor))
-        .padding(0)
-        .style(row_style(Color::TRANSPARENT, None));
+        .padding([2, 4])
+        .style(widgets::ghost_style(pal, 4.0, pal.text_weak));
+    let trigger: Element<Message> = if open.is_some() {
+        base.into()
+    } else {
+        let tip_lbl = if has_date {
+            if ko { "마감일 변경" } else { "Change due date" }
+        } else if ko {
+            "마감일 설정"
+        } else {
+            "Set due date"
+        };
+        widgets::tip_top(pal, base, tip_lbl)
+    };
     crate::popover::popover(
-        base,
+        trigger,
         open.map(|p| crate::picker::view_full(app, p, task.start_on.as_deref(), task.due_on.as_deref(), task.due_at.as_deref())),
         Message::CloseDuePicker,
     )
@@ -601,11 +654,22 @@ fn cell<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
 
 /// 좋아요 수(내가 눌렀으면 웹처럼 파란 꽉 찬 엄지)
 fn like_count<'a>(app: &'a App, task: &TaskRow) -> Element<'a, Message> {
-    if !task.liked {
-        return count(app, task.num_likes, Icon::Like);
-    }
-    let c = app.pal.primary_text;
-    row![t(task.num_likes.to_string(), ty::SMALL, c, theme::regular()), Icon::LikeFilled.view(12.0, c)].spacing(2).align_y(Alignment::Center).into()
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let el: Element<Message> = if !task.liked {
+        count(app, task.num_likes, Icon::Like)
+    } else {
+        let c = pal.primary_text;
+        row![t(task.num_likes.to_string(), ty::SMALL, c, theme::regular()), Icon::LikeFilled.view(12.0, c)].spacing(2).align_y(Alignment::Center).into()
+    };
+    let tip = if ko {
+        format!("좋아요 {}개", task.num_likes)
+    } else if task.num_likes == 1 {
+        "1 like".into()
+    } else {
+        format!("{} likes", task.num_likes)
+    };
+    widgets::tip_top(pal, el, tip)
 }
 
 fn count<'a>(app: &'a App, n: u32, icon: Icon) -> Element<'a, Message> {
@@ -614,6 +678,10 @@ fn count<'a>(app: &'a App, n: u32, icon: Icon) -> Element<'a, Message> {
         .spacing(2)
         .align_y(Alignment::Center)
         .into()
+}
+
+fn count_tip<'a>(app: &'a App, n: u32, icon: Icon, label: String) -> Element<'a, Message> {
+    widgets::tip_top(app.pal, count(app, n, icon), label)
 }
 
 /// 웹 칩: 회색 바탕 r4, 색 사각형(아이콘 포함) 14 r3 + 이름 14px.
@@ -627,7 +695,7 @@ fn project_chip_icon_max<'a>(app: &'a App, name: &str, color: Option<&str>, icon
         Some(ic) => crate::shell::project_icon(color, Some(ic), 14.0, 9.0, 3.0),
         None => widgets::swatch(color, 12.0, 3.0),
     };
-    container(
+    let chip = container(
         row![mark, t(ellipsize(name, max_chars), (14.0, 20.0), pal.nav_text, theme::regular())]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -637,8 +705,8 @@ fn project_chip_icon_max<'a>(app: &'a App, name: &str, color: Option<&str>, icon
         background: Some(Background::Color(pal.bg_medium)),
         border: Border { radius: 4.0.into(), ..Border::default() },
         ..Default::default()
-    })
-    .into()
+    });
+    widgets::tip_if_truncated(pal, chip, name, max_chars, iced::widget::tooltip::Position::Top)
 }
 
 /// 태그 알약(색상 반영)
@@ -648,14 +716,14 @@ pub fn tag_pill<'a>(pal: crate::theme::Palette, name: &str, color: Option<&str>)
 
 fn tag_pill_max<'a>(pal: crate::theme::Palette, name: &str, color: Option<&str>, max_chars: usize) -> Element<'a, Message> {
     let (bg, fg) = theme::project_chip(color, pal.dark);
-    container(t(ellipsize(name, max_chars), ty::SMALL, fg, theme::regular()))
+    let pill = container(t(ellipsize(name, max_chars), ty::SMALL, fg, theme::regular()))
         .padding([1, 7])
         .style(move |_| container::Style {
             background: Some(Background::Color(bg)),
             border: Border { radius: 10.0.into(), ..Border::default() },
             ..Default::default()
-        })
-        .into()
+        });
+    widgets::tip_if_truncated(pal, pill, name, max_chars, iced::widget::tooltip::Position::Top)
 }
 
 /// 프로젝트 커스텀 필드 셀(읽기 + 인라인 편집)
@@ -779,17 +847,28 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
     let name_color = if task.completed { pal.text_weak } else { pal.text };
     let renaming = app.renaming.as_ref().filter(|(g, _)| *g == task.gid).map(|(_, v)| v.as_str());
     let hovered = app.hovered.as_deref() == Some(task.gid.as_str());
+    let ko = app.lang == crate::i18n::Lang::Ko;
     let open = app.expanded.contains(&task.gid);
     // 하위 작업이 모두 완료면 웹처럼 ▸ 도 없다(숫자를 받은 뒤)
     let open_subs = app.counts.get(&task.gid).map(|c| c.open_subtasks).unwrap_or(task.num_subtasks);
     let expander: Element<Message> = if open_subs > 0 {
-        button(container((if open { Icon::Triangle } else { Icon::TriangleRight }).view(14.0, pal.text_weak)).center(Length::Fill))
+        let btn = button(container((if open { Icon::Triangle } else { Icon::TriangleRight }).view_hover(14.0, pal.text_weak, pal.icon_hover)).center(Length::Fill))
             .on_press(Message::ToggleSubtasks(task.gid.clone()))
             .width(Length::Fixed(20.0))
             .height(Length::Fixed(20.0))
             .padding(0)
-            .style(widgets::ghost_style(pal, 4.0, pal.text_weak))
-            .into()
+            .style(widgets::ghost_style(pal, 4.0, pal.text_weak));
+        widgets::tip_top(
+            pal,
+            btn,
+            if open {
+                if ko { "하위 작업 접기" } else { "Collapse subtasks" }
+            } else if ko {
+                "하위 작업 펼치기"
+            } else {
+                "Expand subtasks"
+            },
+        )
     } else {
         space().width(20).into()
     };
@@ -820,11 +899,13 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
                 selection: pal.selected_bg,
             })
             .into(),
-        None => button(t(ellipsize(&task.name, name_max), (14.0, 20.0), name_color, theme::regular()))
-            .on_press(Message::StartRename(task.gid.clone()))
-            .padding(0)
-            .style(row_style(Color::TRANSPARENT, None))
-            .into(),
+        None => {
+            let btn = button(t(ellipsize(&task.name, name_max), (14.0, 20.0), name_color, theme::regular()))
+                .on_press(Message::StartRename(task.gid.clone()))
+                .padding(0)
+                .style(row_style(Color::TRANSPARENT, None));
+            widgets::tip_if_truncated(pal, btn, &task.name, name_max, iced::widget::tooltip::Position::Top)
+        }
     };
     name = name.push(name_el);
     if let Some(p) = &task.parent {
@@ -838,33 +919,41 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
     }
     let known = app.counts.get(&task.gid);
     if let Some(c) = known.filter(|c| c.comments > 0) {
-        counts = counts.push(count(app, c.comments, Icon::Comment2));
+        let lbl = if ko { format!("댓글 {}개", c.comments) } else if c.comments == 1 { "1 comment".into() } else { format!("{} comments", c.comments) };
+        counts = counts.push(count_tip(app, c.comments, Icon::Comment2, lbl));
     }
     let subs = known.map(|c| c.open_subtasks).unwrap_or(task.num_subtasks);
     if subs > 0 {
-        counts = counts.push(count(app, subs, Icon::Subtask));
+        let lbl = if ko { format!("하위 작업 {}개", subs) } else if subs == 1 { "1 subtask".into() } else { format!("{} subtasks", subs) };
+        counts = counts.push(count_tip(app, subs, Icon::Subtask, lbl));
     }
     if let Some(c) = known.filter(|c| c.attachments > 0) {
-        counts = counts.push(count(app, c.attachments, Icon::Attach));
+        let lbl = if ko { format!("첨부 파일 {}개", c.attachments) } else if c.attachments == 1 { "1 attachment".into() } else { format!("{} attachments", c.attachments) };
+        counts = counts.push(count_tip(app, c.attachments, Icon::Attach, lbl));
     }
     name = name.push(space().width(8)).push(counts).push(space::horizontal());
     if hovered || selected {
-        name = name.push(
-            button(container(Icon::ChevronRight.view(14.0, pal.icon)).center(Length::Fill))
-                .on_press(Message::OpenTask(task.gid.clone()))
-                .width(Length::Fixed(24.0))
-                .height(Length::Fixed(24.0))
-                .padding(0)
-                .style(widgets::ghost_style(pal, 4.0, pal.icon)),
-        );
+        let details_btn = button(
+            row![
+                t(if ko { "상세" } else { "Details" }, ty::SMALL, pal.text_weak, theme::regular()),
+                Icon::ChevronRight.view_hover(12.0, pal.icon, pal.icon_hover),
+            ]
+            .spacing(2)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::OpenTask(task.gid.clone()))
+        .height(Length::Fixed(24.0))
+        .padding([0, 6])
+        .style(widgets::ghost_style(pal, 4.0, pal.text_weak));
+        name = name.push(widgets::tip_top(pal, details_btn, if ko { "작업 상세 열기" } else { "Open task details" }));
         name = name.push(space().width(8));
     }
     // 끌기 손잡이(행에 마우스가 있을 때만)
     let handle: Element<Message> = if hovered && app.dragging.is_none() && app.view_opts().custom_order() {
-        mouse_area(container(Icon::Grip.view(14.0, pal.icon)).center(Length::Fixed(GUTTER)).height(Length::Fill))
+        let grip = mouse_area(container(Icon::Grip.view_hover(14.0, pal.icon, pal.icon_hover)).center(Length::Fixed(GUTTER)).height(Length::Fill))
             .on_press(Message::DragStart(task.gid.clone()))
-            .interaction(iced::mouse::Interaction::Grab)
-            .into()
+            .interaction(iced::mouse::Interaction::Grab);
+        widgets::tip_top(pal, grip, if ko { "끌어서 순서 변경" } else { "Drag to reorder" })
     } else {
         space().width(GUTTER).into()
     };
@@ -880,10 +969,13 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
         };
         let content: Element<Message> = match c {
             Col::CreatedBy => match &task.created_by {
-                Some(a) => row![app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0), t(ellipsize(&a.name, chars_for(w, 48.0, 8.0, 3, 60)), ty::BODY, dim_text, theme::regular())]
-                    .spacing(6)
-                    .align_y(Alignment::Center)
-                    .into(),
+                Some(a) => {
+                    let max_n = chars_for(w, 48.0, 8.0, 3, 60);
+                    let item = row![app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0), t(ellipsize(&a.name, max_n), ty::BODY, dim_text, theme::regular())]
+                        .spacing(6)
+                        .align_y(Alignment::Center);
+                    widgets::tip_if_truncated(pal, item, &a.name, max_n, iced::widget::tooltip::Position::Top)
+                }
                 None => space().into(),
             },
             Col::StartDate => date_cell(task.start_on.as_deref()),
@@ -898,10 +990,15 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
                 let others: Vec<_> = task.followers.iter().filter(|f| f.gid != skip).collect();
                 let max_av = (((w - 24.0) / 21.0).floor() as usize).clamp(1, 12);
                 for f in others.iter().take(max_av) {
-                    av = av.push(app.avatar(&f.gid, &f.name, f.photo.as_deref(), 24.0));
+                    av = av.push(widgets::tip_top(pal, app.avatar(&f.gid, &f.name, f.photo.as_deref(), 24.0), f.name.clone()));
                 }
                 if others.len() > max_av {
-                    av = av.push(t(format!(" +{}", others.len() - max_av), ty::SMALL, pal.text_weak, theme::regular()));
+                    let rest: Vec<&str> = others.iter().skip(max_av).map(|f| f.name.as_str()).collect();
+                    av = av.push(widgets::tip_top(
+                        pal,
+                        t(format!(" +{}", others.len() - max_av), ty::SMALL, pal.text_weak, theme::regular()),
+                        rest.join(", "),
+                    ));
                 }
                 av.into()
             }
@@ -916,7 +1013,12 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
                             .spacing(4)
                             .align_y(Alignment::Center);
                         if list_p.len() > 1 {
-                            pr = pr.push(t(format!("+{}", list_p.len() - 1), ty::SMALL, pal.text_weak, theme::regular()));
+                            let rest: Vec<&str> = list_p.iter().skip(1).map(|x| x.name.as_str()).collect();
+                            pr = pr.push(widgets::tip_top(
+                                pal,
+                                t(format!("+{}", list_p.len() - 1), ty::SMALL, pal.text_weak, theme::regular()),
+                                rest.join(", "),
+                            ));
                         }
                         pr.into()
                     }
@@ -932,15 +1034,26 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
                     tr = tr.push(tag_pill_max(pal, &g.name, g.color.as_deref(), tag_max));
                 }
                 if task.tags.len() > max_tags {
-                    tr = tr.push(t(format!("+{}", task.tags.len() - max_tags), ty::SMALL, pal.text_weak, theme::regular()));
+                    let rest: Vec<&str> = task.tags.iter().skip(max_tags).map(|g| g.name.as_str()).collect();
+                    tr = tr.push(widgets::tip_top(
+                        pal,
+                        t(format!("+{}", task.tags.len() - max_tags), ty::SMALL, pal.text_weak, theme::regular()),
+                        rest.join(", "),
+                    ));
                 }
                 tr.into()
             }
-            Col::Likes => button(if task.num_likes > 0 { like_count(app, task) } else { Icon::Like.view(12.0, pal.text_disabled).into() })
-                .on_press(Message::LikeTask(task.gid.clone()))
-                .padding([2, 6])
-                .style(widgets::ghost_style(pal, 4.0, pal.icon))
-                .into(),
+            Col::Likes => {
+                let btn = button(if task.num_likes > 0 { like_count(app, task) } else { Icon::Like.view_hover(12.0, pal.text_disabled, pal.icon_hover).into() })
+                    .on_press(Message::LikeTask(task.gid.clone()))
+                    .padding([2, 6])
+                    .style(widgets::ghost_style(pal, 4.0, pal.icon));
+                if task.num_likes > 0 {
+                    btn.into()
+                } else {
+                    widgets::tip_top(pal, btn, if ko { "좋아요" } else { "Like task" })
+                }
+            }
             Col::Visibility => {
                 let (icon, label) = match task.visibility.as_str() {
                     "parent" => (Icon::Subtask, app.s.see_parent.to_string()),
@@ -958,19 +1071,24 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
                     .into()
             }
             Col::Assignee => {
+                let max_n = chars_for(w, 48.0, 8.0, 3, 60);
                 let inner: Element<Message> = match &task.assignee {
-                    Some(a) => row![app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0), t(ellipsize(&a.name, chars_for(w, 48.0, 8.0, 3, 60)), ty::BODY, dim_text, theme::regular())]
+                    Some(a) => row![app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0), t(ellipsize(&a.name, max_n), ty::BODY, dim_text, theme::regular())]
                         .spacing(6)
                         .align_y(Alignment::Center)
                         .into(),
                     None if hovered => app.empty_avatar(24.0),
                     None => space().into(),
                 };
-                button(inner)
+                let btn = button(inner)
                     .on_press(Message::OpenAssigneePicker(task.gid.clone()))
                     .padding([2, 4])
-                    .style(widgets::ghost_style(pal, 6.0, dim_text))
-                    .into()
+                    .style(widgets::ghost_style(pal, 6.0, dim_text));
+                match &task.assignee {
+                    Some(a) => widgets::tip_if_truncated(pal, btn, &a.name, max_n, iced::widget::tooltip::Position::Top),
+                    None if hovered => widgets::tip_top(pal, btn, if ko { "담당자 지정" } else { "Assign task" }),
+                    None => btn.into(),
+                }
             }
         };
         r = r.push(widgets::vline(pal.border, ROW_H));
@@ -1194,11 +1312,25 @@ fn board<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
             // 웹: ⇤(열 접기) · + (맨 위에 작업) · ⋯
             let deletable = real_sections > 1 && list.tasks.iter().all(|t| t.section_gid.as_deref() != Some(section.gid.as_str()));
             let url = if list.permalink_url.is_empty() { format!("https://app.asana.com/0/{}/board", list.gid) } else { list.permalink_url.clone() };
-            let more = widgets::icon_button(pal, Icon::More, 14.0, 24.0, Message::SectionMenu(if menu_open { None } else { Some(section.gid.clone()) }));
+            let ko = app.lang == crate::i18n::Lang::Ko;
+            let more_btn = widgets::icon_button(pal, Icon::More, 14.0, 24.0, Message::SectionMenu(if menu_open { None } else { Some(section.gid.clone()) }));
+            let more: Element<Message> = if menu_open {
+                more_btn
+            } else {
+                widgets::tip_top(pal, more_btn, if ko { "열 더보기" } else { "More column actions" })
+            };
             let menu = menu_open.then(|| crate::toolbar::section_menu(app, &section.gid, deletable, deletable, Some(url)));
             head_row = head_row
-                .push(widgets::icon_button(pal, Icon::ChevronLeft, 14.0, 24.0, Message::ToggleSection(section.gid.clone())))
-                .push(widgets::icon_button(pal, Icon::Plus, 14.0, 24.0, Message::StartAddTop(section.gid.clone())))
+                .push(widgets::tip_top(
+                    pal,
+                    widgets::icon_button(pal, Icon::ChevronLeft, 14.0, 24.0, Message::ToggleSection(section.gid.clone())),
+                    if ko { "열 접기" } else { "Collapse column" },
+                ))
+                .push(widgets::tip_top(
+                    pal,
+                    widgets::icon_button(pal, Icon::Plus, 14.0, 24.0, Message::StartAddTop(section.gid.clone())),
+                    if ko { "열에 작업 추가" } else { "Add task to column" },
+                ))
                 .push(crate::popover::popover(more, menu, Message::SectionMenu(None)));
         }
         let header = container(head_row.spacing(4))
@@ -1260,6 +1392,7 @@ fn board<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
 
 fn card<'a>(app: &'a App, task: &'a TaskRow) -> Element<'a, Message> {
     let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
     let selected = app.tab().pane.as_deref() == Some(task.gid.as_str());
     let hovered = app.hovered.as_deref() == Some(task.gid.as_str());
     let renaming = app.renaming.as_ref().filter(|(g, _)| *g == task.gid).map(|(_, v)| v.as_str());
@@ -1286,7 +1419,11 @@ fn card<'a>(app: &'a App, task: &'a TaskRow) -> Element<'a, Message> {
     };
     let mut top = row![container(status_mark(app, task, 16.0)).padding(Padding { top: 2.0, ..Padding::ZERO }), name].spacing(8);
     if hovered && renaming.is_none() {
-        top = top.push(widgets::icon_button(pal, Icon::Pencil, 12.0, 22.0, Message::StartRename(task.gid.clone())));
+        top = top.push(widgets::tip_top(
+            pal,
+            widgets::icon_button(pal, Icon::Pencil, 12.0, 22.0, Message::StartRename(task.gid.clone())),
+            if ko { "이름 바꾸기" } else { "Rename task" },
+        ));
     }
     let mut body = column![].spacing(10);
     // 커버 이미지(웹 보드 카드 상단 썸네일)
@@ -1326,11 +1463,15 @@ fn card<'a>(app: &'a App, task: &'a TaskRow) -> Element<'a, Message> {
 
     // 아래 줄: 담당자 · 마감일 … 좋아요 · 댓글 · 첨부 · 미완료 하위 작업
     let mut meta = row![].spacing(8).align_y(Alignment::Center);
-    let who: Element<Message> = match &task.assignee {
-        Some(a) => app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0),
-        None => app.empty_avatar(24.0),
+    let (who, who_tip): (Element<Message>, String) = match &task.assignee {
+        Some(a) => (app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0), a.name.clone()),
+        None => (app.empty_avatar(24.0), if ko { "담당자 지정".into() } else { "Assign task".into() }),
     };
-    meta = meta.push(button(who).on_press(Message::OpenAssigneePicker(task.gid.clone())).padding(0).style(row_style(Color::TRANSPARENT, None)));
+    meta = meta.push(widgets::tip_top(
+        pal,
+        button(who).on_press(Message::OpenAssigneePicker(task.gid.clone())).padding(0).style(row_style(Color::TRANSPARENT, None)),
+        who_tip,
+    ));
     let has_due = task.due_on.is_some() || task.due_at.is_some();
     let picker_open = app.due_picker.as_ref().is_some_and(|p| p.gid == task.gid);
     if has_due || hovered || picker_open {
@@ -1338,18 +1479,39 @@ fn card<'a>(app: &'a App, task: &'a TaskRow) -> Element<'a, Message> {
     }
     meta = meta.push(space::horizontal());
     if task.num_likes > 0 || hovered || task.liked {
-        let like: Element<Message> = if task.num_likes > 0 { like_count(app, task) } else { Icon::Like.view(14.0, pal.icon).into() };
-        meta = meta.push(button(like).on_press(Message::LikeTask(task.gid.clone())).padding([2, 4]).style(widgets::ghost_style(pal, 4.0, pal.icon)));
+        let like_btn = button(if task.num_likes > 0 { like_count(app, task) } else { Icon::Like.view_hover(14.0, pal.icon, pal.icon_hover).into() })
+            .on_press(Message::LikeTask(task.gid.clone()))
+            .padding([2, 4])
+            .style(widgets::ghost_style(pal, 4.0, pal.icon));
+        let like_el: Element<Message> = if task.num_likes > 0 {
+            like_btn.into()
+        } else {
+            widgets::tip_top(
+                pal,
+                like_btn,
+                if task.liked {
+                    if ko { "좋아요 취소" } else { "Unlike task" }
+                } else if ko {
+                    "좋아요"
+                } else {
+                    "Like task"
+                },
+            )
+        };
+        meta = meta.push(like_el);
     }
     if let Some(c) = known.filter(|c| c.comments > 0) {
-        meta = meta.push(count(app, c.comments, Icon::Comment2));
+        let lbl = if ko { format!("댓글 {}개", c.comments) } else if c.comments == 1 { "1 comment".into() } else { format!("{} comments", c.comments) };
+        meta = meta.push(count_tip(app, c.comments, Icon::Comment2, lbl));
     }
     if let Some(c) = known.filter(|c| c.attachments > 0) {
-        meta = meta.push(count(app, c.attachments, Icon::Attach));
+        let lbl = if ko { format!("첨부 파일 {}개", c.attachments) } else if c.attachments == 1 { "1 attachment".into() } else { format!("{} attachments", c.attachments) };
+        meta = meta.push(count_tip(app, c.attachments, Icon::Attach, lbl));
     }
     let subs = known.map(|c| c.open_subtasks).unwrap_or(task.num_subtasks);
     if subs > 0 {
-        meta = meta.push(count(app, subs, Icon::Subtask));
+        let lbl = if ko { format!("하위 작업 {}개", subs) } else if subs == 1 { "1 subtask".into() } else { format!("{} subtasks", subs) };
+        meta = meta.push(count_tip(app, subs, Icon::Subtask, lbl));
     }
     body = body.push(meta);
     let over = app.dragging.is_some() && app.dragging.as_deref() != Some(task.gid.as_str()) && app.drag_over.as_deref() == Some(task.gid.as_str());

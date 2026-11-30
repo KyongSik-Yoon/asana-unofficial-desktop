@@ -617,6 +617,10 @@ pub struct App {
     pub renaming: Option<(String, String)>,
     /// 마우스가 올라간 행(상세 열기 버튼 표시)
     pub hovered: Option<String>,
+    /// 마우스가 올라간 사이드바 프로젝트 항목(⋯ 버튼 표시)
+    pub sidebar_hover: Option<String>,
+    /// 마우스가 올라간 리사이즈 경계선
+    pub grip_hover: Option<shell::Divider>,
     pub search_open: bool,
     pub search_kind: search::Kind,
     pub search_results: Option<ipc::Typeahead>,
@@ -752,6 +756,10 @@ pub enum Message {
     StartAdd(String),
     Select(String),
     Hover(Option<String>),
+    SidebarHover(Option<String>),
+    SidebarUnhover(String),
+    GripHover(Option<shell::Divider>),
+    GripUnhover(shell::Divider),
     StartRename(String),
     RenameEdited(String),
     RenameSubmit,
@@ -1197,6 +1205,8 @@ impl App {
             adding_after: None,
             renaming: None,
             hovered: None,
+            sidebar_hover: None,
+            grip_hover: None,
             tab_down: false,
             multi: Vec::new(),
             context_menu: None,
@@ -4405,6 +4415,26 @@ impl App {
                     self.drag_over = Some(t);
                 }
                 self.hovered = g;
+                Task::none()
+            }
+            Message::SidebarHover(k) => {
+                self.sidebar_hover = k;
+                Task::none()
+            }
+            Message::SidebarUnhover(k) => {
+                if self.sidebar_hover.as_deref() == Some(k.as_str()) {
+                    self.sidebar_hover = None;
+                }
+                Task::none()
+            }
+            Message::GripHover(d) => {
+                self.grip_hover = d;
+                Task::none()
+            }
+            Message::GripUnhover(d) => {
+                if self.grip_hover == Some(d) {
+                    self.grip_hover = None;
+                }
                 Task::none()
             }
             Message::HtmlLink(l) => match l {

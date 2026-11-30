@@ -187,10 +187,18 @@ fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
     let open = app.header_menu.is_some();
-    let caret = widgets::icon_button(pal, Icon::ChevronDown, 16.0, 24.0, Message::HeaderMenu(!open));
+    let caret_btn = widgets::icon_button(pal, Icon::ChevronDown, 16.0, 24.0, Message::HeaderMenu(!open));
+    let caret_tip = if project.is_some() {
+        if ko { "프로젝트 작업" } else { "Project actions" }
+    } else if ko {
+        "내 작업 옵션"
+    } else {
+        "My tasks actions"
+    };
+    let caret_anchor: Element<Message> = if open { caret_btn } else { widgets::tip_bottom(pal, caret_btn, caret_tip) };
     let caret: Element<Message> = match (project, link.clone()) {
-        (Some(gid), Some(url)) => crate::popover::popover(caret, open.then(|| project_menu(app, gid, url)), Message::HeaderMenu(false)).into(),
-        (_, Some(url)) => crate::popover::popover(caret, open.then(|| my_tasks_menu(app, url)), Message::HeaderMenu(false)).into(),
+        (Some(gid), Some(url)) => crate::popover::popover(caret_anchor, open.then(|| project_menu(app, gid, url)), Message::HeaderMenu(false)).into(),
+        (_, Some(url)) => crate::popover::popover(caret_anchor, open.then(|| my_tasks_menu(app, url)), Message::HeaderMenu(false)).into(),
         _ => Icon::ChevronDown.view(16.0, pal.icon).into(),
     };
     let mut title_row = row![icon, t(title.clone(), ty::H5, pal.text, theme::medium()), caret]
@@ -202,25 +210,33 @@ fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs
         let local = app.local.is_starred(gid0);
         let pref = app.projects.get(gid0).map(|p| crate::ipc::ProjectRef { gid: p.gid.clone(), name: p.name.clone(), color: p.color.clone(), icon: p.icon.clone() }).unwrap_or_else(|| crate::ipc::ProjectRef { gid: gid0.to_string(), name: title.clone(), ..Default::default() });
         let star_msg = if fav { Message::OpenUrl(url) } else { Message::ToggleLocalStar(pref) };
-        title_row = title_row.push(
-            button(container(Icon::PStar.view(14.0, if fav || local { pal.warning_text } else { pal.icon })).center(Length::Fill))
-                .on_press(star_msg)
-                .width(Length::Fixed(24.0))
-                .height(Length::Fixed(24.0))
-                .padding(0)
-                .style(widgets::ghost_style(pal, 6.0, pal.icon)),
-        );
+        let star_btn = button(container(Icon::PStar.view(14.0, if fav || local { pal.warning_text } else { pal.icon })).center(Length::Fill))
+            .on_press(star_msg)
+            .width(Length::Fixed(24.0))
+            .height(Length::Fixed(24.0))
+            .padding(0)
+            .style(widgets::ghost_style(pal, 6.0, pal.icon));
+        title_row = title_row.push(widgets::tip_bottom(
+            pal,
+            star_btn,
+            if fav || local {
+                if ko { "즐겨찾기에서 제거" } else { "Remove from starred" }
+            } else if ko {
+                "즐겨찾기에 추가"
+            } else {
+                "Add to starred"
+            },
+        ));
         let status = app.projects.get(gid0).and_then(|p| p.status.clone());
         let (dot, label) = match &status {
             Some(st) => (crate::dialogs::status_color(app, &st.status_type), crate::dialogs::status_label(app, &st.status_type)),
             None => (pal.text_weak, if ko { "상태 설정" } else { "Set status" }),
         };
-        title_row = title_row.push(
-            button(row![container(space()).width(Length::Fixed(8.0)).height(Length::Fixed(8.0)).style(move |_| container::Style { background: Some(Background::Color(dot)), border: Border { radius: 4.0.into(), ..Border::default() }, ..Default::default() }), t(label, ty::SMALL, if status.is_some() { pal.text } else { pal.text_weak }, theme::regular())].spacing(6).align_y(Alignment::Center))
-                .on_press(Message::OpenDialog(crate::dialogs::Kind::Status, gid0.to_string()))
-                .padding([2, 8])
-                .style(widgets::ghost_style(pal, 6.0, pal.text_weak)),
-        );
+        let status_btn = button(row![container(space()).width(Length::Fixed(8.0)).height(Length::Fixed(8.0)).style(move |_| container::Style { background: Some(Background::Color(dot)), border: Border { radius: 4.0.into(), ..Border::default() }, ..Default::default() }), t(label, ty::SMALL, if status.is_some() { pal.text } else { pal.text_weak }, theme::regular())].spacing(6).align_y(Alignment::Center))
+            .on_press(Message::OpenDialog(crate::dialogs::Kind::Status, gid0.to_string()))
+            .padding([2, 8])
+            .style(widgets::ghost_style(pal, 6.0, pal.text_weak));
+        title_row = title_row.push(widgets::tip_bottom(pal, status_btn, if ko { "상태 업데이트" } else { "Update status" }));
     }
     if let Some(url) = link {
         title_row = title_row.push(space::horizontal());
@@ -231,10 +247,12 @@ fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs
         {
             let mut av = row![].spacing(-5.0).align_y(Alignment::Center);
             for m in p.members.iter().take(4) {
-                av = av.push(app.avatar(&m.gid, &m.name, m.photo.as_deref(), 24.0));
+                av = av.push(widgets::tip_bottom(pal, app.avatar(&m.gid, &m.name, m.photo.as_deref(), 24.0), m.name.clone()));
             }
             if p.members.len() > 4 {
-                av = av.push(
+                let rest: Vec<&str> = p.members.iter().skip(4).map(|m| m.name.as_str()).collect();
+                av = av.push(widgets::tip_bottom(
+                    pal,
                     container(t(format!("+{}", p.members.len() - 4), (10.0, 14.0), pal.text_weak, theme::medium()))
                         .center(Length::Fixed(24.0))
                         .style(move |_| container::Style {
@@ -242,7 +260,8 @@ fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs
                             border: Border { radius: 12.0.into(), width: 1.0, color: pal.border },
                             ..Default::default()
                         }),
-                );
+                    rest.join(", "),
+                ));
             }
             title_row = title_row.push(
                 button(av)
@@ -267,16 +286,15 @@ fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs
         && let Some(team) = app.projects.get(gid0).and_then(|p| p.team.as_ref())
         && !team.name.is_empty()
     {
-        col = col.push(
-            button(
-                row![Icon::Users.view(11.0, pal.text_weak), t(team.name.as_str(), (11.0, 14.0), pal.text_weak, theme::regular())]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-            )
-            .on_press(Message::Navigate(Page::Team { gid: team.gid.clone(), name: team.name.clone() }))
-            .padding([2, 4])
-            .style(widgets::ghost_style(pal, 4.0, pal.text_weak)),
-        );
+        let team_btn = button(
+            row![Icon::Users.view(11.0, pal.text_weak), t(team.name.as_str(), (11.0, 14.0), pal.text_weak, theme::regular())]
+                .spacing(4)
+                .align_y(Alignment::Center),
+        )
+        .on_press(Message::Navigate(Page::Team { gid: team.gid.clone(), name: team.name.clone() }))
+        .padding([2, 4])
+        .style(widgets::ghost_style(pal, 4.0, pal.text_weak));
+        col = col.push(widgets::tip_bottom(pal, team_btn, if ko { "팀 보기" } else { "View team" }));
     }
     col = col.push(title_row);
     if let Some(tabs) = tabs {
@@ -944,11 +962,15 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
                 }),
         );
     } else if card.unread_count == 1 || !n.is_read {
-        head = head.push(container(space()).width(Length::Fixed(10.0)).height(Length::Fixed(10.0)).style(move |_| container::Style {
-            background: Some(Background::Color(pal.primary_bg_hover)),
-            border: Border { radius: 5.0.into(), ..Border::default() },
-            ..Default::default()
-        }));
+        head = head.push(widgets::tip_top(
+            pal,
+            container(space()).width(Length::Fixed(10.0)).height(Length::Fixed(10.0)).style(move |_| container::Style {
+                background: Some(Background::Color(pal.primary_bg_hover)),
+                border: Border { radius: 5.0.into(), ..Border::default() },
+                ..Default::default()
+            }),
+            if ko { "안 읽음" } else { "Unread" },
+        ));
     } else if card.count > 1 {
         head = head.push(
             container(t(format!("{} 💬", card.count), (11.0, 14.0), pal.text_weak, theme::regular()))
@@ -1042,6 +1064,7 @@ fn widget_more<'a>(app: &'a App, id: u8, extra: Vec<(Icon, &'a str, Message)>) -
     };
     let half = app.home_half[idx];
     let b = widgets::icon_button(pal, Icon::More, 16.0, 28.0, Message::HomeMenu(if open { None } else { Some(id) }));
+    let anchor: Element<Message> = if open { b } else { widgets::tip_bottom(pal, b, if ko { "더보기" } else { "More actions" }) };
     let menu = open.then(|| {
         let mut col = column![].padding(4);
         for (icon, label, msg) in extra {
@@ -1055,7 +1078,7 @@ fn widget_more<'a>(app: &'a App, id: u8, extra: Vec<(Icon, &'a str, Message)>) -
             .push(menu_item(app, Icon::Trash, if ko { "위젯 제거" } else { "Remove widget" }, Message::OpenUrl("https://app.asana.com/0/home".into()), true));
         container(col).width(Length::Fixed(220.0)).style(widgets::menu_style(pal)).into()
     });
-    crate::popover::popover(b, menu, Message::HomeMenu(None)).into()
+    crate::popover::popover(anchor, menu, Message::HomeMenu(None)).into()
 }
 
 fn home_tabs<'a>(app: &'a App, labels: Vec<String>) -> Element<'a, Message> {
@@ -1083,20 +1106,39 @@ fn tab_pills<'a>(app: &'a App, labels: Vec<String>, current: usize, msg: fn(usiz
 
 fn mini_task<'a>(app: &'a App, task: &'a TaskRow, show_assignee: bool) -> Element<'a, Message> {
     let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let title_el = widgets::tip_if_truncated(
+        pal,
+        t(ellipsize(&task.name, 78), (14.0, 20.0), if task.completed { pal.text_weak } else { pal.text }, theme::regular()),
+        &task.name,
+        78,
+        iced::widget::tooltip::Position::Top,
+    );
     let mut r = row![
         list::status_mark(app, task, 16.0),
-        t(ellipsize(&task.name, 78), (14.0, 20.0), if task.completed { pal.text_weak } else { pal.text }, theme::regular()),
+        title_el,
         space::horizontal(),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
     if show_assignee && let Some(a) = &task.assignee {
-        r = r.push(app.avatar(&a.gid, &a.name, a.photo.as_deref(), 20.0));
+        r = r.push(widgets::tip_top(pal, app.avatar(&a.gid, &a.name, a.photo.as_deref(), 20.0), a.name.clone()));
     }
     if let Some(p) = task.projects.first().or_else(|| task.parent_projects.first()) {
-        r = r.push(list::project_chip_icon(app, &ellipsize(&p.name, 10), p.color.as_deref(), p.icon.as_deref()));
+        r = r.push(widgets::tip_if_truncated(
+            pal,
+            list::project_chip_icon(app, &ellipsize(&p.name, 10), p.color.as_deref(), p.icon.as_deref()),
+            &p.name,
+            10,
+            iced::widget::tooltip::Position::Top,
+        ));
     }
-    r = r.push(list::due_text(app, task.due_on.as_deref().or(task.due_at.as_deref())));
+    let due_raw = task.due_on.as_deref().or(task.due_at.as_deref());
+    let due_el: Element<Message> = match due_raw {
+        Some(_) => list::due_text(app, due_raw),
+        None => widgets::tip_top(pal, list::due_text(app, None), if ko { "마감일 없음" } else { "No due date" }),
+    };
+    r = r.push(due_el);
     column![
         button(r.height(Length::Fixed(34.0)))
             .on_press(Message::OpenTask(task.gid.clone()))
@@ -1210,7 +1252,7 @@ pub fn home(app: &App) -> Element<'_, Message> {
                 None => app.empty_avatar(28.0),
             },
             button(t(s.my_tasks, ty::H5, pal.text, theme::medium())).on_press(Message::Navigate(Page::MyTasks)).padding(0).style(row_style(Color::TRANSPARENT, None)),
-            Icon::Lock.view(12.0, pal.icon),
+            widgets::tip_top(pal, Icon::Lock.view(12.0, pal.icon), if ko { "나만 볼 수 있음" } else { "Private to you" }),
             space::horizontal(),
             widget_more(app, 0, vec![
                 (Icon::Plus, if ko { "작업 생성" } else { "Create task" }, Message::Create),

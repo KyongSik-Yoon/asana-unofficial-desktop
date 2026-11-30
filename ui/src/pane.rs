@@ -676,22 +676,44 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
                 } else {
                     (Icon::CheckCircle, pal.text_weak, s.mark_complete, None, pal.border_strong)
                 };
-                button(row![icon.view(14.0, color), t(label, ty::SMALL, color, theme::regular())].spacing(6).align_y(Alignment::Center).height(Length::Fill))
+                button(row![icon.view_hover(14.0, color, pal.success_icon), t(label, ty::SMALL, color, theme::regular())].spacing(6).align_y(Alignment::Center).height(Length::Fill))
                     .on_press(Message::ToggleComplete(gid.to_string(), !completed))
                     .height(Length::Fixed(28.0))
                     .padding([0, 8])
-                    .style(chip_style(bg, border))
+                    .style(move |_, st| {
+                        let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
+                        button::Style {
+                            background: if completed {
+                                bg.map(Background::Color)
+                            } else if hov {
+                                Some(Background::Color(pal.success_bg))
+                            } else {
+                                None
+                            },
+                            text_color: if completed || hov { pal.success_text } else { color },
+                            border: Border {
+                                radius: 6.0.into(),
+                                width: 1.0,
+                                color: if completed || hov { pal.success_icon } else { border },
+                            },
+                            shadow: Shadow::default(),
+                            snap: true,
+                        }
+                    })
                     .into()
             }
         }
     };
+    let ko = app.lang == crate::i18n::Lang::Ko;
     let mut avatars = row![].spacing(-4.0).align_y(Alignment::Center);
     if let Some(d) = detail {
         for f in d.row.followers.iter().take(4) {
-            avatars = avatars.push(app.avatar(&f.gid, &f.name, f.photo.as_deref(), 24.0));
+            avatars = avatars.push(widgets::tip_bottom(pal, app.avatar(&f.gid, &f.name, f.photo.as_deref(), 24.0), f.name.clone()));
         }
         if d.row.followers.len() > 4 {
-            avatars = avatars.push(
+            let rest: Vec<&str> = d.row.followers.iter().skip(4).map(|f| f.name.as_str()).collect();
+            avatars = avatars.push(widgets::tip_bottom(
+                pal,
                 container(t(format!("+{}", d.row.followers.len() - 4), (10.0, 14.0), pal.text_weak, theme::medium()))
                     .center(Length::Fixed(24.0))
                     .style(move |_| container::Style {
@@ -699,11 +721,13 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
                         border: Border { radius: 12.0.into(), width: 1.0, color: pal.border },
                         ..Default::default()
                     }),
-            );
+                rest.join(", "),
+            ));
         }
     }
     // 웹: 협업자 아바타 옆 "+" → 협업자 추가·빼기
-    let plus = button(container(Icon::Plus.view(12.0, pal.icon)).center(Length::Fill))
+    let followers_open = app.pane_picker.as_ref().is_some_and(|p| p.kind == crate::PickKind::Followers);
+    let plus = button(container(Icon::Plus.view_hover(12.0, pal.icon, pal.icon_hover)).center(Length::Fill))
         .on_press(Message::OpenPanePicker(crate::PickKind::Followers))
         .width(Length::Fixed(24.0))
         .height(Length::Fixed(24.0))
@@ -713,29 +737,38 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
             border: Border { radius: 12.0.into(), width: 1.0, color: pal.border_hover },
             ..Default::default()
         });
-    let followers_open = app.pane_picker.as_ref().is_some_and(|p| p.kind == crate::PickKind::Followers);
-    avatars = avatars.push(crate::popover::popover(plus, detail.filter(|_| followers_open).and_then(|d| picker_popup(app, d)), Message::ClosePanePicker));
+    let plus_anchor: Element<Message> = if followers_open {
+        plus.into()
+    } else {
+        widgets::tip_bottom(pal, plus, if ko { "협업자 추가 또는 제거" } else { "Add or remove collaborators" })
+    };
+    avatars = avatars.push(crate::popover::popover(plus_anchor, detail.filter(|_| followers_open).and_then(|d| picker_popup(app, d)), Message::ClosePanePicker));
     let share = button(row![Icon::Users.view(12.0, pal.text), t(s.share, ty::SMALL, pal.text, theme::regular())].spacing(4).align_y(Alignment::Center).height(Length::Fill))
         .on_press(Message::OpenUrl(permalink.clone()))
         .height(Length::Fixed(28.0))
         .padding([0, 8])
         .style(chip_style(None, pal.border_strong));
-    let ko = app.lang == crate::i18n::Lang::Ko;
     // 웹: 좋아요, 첨부(📎), 하위작업(⧉), 링크 복사, 인앱 전체화면 토글, ⋯, 닫기
     let liked = detail.is_some_and(|d| d.row.liked);
     let like: Element<Message> = widgets::tip_bottom(
         pal,
-        button(container(if liked { Icon::LikeFilled.view(16.0, pal.primary_text) } else { Icon::Like.view(16.0, pal.icon) }).center(Length::Fill))
+        button(container(if liked { Icon::LikeFilled.view(16.0, pal.primary_text) } else { Icon::Like.view_hover(16.0, pal.icon, pal.icon_hover) }).center(Length::Fill))
             .on_press(Message::ToggleLike)
             .width(Length::Fixed(28.0))
             .height(Length::Fixed(28.0))
             .padding(0)
             .style(widgets::ghost_style(pal, 6.0, pal.icon)),
-        if ko { "좋아요" } else { "Like task" },
+        if liked {
+            if ko { "좋아요 취소" } else { "Unlike task" }
+        } else if ko {
+            "좋아요"
+        } else {
+            "Like task"
+        },
     );
-    let expand_btn: Element<Message> = widgets::tip_bottom(
+    let expand_btn: Element<Message> = widgets::tip_bottom_k(
         pal,
-        button(container(Icon::Expand.view(16.0, if app.pane_fullscreen { pal.primary_text } else { pal.icon })).center(Length::Fill))
+        button(container(Icon::Expand.view_hover(16.0, if app.pane_fullscreen { pal.primary_text } else { pal.icon }, pal.icon_hover)).center(Length::Fill))
             .on_press(Message::TogglePaneFullscreen)
             .width(Length::Fixed(28.0))
             .height(Length::Fixed(28.0))
@@ -762,9 +795,16 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
         } else {
             "Fullscreen"
         },
+        &["Tab", "X"],
     );
+    let more_btn = icon_button(pal, Icon::More, 16.0, 28.0, Message::PaneMenu(!app.pane_menu));
+    let more_anchor: Element<Message> = if app.pane_menu {
+        more_btn
+    } else {
+        widgets::tip_bottom(pal, more_btn, if ko { "더보기" } else { "More actions" })
+    };
     let more: Element<Message> = crate::popover::popover(
-        widgets::tip_bottom(pal, icon_button(pal, Icon::More, 16.0, 28.0, Message::PaneMenu(!app.pane_menu)), if ko { "더보기" } else { "More actions" }),
+        more_anchor,
         detail.filter(|_| app.pane_menu).map(|d| task_menu(app, d)),
         Message::PaneMenu(false),
     )
@@ -778,11 +818,11 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
         space().width(8),
         like,
         widgets::tip_bottom(pal, icon_button(pal, Icon::Attach, 16.0, 28.0, Message::AttachFiles), if ko { "파일 첨부" } else { "Attach files" }),
-        widgets::tip_bottom(pal, icon_button(pal, Icon::Subtask, 16.0, 28.0, Message::StartSubtask), if ko { "하위 작업 추가" } else { "Add subtask" }),
+        widgets::tip_bottom_k(pal, icon_button(pal, Icon::Subtask, 16.0, 28.0, Message::StartSubtask), if ko { "하위 작업 추가" } else { "Add subtask" }, &["Tab", "S"]),
         widgets::tip_bottom(pal, icon_button(pal, Icon::Link, 16.0, 28.0, Message::CopyLink), if ko { "작업 링크 복사" } else { "Copy task link" }),
         expand_btn,
         more,
-        widgets::tip_bottom(pal, icon_button(pal, Icon::ClosePane, 16.0, 28.0, Message::ClosePane), if ko { "패널 닫기" } else { "Close details" }),
+        widgets::tip_bottom_k(pal, icon_button(pal, Icon::ClosePane, 16.0, 28.0, Message::ClosePane), if ko { "패널 닫기" } else { "Close details" }, &["Esc"]),
     ]
     .spacing(4)
     .padding([0, 20])
@@ -982,7 +1022,11 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
             .padding([2, 6])
             .style(widgets::ghost_style(pal, 4.0, pal.text_weak));
         r = r.push(crate::popover::popover(chip, open.then(|| section_dropdown(app, &d.row.gid, &m.project.gid, m.section.as_ref().map(|x| x.gid.as_str()))), Message::PaneSectionMenu(None)));
-        r = r.push(icon_button(pal, Icon::Close, 12.0, 22.0, Message::RemoveRel(PickKind::Projects, m.project.gid.clone())));
+        r = r.push(widgets::tip_top(
+            pal,
+            icon_button(pal, Icon::Close, 12.0, 22.0, Message::RemoveRel(PickKind::Projects, m.project.gid.clone())),
+            if ko { "프로젝트에서 제거" } else { "Remove from project" },
+        ));
         projects = projects.push(r);
     }
     let add_project = crate::popover::popover(
@@ -1609,7 +1653,11 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
         for r in others {
             chips = chips.push(chip(r.emoji_base.clone(), r.count, r.reacted, web.clone()));
         }
-        chips = chips.push(button(Icon::EmojiAdd.view(16.0, pal.icon)).on_press(web.clone()).padding(4).style(widgets::ghost_style(pal, 6.0, pal.icon)));
+        chips = chips.push(widgets::tip_top(
+            pal,
+            button(Icon::EmojiAdd.view_hover(16.0, pal.icon, pal.icon_hover)).on_press(web.clone()).padding(4).style(widgets::ghost_style(pal, 6.0, pal.icon)),
+            if ko { "반응 추가" } else { "Add reaction" },
+        ));
         col = col.push(container(chips).padding(Padding { top: 6.0, ..Padding::ZERO }));
     }
 
@@ -1892,7 +1940,7 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
             .into(),
         None => container(t(placeholder, (14.0, 22.0), pal.text_weak, theme::regular())).padding([8, 16]).into(),
     };
-    let send = widgets::tip_top(
+    let send = widgets::tip_top_k(
         pal,
         button(container(Icon::ArrowUp.view(14.0, if can_send { Color::WHITE } else { pal.icon })).center(Length::Fill))
             .on_press_maybe(can_send.then_some(Message::CommentSubmit))
@@ -1906,7 +1954,8 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
                 shadow: Shadow::default(),
                 snap: true,
             }),
-        if ko { "전송 (Ctrl+Enter)" } else { "Send (Ctrl+Enter)" },
+        if ko { "전송" } else { "Send" },
+        &["Ctrl", "Enter"],
     );
     let notify: Element<Message> = match (active, app.details.get(draft.map(|d| d.gid.as_str()).unwrap_or(""))) {
         (true, Some(d)) => {

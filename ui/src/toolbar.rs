@@ -79,24 +79,34 @@ fn tool<'a>(app: &'a App, icon: Icon, label: String, active: bool, open: Menu, c
             Box::new(widgets::ghost_style(pal, 6.0, fg))
         });
     match clear.filter(|_| active) {
-        Some(msg) => container(
-            row![
-                main,
-                button(container(Icon::Close.view(12.0, pal.primary_text)).center(Length::Fill))
-                    .on_press(msg)
-                    .width(Length::Fixed(22.0))
-                    .height(Length::Fixed(28.0))
-                    .padding(0)
-                    .style(widgets::ghost_style(pal, 6.0, pal.primary_text)),
-            ]
-            .align_y(Alignment::Center),
-        )
-        .style(move |_| container::Style {
-            background: Some(Background::Color(pal.selected_bg)),
-            border: Border { radius: 6.0.into(), ..Border::default() },
-            ..Default::default()
-        })
-        .into(),
+        Some(msg) => {
+            let ko = app.lang == crate::i18n::Lang::Ko;
+            let clear_tip = match open {
+                Menu::Filter => if ko { "필터 지우기" } else { "Clear filters" },
+                Menu::Sort => if ko { "정렬 지우기" } else { "Clear sort" },
+                Menu::Group => if ko { "그룹 지우기" } else { "Clear grouping" },
+                _ => if ko { "지우기" } else { "Clear" },
+            };
+            let clear_btn = button(container(Icon::Close.view(12.0, pal.primary_text)).center(Length::Fill))
+                .on_press(msg)
+                .width(Length::Fixed(22.0))
+                .height(Length::Fixed(28.0))
+                .padding(0)
+                .style(widgets::ghost_style(pal, 6.0, pal.primary_text));
+            container(
+                row![
+                    main,
+                    widgets::tip_bottom(pal, clear_btn, clear_tip),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .style(move |_| container::Style {
+                background: Some(Background::Color(pal.selected_bg)),
+                border: Border { radius: 6.0.into(), ..Border::default() },
+                ..Default::default()
+            })
+            .into()
+        }
         None => main.into(),
     }
 }
@@ -580,15 +590,21 @@ pub fn options(app: &App) -> Element<'_, Message> {
 /// 그리드 머리글 오른쪽 "+"
 pub fn add_column(app: &App, my: bool, w: f32, h: f32) -> Element<'_, Message> {
     let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
     let open = app.view_menu == Some(Menu::AddColumn);
-    let b = button(container(Icon::Plus.view(14.0, pal.icon)).center(Length::Fill))
+    let b = button(container(Icon::Plus.view_hover(14.0, pal.icon, pal.icon_hover)).center(Length::Fill))
         .on_press(Message::ViewMenu(if open { None } else { Some(Menu::AddColumn) }))
         .width(Length::Fixed(w))
         .height(Length::Fixed(h))
         .padding(0)
         .style(widgets::ghost_style(pal, 0.0, pal.icon));
+    let anchor: Element<Message> = if open {
+        b.into()
+    } else {
+        widgets::tip_bottom(pal, b, if ko { "열 추가" } else { "Add column" })
+    };
     let o = app.view_opts();
-    popover(b, open.then(|| columns_page(app, &o, my, None)), Message::ViewMenu(None)).into()
+    popover(anchor, open.then(|| columns_page(app, &o, my, None)), Message::ViewMenu(None)).into()
 }
 
 /// 웹 "Add task ▾": Task(Default) · Approval · Milestone(Shift Tab M) · Section(Tab N)

@@ -3396,7 +3396,30 @@ fn table_column_resize_drag_clamp_reset_and_renders() {
     let _ = sim(&app);
 }
 
+#[test]
+fn hover_sidebar_more_grip_and_list_details_button() {
+    let mut app = fixture();
+    // 1. 사이드바 프로젝트 호버 시 unhover 레이스 없이 상태가 유지되고 렌더링된다
+    let _ = app.update(Message::SidebarHover(Some("work:p1".into())));
+    assert_eq!(app.sidebar_hover.as_deref(), Some("work:p1"));
+    let _ = app.update(Message::SidebarHover(Some("star:p1".into())));
+    let _ = app.update(Message::SidebarUnhover("work:p1".into()));
+    assert_eq!(app.sidebar_hover.as_deref(), Some("star:p1"));
+    let _ = sim(&app);
+    let _ = app.update(Message::SidebarUnhover("star:p1".into()));
+    assert_eq!(app.sidebar_hover, None);
 
+    // 2. 리사이즈 경계선 호버 상태 전환
+    let _ = app.update(Message::GripHover(Some(crate::shell::Divider::Sidebar)));
+    assert_eq!(app.grip_hover, Some(crate::shell::Divider::Sidebar));
+    let _ = app.update(Message::GripHover(Some(crate::shell::Divider::Pane)));
+    let _ = app.update(Message::GripUnhover(crate::shell::Divider::Sidebar));
+    assert_eq!(app.grip_hover, Some(crate::shell::Divider::Pane));
+    let _ = app.update(Message::GripUnhover(crate::shell::Divider::Pane));
+    assert_eq!(app.grip_hover, None);
 
-
-
+    // 3. 목록 행 호버 시 Details 버튼이 렌더링되고 클릭 시 작업 패널이 열린다
+    let _ = app.update(Message::Hover(Some("t1".into())));
+    let msgs = clicks(&app, "Details");
+    assert!(msgs.iter().any(|m| matches!(m, Message::OpenTask(g) if g == "t1")), "got {msgs:?}");
+}

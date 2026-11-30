@@ -95,10 +95,12 @@ pub fn view<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
             .into()
     };
 
+    let prev_tip = if app.cal_week_mode { l(app, "Previous week", "이전 주") } else { l(app, "Previous month", "이전 달") };
+    let next_tip = if app.cal_week_mode { l(app, "Next week", "다음 주") } else { l(app, "Next month", "다음 달") };
     let head = row![
-        widgets::icon_button(pal, Icon::ChevronLeft, 14.0, 28.0, prev_msg),
+        widgets::tip_bottom(pal, widgets::icon_button(pal, Icon::ChevronLeft, 14.0, 28.0, prev_msg), prev_tip),
         button(t(l(app, "Today", "오늘"), ty::SMALL, pal.text, theme::regular())).on_press(today_msg).padding([4, 10]).style(widgets::secondary_style(pal)),
-        widgets::icon_button(pal, Icon::ChevronRight, 14.0, 28.0, next_msg),
+        widgets::tip_bottom(pal, widgets::icon_button(pal, Icon::ChevronRight, 14.0, 28.0, next_msg), next_tip),
         t(title, ty::LARGE, pal.text, theme::medium()),
         space::horizontal(),
         button(t(if ko { format!("날짜 없음 ({})", undated.len()) } else { format!("No date ({})", undated.len()) }, ty::SMALL, if app.cal_show_undated { pal.primary_text } else { pal.text_weak }, theme::regular()))
@@ -504,9 +506,9 @@ pub fn timeline<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
     }
 
     let head = row![
-        widgets::icon_button(pal, Icon::ChevronLeft, 14.0, 28.0, Message::TimelineShift(-1)),
+        widgets::tip_bottom(pal, widgets::icon_button(pal, Icon::ChevronLeft, 14.0, 28.0, Message::TimelineShift(-1)), l(app, "Previous", "이전")),
         button(t(l(app, "Today", "오늘"), ty::SMALL, pal.text, theme::regular())).on_press(Message::TimelineShift(0)).padding([4, 10]).style(widgets::secondary_style(pal)),
-        widgets::icon_button(pal, Icon::ChevronRight, 14.0, 28.0, Message::TimelineShift(1)),
+        widgets::tip_bottom(pal, widgets::icon_button(pal, Icon::ChevronRight, 14.0, 28.0, Message::TimelineShift(1)), l(app, "Next", "다음")),
         t(if ko { format!("{}년 {}월", start.year(), start.month()) } else { start.format("%B %Y").to_string() }, ty::LARGE, pal.text, theme::medium()),
         space::horizontal(),
         button(t(if ko { format!("날짜 없음 ({})", undated.len()) } else { format!("No date ({})", undated.len()) }, ty::SMALL, if app.timeline_show_undated { pal.primary_text } else { pal.text_weak }, theme::regular()))
@@ -514,13 +516,17 @@ pub fn timeline<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
             .padding([4, 8])
             .style(widgets::ghost_style(pal, 6.0, pal.text_weak)),
         t(l(app, "Weeks", "주"), ty::SMALL, pal.text_weak, theme::regular()),
-        button(container(t("−", (14.0, 16.0), pal.icon, theme::medium())).center(Length::Fill))
-            .on_press(Message::TimelineZoom(-1))
-            .padding(0)
-            .width(Length::Fixed(24.0))
-            .height(Length::Fixed(24.0))
-            .style(widgets::ghost_style(pal, 6.0, pal.icon)),
-        widgets::icon_button(pal, Icon::Plus, 12.0, 24.0, Message::TimelineZoom(1)),
+        widgets::tip_bottom(
+            pal,
+            button(container(t("−", (14.0, 16.0), pal.icon, theme::medium())).center(Length::Fill))
+                .on_press(Message::TimelineZoom(-1))
+                .padding(0)
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(24.0))
+                .style(widgets::ghost_style(pal, 6.0, pal.icon)),
+            l(app, "Zoom out", "축소"),
+        ),
+        widgets::tip_bottom(pal, widgets::icon_button(pal, Icon::Plus, 12.0, 24.0, Message::TimelineZoom(1)), l(app, "Zoom in", "확대")),
     ]
     .spacing(8)
     .align_y(Alignment::Center)

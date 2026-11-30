@@ -49,16 +49,27 @@ pub fn resized_width(app: &App, d: Divider, x: f32) -> f32 {
 
 fn grip<'a>(app: &App, d: Divider) -> Element<'a, Message> {
     let pal = app.pal;
-    let line = if app.resizing == Some(d) { pal.primary_bg } else { Color::TRANSPARENT };
+    let resizing = app.resizing == Some(d);
+    let hovered = app.grip_hover == Some(d);
+    let line = if resizing {
+        pal.primary_bg
+    } else if hovered {
+        pal.border_hover
+    } else {
+        Color::TRANSPARENT
+    };
+    let w = if resizing || hovered { 2.0 } else { 1.0 };
     let side = || space().width(Length::Fixed(GRIP)).height(Length::Fill);
     mouse_area(row![
         side(),
-        container(space()).width(Length::Fixed(1.0)).height(Length::Fill).style(move |_| container::Style {
+        container(space()).width(Length::Fixed(w)).height(Length::Fill).style(move |_| container::Style {
             background: Some(Background::Color(line)),
             ..Default::default()
         }),
         side(),
     ])
+    .on_enter(Message::GripHover(Some(d)))
+    .on_exit(Message::GripUnhover(d))
     .on_press(Message::ResizeStart(d))
     .on_double_click(Message::ResizeReset(d))
     .interaction(iced::mouse::Interaction::ResizingHorizontally)
@@ -339,6 +350,7 @@ pub fn page_title(app: &App, page: &Page) -> String {
 
 fn tab_bar(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
     let mut tabs = row![].align_y(Alignment::Center);
     for (i, tab) in app.tabs.iter().enumerate() {
         let active = i == app.active;
@@ -353,47 +365,44 @@ fn tab_bar(app: &App) -> Element<'_, Message> {
         .align_y(Alignment::Center)
         .height(Length::Fill);
         if app.tabs.len() > 1 {
-            inner = inner.push(
-                button(Icon::Close.view(12.0, pal.nav_icon))
-                    .on_press(Message::CloseTab(i))
-                    .padding(2)
-                    .style(ghost_style(pal, 4.0, pal.nav_icon)),
-            );
+            let close_btn = button(Icon::Close.view_hover(12.0, pal.nav_icon, pal.nav_icon_hover))
+                .on_press(Message::CloseTab(i))
+                .padding(2)
+                .style(ghost_style(pal, 4.0, pal.nav_icon));
+            inner = inner.push(widgets::tip_bottom_k(pal, close_btn, if ko { "탭 닫기" } else { "Close tab" }, &["Ctrl", "W"]));
         }
         let sep = if active || (i > 0 && i - 1 == app.active) { pal.nav_tabs_bg } else { pal.nav_border_strong };
         tabs = tabs.push(widgets::vline(sep, TAB_BAR_H));
-        tabs = tabs.push(
-            button(inner)
-                .on_press(Message::SelectTab(i))
-                .width(Length::Fixed(200.0))
-                .height(Length::Fixed(TAB_BAR_H))
-                .padding([0, 12])
-                .style(move |_, status| iced::widget::button::Style {
-                    background: if active {
-                        Some(Background::Color(pal.nav_topbar_bg))
-                    } else if matches!(status, iced::widget::button::Status::Hovered) {
-                        Some(Background::Color(pal.nav_hover))
-                    } else {
-                        None
-                    },
-                    text_color: fg,
-                    border: Border::default(),
-                    shadow: Shadow::default(),
-                    snap: true,
-                }),
-        );
+        let tab_btn = button(inner)
+            .on_press(Message::SelectTab(i))
+            .width(Length::Fixed(200.0))
+            .height(Length::Fixed(TAB_BAR_H))
+            .padding([0, 12])
+            .style(move |_, status| iced::widget::button::Style {
+                background: if active {
+                    Some(Background::Color(pal.nav_topbar_bg))
+                } else if matches!(status, iced::widget::button::Status::Hovered) {
+                    Some(Background::Color(pal.nav_hover))
+                } else {
+                    None
+                },
+                text_color: fg,
+                border: Border::default(),
+                shadow: Shadow::default(),
+                snap: true,
+            });
+        tabs = tabs.push(widgets::tip_if_truncated(pal, tab_btn, title, 22, iced::widget::tooltip::Position::Bottom));
     }
     let last_active = app.active + 1 == app.tabs.len();
     tabs = tabs.push(widgets::vline(if last_active { pal.nav_tabs_bg } else { pal.nav_border_strong }, TAB_BAR_H));
     tabs = tabs.push(space().width(6));
-    tabs = tabs.push(
-        button(container(Icon::Plus.view(16.0, pal.nav_icon)).center(Length::Fill))
-            .on_press(Message::NewTab)
-            .width(Length::Fixed(28.0))
-            .height(Length::Fixed(28.0))
-            .padding(0)
-            .style(ghost_style(pal, 6.0, pal.nav_icon)),
-    );
+    let new_tab = button(container(Icon::Plus.view_hover(16.0, pal.nav_icon, pal.nav_icon_hover)).center(Length::Fill))
+        .on_press(Message::NewTab)
+        .width(Length::Fixed(28.0))
+        .height(Length::Fixed(28.0))
+        .padding(0)
+        .style(ghost_style(pal, 6.0, pal.nav_icon));
+    tabs = tabs.push(widgets::tip_bottom_k(pal, new_tab, if ko { "새 탭" } else { "New tab" }, &["Ctrl", "T"]));
     let drag = mouse_area(container(space()).width(Length::Fill).height(Length::Fixed(TAB_BAR_H)))
         .on_press(Message::DragWindow);
     container(row![tabs, drag].align_y(Alignment::Center))
@@ -408,7 +417,9 @@ fn tab_bar(app: &App) -> Element<'_, Message> {
 fn topbar(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
     let s = app.s;
-    let create = button(
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let create_open = app.shell_menu == Some(ShellMenu::Create);
+    let create_btn = button(
         row![
             container(Icon::Plus.view(12.0, pal.creation_icon))
                 .center(Length::Fixed(20.0))
@@ -423,7 +434,7 @@ fn topbar(app: &App) -> Element<'_, Message> {
         .height(Length::Fill)
         .align_y(Alignment::Center),
     )
-    .on_press(Message::ShellMenu(if app.shell_menu == Some(ShellMenu::Create) { None } else { Some(ShellMenu::Create) }))
+    .on_press(Message::ShellMenu(if create_open { None } else { Some(ShellMenu::Create) }))
     .height(Length::Fixed(32.0))
     .padding(Padding { top: 0.0, bottom: 0.0, left: 6.0, right: 12.0 })
     .style(move |_, status| iced::widget::button::Style {
@@ -436,11 +447,16 @@ fn topbar(app: &App) -> Element<'_, Message> {
         shadow: Shadow::default(),
         snap: true,
     });
+    let create_btn: Element<Message> = if create_open {
+        create_btn.into()
+    } else {
+        widgets::tip_bottom(pal, create_btn, if ko { "빠른 추가" } else { "Quick add" })
+    };
 
     let ws_name = app.me.as_ref().map(|m| m.workspace.name.clone()).unwrap_or_default();
     let placeholder = s.search_in.replace("{}", &ws_name);
     let search_w = (app.width - 360.0).clamp(220.0, 540.0);
-    let search = button(
+    let search_btn = button(
         row![Icon::Search.view(16.0, pal.nav_icon), t(placeholder, (14.0, 22.0), pal.nav_text_weak, theme::regular())]
             .spacing(8)
             .align_y(Alignment::Center)
@@ -457,16 +473,29 @@ fn topbar(app: &App) -> Element<'_, Message> {
         shadow: Shadow::default(),
         snap: true,
     });
+    let search = widgets::tip_bottom_k(pal, search_btn, if ko { "검색" } else { "Search" }, &["Ctrl", "K"]);
 
-    let hamburger = button(container(Icon::Menu.view(16.0, pal.text_weak)).center(Length::Fill))
+    let hamburger_btn = button(container(Icon::Menu.view_hover(16.0, pal.text_weak, pal.nav_icon_hover)).center(Length::Fill))
         .on_press(Message::ToggleSidebar)
         .padding(0)
         .width(Length::Fixed(28.0))
         .height(Length::Fixed(28.0))
         .style(ghost_style(pal, 6.0, pal.text_weak));
+    let hamburger = widgets::tip_bottom(
+        pal,
+        hamburger_btn,
+        if app.sidebar_open {
+            if ko { "사이드바 숨기기" } else { "Hide sidebar" }
+        } else if ko {
+            "사이드바 보이기"
+        } else {
+            "Show sidebar"
+        },
+    );
 
-    let help_btn = button(container(Icon::Question.view(12.0, pal.nav_icon)).center(Length::Fill))
-        .on_press(Message::ShellMenu(if app.shell_menu == Some(ShellMenu::Help) { None } else { Some(ShellMenu::Help) }))
+    let help_open = app.shell_menu == Some(ShellMenu::Help);
+    let help_btn = button(container(Icon::Question.view_hover(12.0, pal.nav_icon, pal.nav_icon_hover)).center(Length::Fill))
+        .on_press(Message::ShellMenu(if help_open { None } else { Some(ShellMenu::Help) }))
         .padding(0)
         .width(Length::Fixed(28.0))
         .height(Length::Fixed(28.0))
@@ -477,21 +506,34 @@ fn topbar(app: &App) -> Element<'_, Message> {
             shadow: Shadow::default(),
             snap: true,
         });
-    let help = crate::popover::popover(help_btn, (app.shell_menu == Some(ShellMenu::Help)).then(|| help_menu(app)), Message::ShellMenu(None));
+    let help_anchor: Element<Message> = if help_open {
+        help_btn.into()
+    } else {
+        widgets::tip_bottom(pal, help_btn, if ko { "도움말 및 시작하기" } else { "Help & getting started" })
+    };
+    let help = crate::popover::popover(help_anchor, help_open.then(|| help_menu(app)), Message::ShellMenu(None));
     let avatar = match app.me.as_ref() {
         Some(m) => app.avatar(&m.gid, &m.name, m.photo.as_deref(), 28.0),
         None => app.empty_avatar(28.0),
     };
-    let profile = crate::popover::popover(
-        button(avatar)
-            .on_press(Message::ShellMenu(if app.shell_menu == Some(ShellMenu::Profile) { None } else { Some(ShellMenu::Profile) }))
-            .padding(2)
-            .style(ghost_style(pal, 16.0, pal.nav_icon)),
-        (app.shell_menu == Some(ShellMenu::Profile)).then(|| profile_menu(app)),
-        Message::ShellMenu(None),
-    );
+    let profile_open = app.shell_menu == Some(ShellMenu::Profile);
+    let profile_btn = button(avatar)
+        .on_press(Message::ShellMenu(if profile_open { None } else { Some(ShellMenu::Profile) }))
+        .padding(2)
+        .style(ghost_style(pal, 16.0, pal.nav_icon));
+    let profile_anchor: Element<Message> = if profile_open {
+        profile_btn.into()
+    } else {
+        let lbl = app
+            .me
+            .as_ref()
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| if ko { "프로필 및 설정".into() } else { "Profile & settings".into() });
+        widgets::tip_bottom(pal, profile_btn, lbl)
+    };
+    let profile = crate::popover::popover(profile_anchor, profile_open.then(|| profile_menu(app)), Message::ShellMenu(None));
 
-    let create = crate::popover::popover(create, (app.shell_menu == Some(ShellMenu::Create)).then(|| create_menu(app)), Message::ShellMenu(None));
+    let create = crate::popover::popover(create_btn, create_open.then(|| create_menu(app)), Message::ShellMenu(None));
     let left = row![hamburger, space().width(12), create]
         .align_y(Alignment::Center)
         .padding(Padding { left: 12.0, ..Padding::ZERO })
@@ -519,22 +561,37 @@ fn nav_max_chars(app: &App) -> usize {
 }
 
 fn nav_item<'a>(app: &'a App, icon: Element<'a, Message>, label: String, active: bool, msg: Message, badge: Option<usize>) -> Element<'a, Message> {
+    nav_item_trailing(app, icon, label, active, msg, badge, None)
+}
+
+fn nav_item_trailing<'a>(
+    app: &'a App,
+    icon: Element<'a, Message>,
+    label: String,
+    active: bool,
+    msg: Message,
+    badge: Option<usize>,
+    trailing: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
     let pal = app.pal;
-    let max_c = nav_max_chars(app).saturating_sub(if badge.is_some_and(|n| n > 0) { 3 } else { 0 });
+    let extra = if badge.is_some_and(|n| n > 0) || trailing.is_some() { 3 } else { 0 };
+    let max_c = nav_max_chars(app).saturating_sub(extra);
     let mut r = row![
         container(icon).width(Length::Fixed(24.0)),
         t(ellipsize(&label, max_c), (14.0, 22.0), pal.nav_text, theme::regular()),
         space::horizontal(),
     ]
     .align_y(Alignment::Center);
-    if let Some(n) = badge.filter(|n| *n > 0) {
+    if let Some(tr) = trailing {
+        r = r.push(tr);
+    } else if let Some(n) = badge.filter(|n| *n > 0) {
         r = r.push(t(n.to_string(), ty::SMALL, pal.nav_text_weak, theme::regular()));
     }
-    button(r.height(Length::Fill))
+    let btn = button(r.height(Length::Fill))
         .on_press(msg)
         .width(Length::Fill)
         .height(Length::Fixed(32.0))
-        .padding(Padding { left: 8.0, right: 8.0, ..Padding::ZERO })
+        .padding(Padding { left: 8.0, right: 6.0, ..Padding::ZERO })
         .style(move |_, status| iced::widget::button::Style {
             background: if active {
                 Some(Background::Color(pal.nav_active))
@@ -547,8 +604,8 @@ fn nav_item<'a>(app: &'a App, icon: Element<'a, Message>, label: String, active:
             border: Border { radius: 8.0.into(), ..Border::default() },
             shadow: Shadow::default(),
             snap: true,
-        })
-        .into()
+        });
+    widgets::tip_if_truncated(pal, btn, label, max_c, iced::widget::tooltip::Position::Right)
 }
 
 fn group_header<'a>(app: &'a App, key: &'static str, label: &'a str, plus: bool) -> Element<'a, Message> {
@@ -563,12 +620,17 @@ fn group_header<'a>(app: &'a App, key: &'static str, label: &'a str, plus: bool)
     if plus {
         let ko = app.lang == crate::i18n::Lang::Ko;
         let open = app.shell_menu == Some(ShellMenu::WorkPlus);
-        let b = button(container(Icon::Plus.view(12.0, pal.nav_icon)).center(Length::Fill))
+        let b = button(container(Icon::Plus.view_hover(12.0, pal.nav_icon, pal.nav_icon_hover)).center(Length::Fill))
             .on_press(Message::ShellMenu(if open { None } else { Some(ShellMenu::WorkPlus) }))
             .width(Length::Fixed(20.0))
             .height(Length::Fixed(20.0))
             .padding(0)
             .style(ghost_style(pal, 4.0, pal.nav_icon));
+        let b: Element<Message> = if open {
+            b.into()
+        } else {
+            widgets::tip_bottom(pal, b, if ko { "프로젝트 또는 포트폴리오 추가" } else { "Add project or portfolio" })
+        };
         let menu = open.then(|| {
             sm_card(
                 app,
@@ -614,32 +676,73 @@ pub fn unread_cards(app: &App) -> Option<usize> {
 }
 
 fn local_star_entry<'a>(app: &'a App, lp: &'a crate::localstore::LocalProject) -> Element<'a, Message> {
+    let pal = app.pal;
     let active = matches!(&app.tab().page, Page::Project { gid, .. } if *gid == lp.gid);
     let ko = app.lang == crate::i18n::Lang::Ko;
-    let item = nav_item(
+    let hover_key = format!("local:{}", lp.gid);
+    let open = app.shell_menu == Some(ShellMenu::Project(hover_key.clone()));
+    let hovered = app.sidebar_hover.as_deref() == Some(hover_key.as_str());
+    let trailing = (hovered || open).then(|| {
+        let more = button(container(Icon::More.view_hover(14.0, pal.nav_icon, pal.nav_icon_hover)).center(Length::Fill))
+            .on_press(Message::ShellMenu(if open { None } else { Some(ShellMenu::Project(hover_key.clone())) }))
+            .width(Length::Fixed(22.0))
+            .height(Length::Fixed(22.0))
+            .padding(0)
+            .style(ghost_style(pal, 4.0, pal.nav_icon));
+        if open {
+            more.into()
+        } else {
+            widgets::tip_bottom(pal, more, if ko { "더보기" } else { "More actions" })
+        }
+    });
+    let item = nav_item_trailing(
         app,
         container(project_icon(lp.color.as_deref(), lp.icon.as_deref(), 20.0, 12.0, 6.0)).padding(Padding { left: -2.0, ..Padding::ZERO }).into(),
         format!("{} · {}", lp.name, if ko { "이 PC" } else { "PC" }),
         active,
         Message::Navigate(Page::Project { gid: lp.gid.clone(), name: lp.name.clone() }),
         None,
+        trailing,
     );
-    let open = app.shell_menu == Some(ShellMenu::Project(format!("local:{}", lp.gid)));
+    let item = mouse_area(item)
+        .on_enter(Message::SidebarHover(Some(hover_key.clone())))
+        .on_exit(Message::SidebarUnhover(hover_key.clone()));
     let menu = open.then(|| sm_card(app, vec![sm_item(app, Icon::PStar, if ko { "이 PC 즐겨찾기에서 빼기" } else { "Remove from starred (this PC)" }, Message::ToggleLocalStar(lp.to_ref()))], 260.0));
-    crate::popover::context_area(item, menu, Message::ShellMenu(Some(ShellMenu::Project(format!("local:{}", lp.gid)))), Message::ShellMenu(None)).into()
+    crate::popover::context_area(item, menu, Message::ShellMenu(Some(ShellMenu::Project(hover_key))), Message::ShellMenu(None)).into()
 }
 
 fn project_entry<'a>(app: &'a App, p: &'a crate::ipc::ProjectRef, starred: bool) -> Element<'a, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
     let active = matches!(&app.tab().page, Page::Project { gid, .. } if *gid == p.gid);
-    let item = nav_item(
+    let hover_key = format!("{}:{}", if starred { "star" } else { "work" }, p.gid);
+    let open = matches!(&app.shell_menu, Some(ShellMenu::Project(g) | ShellMenu::ProjectColor(g)) if *g == p.gid) && app.shell_starred == starred;
+    let hovered = app.sidebar_hover.as_deref() == Some(hover_key.as_str());
+    let trailing = (hovered || open).then(|| {
+        let more = button(container(Icon::More.view_hover(14.0, pal.nav_icon, pal.nav_icon_hover)).center(Length::Fill))
+            .on_press(if open { Message::ShellMenu(None) } else { Message::ShellProject(p.gid.clone(), starred) })
+            .width(Length::Fixed(22.0))
+            .height(Length::Fixed(22.0))
+            .padding(0)
+            .style(ghost_style(pal, 4.0, pal.nav_icon));
+        if open {
+            more.into()
+        } else {
+            widgets::tip_bottom(pal, more, if ko { "더보기" } else { "More actions" })
+        }
+    });
+    let item = nav_item_trailing(
         app,
         container(project_icon(p.color.as_deref(), p.icon.as_deref(), 20.0, 12.0, 6.0)).padding(Padding { left: -2.0, ..Padding::ZERO }).into(),
         p.name.clone(),
         active,
         Message::Navigate(Page::Project { gid: p.gid.clone(), name: p.name.clone() }),
         None,
+        trailing,
     );
-    let open = matches!(&app.shell_menu, Some(ShellMenu::Project(g) | ShellMenu::ProjectColor(g)) if *g == p.gid) && app.shell_starred == starred;
+    let item = mouse_area(item)
+        .on_enter(Message::SidebarHover(Some(hover_key.clone())))
+        .on_exit(Message::SidebarUnhover(hover_key));
     crate::popover::context_area(item, open.then(|| project_menu(app, p, starred)), Message::ShellProject(p.gid.clone(), starred), Message::ShellMenu(None)).into()
 }
 
