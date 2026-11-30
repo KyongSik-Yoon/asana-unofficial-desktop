@@ -1684,12 +1684,26 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
         },
     };
 
-    // 반응 알약: 👍 는 좋아요 수(누르면 토글), 다른 이모지는 보기만(누르면 웹), 끝에 반응 추가(웹)
+    // 반응 알약: 👍 는 좋아요 수(누르면 토글), 다른 이모지는 보기만(누르면 웹), 호버 시 지연 조회로 반응 사용자 툴팁 표시
     let mut col = column![head, body].spacing(2);
     let others: Vec<&crate::ipc::Reaction> = st.reaction_summary.iter().filter(|r| r.emoji_base != "👍" && r.count > 0).collect();
     if st.num_likes > 0 || !others.is_empty() {
+        let me_gid = app.me.as_ref().map(|m| m.gid.as_str()).unwrap_or("");
+        let format_rx = |emoji: &str, users: Option<&Vec<crate::ipc::UserRef>>, mine: bool, count: u32| -> String {
+            if let Some(list) = users
+                && let Some(body) = widgets::format_user_list(list, me_gid, ko)
+            {
+                return format!("{emoji} {body}");
+            }
+            if mine && count == 1 {
+                format!("{emoji} {}", if ko { "나" } else { "You" })
+            } else {
+                format!("{emoji} {count}")
+            }
+        };
         let chip = |emoji: String, count: u32, mine: bool, msg: Message| -> Element<'a, Message> {
-            button(row![t(emoji, (14.0, 18.0), pal.text, theme::regular()), t(count.to_string(), ty::SMALL, if mine { pal.primary_text } else { pal.text_weak }, theme::regular())].spacing(4).align_y(Alignment::Center))
+            let tip_lbl = format_rx(&emoji, app.reaction_users.get(&(sg.clone(), emoji.clone())), mine, count);
+            let btn = button(row![t(emoji.clone(), (14.0, 18.0), pal.text, theme::regular()), t(count.to_string(), ty::SMALL, if mine { pal.primary_text } else { pal.text_weak }, theme::regular())].spacing(4).align_y(Alignment::Center))
                 .on_press(msg)
                 .padding([2, 8])
                 .style(move |_, s| button::Style {
@@ -1697,8 +1711,9 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
                     text_color: pal.text,
                     border: Border { radius: 6.0.into(), width: 1.0, color: if mine { pal.primary_bg } else { pal.border } },
                     ..Default::default()
-                })
-                .into()
+                });
+            let area = iced::widget::mouse_area(btn).on_enter(Message::ReactionHover(sg.clone(), emoji));
+            widgets::tip_top(pal, area, tip_lbl)
         };
         let mut chips = row![].spacing(6).align_y(Alignment::Center);
         if st.num_likes > 0 {

@@ -90,7 +90,7 @@ func New() *Server {
 		stories:    map[string][]obj{},
 		jobs:       map[string]jobRecord{},
 		customFields: map[string]obj{
-			"cf1": {"gid": "cf1", "name": "Priority", "type": "enum", "enabled": true, "enum_options": priorityOpts},
+			"cf1": {"gid": "cf1", "name": "Priority", "description": "Task priority level", "type": "enum", "enabled": true, "enum_options": priorityOpts},
 			"cf2": {"gid": "cf2", "name": "Story Points", "type": "number", "enabled": true},
 			"cf3": {"gid": "cf3", "name": "Target Date", "type": "date", "enabled": true},
 			"cf4": {"gid": "cf4", "name": "Spec Link", "type": "text", "enabled": true},
@@ -176,9 +176,14 @@ func New() *Server {
 		{"t13", "Accessibility pass on checkout", "p1", "ps1", "", "u3", 9, 6, false, "", 1, 0},
 		{"t14", "Set up analytics events", "p1", "ps4", "", "u4", -4, none, true, "", 0, 0},
 	} {
+		likePool := []string{"u2", "u3", "u4", "u5"}
+		likes := make([]obj, 0, x.likes)
+		for i := 0; i < x.likes && i < len(likePool); i++ {
+			likes = append(likes, obj{"gid": x.gid + "_lk" + string(rune('1'+i)), "user": s.users[likePool[i]]})
+		}
 		task := obj{
 			"gid": x.gid, "name": x.name, "completed": x.done, "resource_subtype": "default_task",
-			"assignee": s.users[x.who], "num_likes": x.likes, "liked": false, "num_subtasks": x.subs,
+			"assignee": s.users[x.who], "num_likes": x.likes, "liked": false, "likes": likes, "num_subtasks": x.subs,
 			"created_at": s.ts(-10), "modified_at": s.ts(0), "created_by": s.users["u2"],
 			"followers": []obj{s.users[x.who]}, "permalink_url": "https://app.asana.com/0/0/" + x.gid,
 			"notes": "", "html_notes": "<body></body>", "tags": []obj{}, "custom_fields": []obj{}, "dependencies": []obj{}, "dependents": []obj{},
@@ -1044,6 +1049,31 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data(w, s.list(func(t obj) bool { return gidOf(t["parent"]) == seg[1] }))
 	case get && len(seg) == 3 && seg[0] == "tasks" && seg[2] == "stories":
 		data(w, append([]obj{}, s.stories[seg[1]]...))
+	case get && path == "/reactions":
+		target := q.Get("target")
+		emoji := q.Get("emoji_base")
+		out := []obj{}
+		if target == "st2" {
+			liked := true
+			for _, st := range s.stories["t1"] {
+				if gidOf(st) == "st2" {
+					if v, ok := st["liked"].(bool); ok {
+						liked = v
+					}
+				}
+			}
+			switch emoji {
+			case "👍":
+				if liked {
+					out = append(out, obj{"gid": "rx1", "emoji": "👍", "user": s.users["u1"]})
+				}
+				out = append(out, obj{"gid": "rx2", "emoji": "👍", "user": s.users["u3"]})
+			case "👀":
+				out = append(out, obj{"gid": "rx3", "emoji": "👀", "user": s.users["u2"]})
+				out = append(out, obj{"gid": "rx4", "emoji": "👀", "user": s.users["u4"]})
+			}
+		}
+		data(w, out)
 	case get && path == "/users/me/notifications":
 		data(w, s.notifs)
 	case r.Method == http.MethodPost && (path == "/users/me/notifications/markRead" || path == "/users/me/notifications/markUnread"):
@@ -1950,12 +1980,23 @@ func (s *Server) patchTask(t, d obj) {
 		case "liked":
 			if l, ok := v.(bool); ok && l != (t["liked"] == true) {
 				n, _ := t["num_likes"].(int)
+				cur, _ := t["likes"].([]obj)
 				if l {
 					n++
-				} else if n > 0 {
-					n--
+					cur = append(cur, obj{"gid": "lk_me", "user": s.users[me]})
+				} else {
+					if n > 0 {
+						n--
+					}
+					filtered := cur[:0]
+					for _, item := range cur {
+						if gidOf(item["user"]) != me {
+							filtered = append(filtered, item)
+						}
+					}
+					cur = filtered
 				}
-				t["liked"], t["num_likes"] = l, n
+				t["liked"], t["num_likes"], t["likes"] = l, n, cur
 			}
 		default:
 			t[k] = v

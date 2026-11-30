@@ -3369,6 +3369,136 @@ func TestSetTokenEndpoint(t *testing.T) {
 	}
 }
 
+func TestStoryReactionsCacheAndInvalidation(t *testing.T) {
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/reactions":
+			n := hits.Add(1)
+			if r.URL.Query().Get("target") != "st1" || r.URL.Query().Get("emoji_base") != "👍" {
+				http.Error(w, "bad query", 400)
+				return
+			}
+			if r.URL.Query().Get("opt_fields") == "" {
+				http.Error(w, "missing opt_fields", 400)
+				return
+			}
+			users := []map[string]any{
+				{"gid": "rx1", "emoji": "👍", "user": map[string]any{"gid": "u1", "name": "Alice"}},
+				{"gid": "rx2", "emoji": "👍", "user": map[string]any{"gid": "u2", "name": "Bob"}},
+			}
+			if n > 1 {
+				users = users[:1]
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": users})
+		case r.Method == http.MethodPut && r.URL.Path == "/stories/st1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"gid": "st1", "liked": false, "num_likes": 1}})
+		default:
+			http.Error(w, "not found", 404)
+		}
+	}))
+	defer up.Close()
+
+	srv := New(asana.NewWithBase("test-tok", up.URL), "ws1")
+	api := httptest.NewServer(srv.Handler())
+	defer api.Close()
+
+	// emoji_base 누락 → 400
+	var eb errBody
+	if code := getJSON(t, api.URL+"/v1/stories/st1/reactions", &eb); code != http.StatusBadRequest {
+		t.Fatalf("missing emoji_base: got %d", code)
+	}
+
+	// 첫 조회 → 2명, 두 번째 조회 → 캐시 히트(업스트림 1회)
+	var res struct {
+		Users []UserRef `json:"users"`
+	}
+	if code := getJSON(t, api.URL+"/v1/stories/st1/reactions?emoji_base="+url.QueryEscape("👍"), &res); code != http.StatusOK || len(res.Users) != 2 {
+		t.Fatalf("first fetch: code=%d users=%+v", code, res.Users)
+	}
+	res.Users = nil
+	if code := getJSON(t, api.URL+"/v1/stories/st1/reactions?emoji_base="+url.QueryEscape("👍"), &res); code != http.StatusOK || len(res.Users) != 2 {
+		t.Fatalf("cached fetch: code=%d users=%+v", code, res.Users)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 upstream hit, got %d", hits.Load())
+	}
+
+	// liked 변경 시 👍 반응 캐시 무효화
+	if code, body := doReq(t, http.MethodPatch, api.URL+"/v1/stories/st1?task=t1", `{"liked":false}`); code != http.StatusOK {
+		t.Fatalf("patch story: %d %s", code, body)
+	}
+	res.Users = nil
+	if code := getJSON(t, api.URL+"/v1/stories/st1/reactions?emoji_base="+url.QueryEscape("👍"), &res); code != http.StatusOK || len(res.Users) != 1 {
+		t.Fatalf("after invalidation: code=%d users=%+v", code, res.Users)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 upstream hits after invalidation, got %d", hits.Load())
+	}
+}
+
+func TestTaskLikesCacheAndInvalidation(t *testing.T) {
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/tasks/t1":
+			of := r.URL.Query().Get("opt_fields")
+			if strings.Contains(of, "likes.user.gid") && strings.Contains(of, "likes.user.name") {
+				n := hits.Add(1)
+				likes := []map[string]any{
+					{"gid": "lk1", "user": map[string]any{"gid": "u1", "name": "Alice"}},
+					{"gid": "lk2", "user": map[string]any{"gid": "u2", "name": "Bob"}},
+				}
+				if n > 1 {
+					likes = likes[:1]
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"gid": "t1", "likes": likes}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"gid": "t1", "name": "Task"}})
+		case r.Method == http.MethodGet && (r.URL.Path == "/tasks/t1/subtasks" || r.URL.Path == "/tasks/t1/stories" || r.URL.Path == "/attachments" || r.URL.Path == "/tasks/t1/dependencies" || r.URL.Path == "/tasks/t1/dependents"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case r.Method == http.MethodPut && r.URL.Path == "/tasks/t1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"gid": "t1"}})
+		default:
+			http.Error(w, "not found", 404)
+		}
+	}))
+	defer up.Close()
+
+	srv := New(asana.NewWithBase("test-tok", up.URL), "ws1")
+	api := httptest.NewServer(srv.Handler())
+	defer api.Close()
+
+	var res struct {
+		Users []UserRef `json:"users"`
+	}
+	if code := getJSON(t, api.URL+"/v1/tasks/t1/likes", &res); code != http.StatusOK || len(res.Users) != 2 {
+		t.Fatalf("first fetch: code=%d users=%+v", code, res.Users)
+	}
+	res.Users = nil
+	if code := getJSON(t, api.URL+"/v1/tasks/t1/likes", &res); code != http.StatusOK || len(res.Users) != 2 {
+		t.Fatalf("cached fetch: code=%d users=%+v", code, res.Users)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 upstream hit, got %d", hits.Load())
+	}
+
+	// liked 변경 시 taskLikes 캐시 무효화
+	if code, body := doReq(t, http.MethodPatch, api.URL+"/v1/tasks/t1", `{"liked":false}`); code != http.StatusOK {
+		t.Fatalf("patch task: %d %s", code, body)
+	}
+	res.Users = nil
+	if code := getJSON(t, api.URL+"/v1/tasks/t1/likes", &res); code != http.StatusOK || len(res.Users) != 1 {
+		t.Fatalf("after invalidation: code=%d users=%+v", code, res.Users)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 upstream hits after invalidation, got %d", hits.Load())
+	}
+}
+
+
+
 
 
 

@@ -556,7 +556,7 @@ fn nav_item<'a>(app: &'a App, icon: Element<'a, Message>, label: String, active:
     if let Some(n) = badge.filter(|n| *n > 0) {
         r = r.push(t(n.to_string(), ty::SMALL, pal.nav_text_weak, theme::regular()));
     }
-    button(r.height(Length::Fill))
+    let btn = button(r.height(Length::Fill))
         .on_press(msg)
         .width(Length::Fill)
         .height(Length::Fixed(32.0))
@@ -573,8 +573,8 @@ fn nav_item<'a>(app: &'a App, icon: Element<'a, Message>, label: String, active:
             border: Border { radius: 8.0.into(), ..Border::default() },
             shadow: Shadow::default(),
             snap: true,
-        })
-        .into()
+        });
+    widgets::tip_if_truncated_delay(pal, btn, label, max_c, iced::widget::tooltip::Position::Top, 500)
 }
 
 fn group_header<'a>(app: &'a App, key: &'static str, label: &'a str, plus: bool) -> Element<'a, Message> {

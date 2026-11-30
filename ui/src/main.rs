@@ -617,6 +617,14 @@ pub struct App {
     pub renaming: Option<(String, String)>,
     /// 마우스가 올라간 행(상세 열기 버튼 표시)
     pub hovered: Option<String>,
+    /// 목록 행 ⇅ 버튼으로 열린 섹션 이동 메뉴(작업 gid)
+    pub row_section_menu: Option<String>,
+    /// 댓글 반응 알약 호버 시 지연 조회한 반응 사용자 목록((story_gid, emoji_base) -> users)
+    pub reaction_users: HashMap<(String, String), Vec<ipc::UserRef>>,
+    reaction_loading: HashSet<(String, String)>,
+    /// 보드 카드 좋아요 수 호버 시 지연 조회한 사용자 목록(task_gid -> users)
+    pub task_likes: HashMap<String, Vec<ipc::UserRef>>,
+    task_likes_loading: HashSet<String>,
     /// 마우스가 올라간 태스크 패널 프로젝트 행(× 제거 버튼 표시)
     pub pane_proj_hover: Option<String>,
     /// 마우스가 올라간 리사이즈 경계선
@@ -756,6 +764,11 @@ pub enum Message {
     StartAdd(String),
     Select(String),
     Hover(Option<String>),
+    RowSectionMenu(Option<String>),
+    ReactionHover(String, String),
+    ReactionUsersLoaded(String, String, Result<Vec<ipc::UserRef>, String>),
+    TaskLikesHover(String),
+    TaskLikesLoaded(String, Result<Vec<ipc::UserRef>, String>),
     PaneProjHover(Option<String>),
     PaneProjUnhover(String),
     GripHover(Option<shell::Divider>),
@@ -1205,6 +1218,11 @@ impl App {
             adding_after: None,
             renaming: None,
             hovered: None,
+            row_section_menu: None,
+            reaction_users: HashMap::new(),
+            reaction_loading: HashSet::new(),
+            task_likes: HashMap::new(),
+            task_likes_loading: HashSet::new(),
             pane_proj_hover: None,
             grip_hover: None,
             tab_down: false,
@@ -1373,6 +1391,7 @@ impl App {
         self.section_menu = None;
         self.pane_menu = false;
         self.pane_section_menu = None;
+        self.row_section_menu = None;
         self.shell_menu = None;
         self.home_menu = None;
         self.inbox_view.menu = None;
@@ -3045,6 +3064,8 @@ impl App {
                         t.num_likes += 1;
                     }
                 }
+                self.task_likes.remove(&gid);
+                self.task_likes_loading.remove(&gid);
                 let g = gid.clone();
                 Task::perform(ipc::patch_task(gid, ipc::TaskPatch { liked: Some(!liked), ..Default::default() }), move |r| Message::Patched(g.clone(), r))
             }
@@ -3746,6 +3767,8 @@ impl App {
                 let liked = !st.liked;
                 st.liked = liked;
                 st.num_likes = if liked { st.num_likes + 1 } else { st.num_likes.saturating_sub(1) };
+                self.reaction_users.remove(&(sg.clone(), "👍".into()));
+                self.reaction_loading.remove(&(sg.clone(), "👍".into()));
                 let t = task.clone();
                 Task::perform(ipc::patch_story(sg, task, serde_json::json!({ "liked": liked })), move |r| Message::StoryUpdated(t.clone(), r))
             }
@@ -4306,6 +4329,7 @@ impl App {
             }
             Message::PaneMoveSection(task, section) => {
                 self.pane_section_menu = None;
+                self.row_section_menu = None;
                 let t = task.clone();
                 Task::perform(ipc::move_task(task, section, None, None), move |r| Message::RelDone(t.clone(), r))
             }
@@ -4415,6 +4439,43 @@ impl App {
                     self.drag_over = Some(t);
                 }
                 self.hovered = g;
+                Task::none()
+            }
+            Message::RowSectionMenu(g) => {
+                self.row_section_menu = g;
+                Task::none()
+            }
+            Message::ReactionHover(sg, emoji) => {
+                let key = (sg.clone(), emoji.clone());
+                if self.reaction_loading.contains(&key) {
+                    return Task::none();
+                }
+                self.reaction_loading.insert(key);
+                let s = sg.clone();
+                let e = emoji.clone();
+                Task::perform(ipc::get_story_reactions(sg, emoji), move |r| Message::ReactionUsersLoaded(s.clone(), e.clone(), r))
+            }
+            Message::ReactionUsersLoaded(sg, emoji, res) => {
+                let key = (sg, emoji);
+                self.reaction_loading.remove(&key);
+                if let Ok(users) = res {
+                    self.reaction_users.insert(key, users);
+                }
+                Task::none()
+            }
+            Message::TaskLikesHover(gid) => {
+                if self.task_likes_loading.contains(&gid) {
+                    return Task::none();
+                }
+                self.task_likes_loading.insert(gid.clone());
+                let g = gid.clone();
+                Task::perform(ipc::get_task_likes(gid), move |r| Message::TaskLikesLoaded(g.clone(), r))
+            }
+            Message::TaskLikesLoaded(gid, res) => {
+                self.task_likes_loading.remove(&gid);
+                if let Ok(users) = res {
+                    self.task_likes.insert(gid, users);
+                }
                 Task::none()
             }
             Message::PaneProjHover(k) => {
@@ -6171,6 +6232,9 @@ impl App {
                     "h" => Some(Message::Navigate(Page::Home)),
                     "o" => Some(Message::ToggleSidebar),
                     "x" => self.target_task().map(|_| Message::TogglePaneFullscreen),
+                    "u" if self.tab().page != Page::Inbox && self.current_list().is_some_and(|l| !l.sections.is_empty()) => {
+                        self.target_task().map(|g| Message::RowSectionMenu(Some(g)))
+                    }
                     _ => None,
                 },
                 keyboard::Key::Named(Named::Enter) => self.tab().selected.clone().map(Message::OpenTask),
@@ -6211,7 +6275,8 @@ impl App {
             || self.composer_popup.is_some()
             || self.custom_status_menu
             || self.bulk_menu.is_some()
-            || self.pane_section_menu.is_some();
+            || self.pane_section_menu.is_some()
+            || self.row_section_menu.is_some();
         // 수신함 화면 단축키(J/K 카드 이동, A/S/D 탭 전환, W 북마크, E 보관, U 안 읽음)
         if !captured && !m.control() && !m.alt() && !self.tab_down && !list_nav_blocked && self.tab().page == Page::Inbox {
             match key.as_ref() {
@@ -6396,6 +6461,7 @@ impl App {
                 } else if self.pane_picker.is_some() || self.pane_section_menu.is_some() {
                     self.pane_picker = None;
                     self.pane_section_menu = None;
+                    self.row_section_menu = None;
                     Task::none()
                 } else if self.dialog.is_some() {
                     self.dialog = None;

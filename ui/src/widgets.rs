@@ -353,10 +353,51 @@ pub fn tip_if_truncated<'a>(
     max_chars: usize,
     pos: iced::widget::tooltip::Position,
 ) -> Element<'a, Message> {
+    tip_if_truncated_delay(pal, content, full, max_chars, pos, 300)
+}
+
+/// 텍스트가 말줄임(`max_chars` 초과)된 경우에만 지정 지연(ms) 후 전체 텍스트를 툴팁으로 표시한다.
+pub fn tip_if_truncated_delay<'a>(
+    pal: Palette,
+    content: impl Into<Element<'a, Message>>,
+    full: impl Into<String>,
+    max_chars: usize,
+    pos: iced::widget::tooltip::Position,
+    delay_ms: u64,
+) -> Element<'a, Message> {
     let full = full.into();
     if full.chars().count() > max_chars {
-        tip(pal, content, full, pos)
+        tip_delay(pal, content, full, pos, delay_ms)
     } else {
         content.into()
     }
 }
+
+/// 반응·좋아요 사용자 목록을 자연스럽게 나열한다(본인 우선: "You"/"나").
+pub fn format_user_list(users: &[crate::ipc::UserRef], me_gid: &str, ko: bool) -> Option<String> {
+    let mut names: Vec<String> = Vec::with_capacity(users.len());
+    let mut has_me = false;
+    for u in users {
+        if !me_gid.is_empty() && u.gid == me_gid {
+            has_me = true;
+        } else if !u.name.is_empty() {
+            names.push(u.name.clone());
+        }
+    }
+    if has_me {
+        names.insert(0, if ko { "나".into() } else { "You".into() });
+    }
+    if names.is_empty() {
+        return None;
+    }
+    Some(match names.as_slice() {
+        [a] => a.clone(),
+        [a, b] => if ko { format!("{a}, {b}") } else { format!("{a} and {b}") },
+        [a, b, c] => if ko { format!("{a}, {b}, {c}") } else { format!("{a}, {b}, and {c}") },
+        _ => {
+            let rest = names.len() - 2;
+            if ko { format!("{}, {} 외 {rest}명", names[0], names[1]) } else { format!("{}, {}, and {rest} others", names[0], names[1]) }
+        }
+    })
+}
+

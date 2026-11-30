@@ -272,7 +272,15 @@ fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs
         }
         match project {
             Some(g) => title_row = title_row.push(primary_small_button(app, Icon::Share, app.s.share, Message::OpenDialog(crate::dialogs::Kind::Members, g.to_string()))),
-            None => title_row = title_row.push(small_button(app, Icon::Share, app.s.share, Message::OpenUrl(url.clone()))),
+            None => title_row = title_row.push(widgets::tip_bottom(
+                pal,
+                small_button(app, Icon::Share, app.s.share, Message::OpenUrl(url.clone())),
+                if ko {
+                    "팀원과 이 공간을 공유하여 함께 업무를 정리할 수 있습니다."
+                } else {
+                    "Share this space with teammates to let them organize your work."
+                },
+            )),
         }
         match project {
             Some(g) => title_row = title_row.push(small_button(app, Icon::Customize, app.s.customize, Message::OpenDialog(crate::dialogs::Kind::Customize, g.to_string()))),
