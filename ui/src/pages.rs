@@ -1189,15 +1189,14 @@ pub fn home(app: &App) -> Element<'_, Message> {
     let stat = |icon: Icon, label: String| -> Element<'_, Message> {
         row![icon.view(12.0, pal.text_weak), t(label, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center).into()
     };
-    let days = if app.home_period == 1 { 30 } else { 7 };
-    let cutoff = today - chrono::Duration::days(days);
+    let cutoff = dates::home_period_start(today, app.home_period);
     let completed_count = app
         .my_tasks
         .as_ref()
         .map(|l| {
             l.tasks
                 .iter()
-                .filter(|t| t.completed && t.completed_at.as_deref().and_then(dates::parse).is_none_or(|d| d >= cutoff))
+                .filter(|t| t.completed && t.completed_at.as_deref().and_then(dates::parse).is_some_and(|d| d >= cutoff))
                 .count()
         })
         .unwrap_or(0);

@@ -180,6 +180,15 @@ pub fn home_date(lang: Lang, s: &S) -> String {
     }
 }
 
+/// 홈 상단 완료 수 집계 시작일: 0("My week")은 월요일 시작 달력 주, 1("My month")은 1일 시작 달력 월(추정).
+pub fn home_period_start(today: NaiveDate, period: u8) -> NaiveDate {
+    if period == 1 {
+        today.with_day(1).unwrap_or(today)
+    } else {
+        today - chrono::Duration::days(today.weekday().num_days_from_monday() as i64)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +205,19 @@ mod tests {
         assert_eq!(due_label("2027-01-03", &KO, Lang::Ko, now).0, "2027년 1월 3일");
         let r = range_label(Some("2026-11-20"), Some("2026-11-24"), None, &KO, Lang::Ko, now).unwrap();
         assert_eq!(r, ("11월 20일 – 내일".into(), DueTone::Soon));
+    }
+
+    #[test]
+    fn home_period_calendar_bounds() {
+        let mon = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(); // 월요일
+        assert_eq!(home_period_start(mon, 0), mon);
+        assert_eq!(home_period_start(mon, 1), NaiveDate::from_ymd_opt(2026, 11, 1).unwrap());
+
+        let wed = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(); // 수요일
+        assert_eq!(home_period_start(wed, 0), mon);
+        assert_eq!(home_period_start(wed, 1), NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
+
+        let sun = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap(); // 일요일
+        assert_eq!(home_period_start(sun, 0), mon);
     }
 }
