@@ -28,6 +28,7 @@ pub const SHELL_STEPS: &[&str] = &["s0-home", "s1-create", "s2-work-plus", "s3-p
 pub const LIVE_STEPS: &[&str] = &["l0-open", "l1-typed", "l2-notes", "l3-notes-cleared"];
 pub const VIEWS_STEPS: &[&str] = &["c0-my-tasks", "c1-calendar", "c2-dashboard"];
 pub const HOVER_STEPS: &[&str] = &["h0-row-section", "p0-open", "p6-comment-tools"];
+pub const AUDIT_STEPS: &[&str] = &["a0-home", "a1-inbox", "a2-pane", "a3-pane-mid", "a4-pane-end", "a5-threads-open", "a6-deps-picker", "a7-deps-blocking", "a8-fields-collapsed", "a8b-field-search", "a9-pane-sub", "a10-subtask-hover", "a11-subtask-input", "a12-project-pane"];
 pub const WRITE_STEPS: &[&str] = &["w0-my-tasks", "w1-create", "w2-open", "w3-title", "w4-notes", "w5-comment", "w5b-drag", "w5c-fmt-toolbar", "w5c2-style-menu", "w5c3-more-menu", "w5d-fmt-send", "w6-complete", "w7-reload"];
 
 pub fn dir() -> Option<PathBuf> {
@@ -49,6 +50,7 @@ pub fn steps() -> &'static [&'static str] {
         Ok("shell") => SHELL_STEPS,
         Ok("views") => VIEWS_STEPS,
         Ok("hover") => HOVER_STEPS,
+        Ok("audit") => AUDIT_STEPS,
         _ => VIEW_STEPS,
     }
 }
@@ -104,6 +106,63 @@ pub fn run_step(app: &mut crate::App, i: usize) -> iced::Task<crate::Message> {
         "j5-timeline" => {
             app.header_menu = None;
             app.update(Message::SetMode(ListMode::Timeline))
+        }
+        // audit: 실데이터 눈 검사(서버에 쓰지 않음). ASANA_UI_WATCH_TASK=댓글·스레드 작업, ASANA_UI_AUDIT_TASK2=하위 작업 있는 작업
+        "a0-home" => app.navigate(Page::Home),
+        "a1-inbox" => app.navigate(Page::Inbox),
+        "a2-pane" => {
+            let nav = app.navigate(Page::MyTasks);
+            match std::env::var("ASANA_UI_WATCH_TASK") {
+                Ok(g) => Task::batch([nav, app.update(Message::OpenTask(g))]),
+                Err(_) => nav,
+            }
+        }
+        "a3-pane-mid" => iced::widget::operation::snap_to(pane::PANE_SCROLL_ID, iced::widget::scrollable::RelativeOffset { x: 0.0, y: 0.5 }),
+        "a4-pane-end" => iced::widget::operation::snap_to_end(pane::PANE_SCROLL_ID),
+        "a5-threads-open" => {
+            if let Some(g) = app.tab().pane.clone()
+                && let Some(d) = app.details.get(&g)
+            {
+                app.comments_expanded.insert(g.clone());
+                let keys: Vec<String> = d.stories.iter().filter(|s| s.kind == "comment").map(|s| s.comment_gid.clone().unwrap_or_else(|| s.gid.clone())).collect();
+                app.expanded_threads.extend(keys);
+            }
+            iced::widget::operation::snap_to_end(pane::PANE_SCROLL_ID)
+        }
+        "a6-deps-picker" => Task::batch([iced::widget::operation::snap_to(pane::PANE_SCROLL_ID, iced::widget::scrollable::RelativeOffset::START), app.update(Message::OpenPanePicker(PickKind::Deps))]),
+        "a7-deps-blocking" => app.update(Message::OpenPanePicker(PickKind::Dependents)),
+        "a8-fields-collapsed" => {
+            app.pane_picker = None;
+            app.update(Message::TogglePaneProjFields)
+        }
+        "a8b-field-search" => {
+            let _ = app.update(Message::TogglePaneProjFields);
+            let _ = app.update(Message::PaneFieldSearch(Some(String::new())));
+            app.update(Message::PaneFieldSearch(Some("JK".into())))
+        }
+        "a9-pane-sub" => {
+            app.pane_field_query = None;
+            match std::env::var("ASANA_UI_AUDIT_TASK2") {
+                Ok(g) => app.update(Message::OpenTask(g)),
+                Err(_) => Task::none(),
+            }
+        }
+        "a10-subtask-hover" => {
+            let first = app.tab().pane.clone().and_then(|g| app.details.get(&g)).and_then(|d| d.subtasks.first()).map(|x| x.gid.clone());
+            app.hovered = first;
+            iced::widget::operation::snap_to_end(pane::PANE_SCROLL_ID)
+        }
+        "a11-subtask-input" => {
+            app.hovered = None;
+            Task::batch([app.update(Message::StartSubtask), iced::widget::operation::snap_to_end(pane::PANE_SCROLL_ID)])
+        }
+        // 프로젝트 화면에서 연 같은 작업: 공개 범위 띠가 없어야 한다
+        "a12-project-pane" => {
+            app.subtask_input = None;
+            match (std::env::var("ASANA_UI_PROJECT"), std::env::var("ASANA_UI_WATCH_TASK")) {
+                (Ok(p), Ok(g)) => Task::batch([app.navigate(Page::Project { gid: p, name: String::new() }), app.update(Message::OpenTask(g))]),
+                _ => Task::none(),
+            }
         }
         "c0-my-tasks" => app.navigate(Page::MyTasks),
         "c1-calendar" => app.update(Message::SetMode(ListMode::Calendar)),
