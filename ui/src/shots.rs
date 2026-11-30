@@ -28,7 +28,7 @@ pub const SHELL_STEPS: &[&str] = &["s0-home", "s1-create", "s2-work-plus", "s3-p
 pub const LIVE_STEPS: &[&str] = &["l0-open", "l1-typed", "l2-notes", "l3-notes-cleared"];
 pub const VIEWS_STEPS: &[&str] = &["c0-my-tasks", "c1-calendar", "c2-dashboard"];
 pub const HOVER_STEPS: &[&str] = &["h0-row-section", "p0-open", "p6-comment-tools"];
-pub const AUDIT_STEPS: &[&str] = &["a0-home", "a1-inbox", "a2-pane", "a3-pane-mid", "a4-pane-end", "a5-threads-open", "a6-deps-picker", "a7-deps-blocking", "a8-fields-collapsed", "a8b-field-search", "a9-pane-sub", "a10-subtask-hover", "a11-subtask-input", "a12-project-pane"];
+pub const AUDIT_STEPS: &[&str] = &["a0-home", "a1-inbox", "a1b-inbox-2", "a1c-inbox-3", "a2-pane", "a3-pane-mid", "a4-pane-end", "a5-threads-open", "a6-deps-picker", "a7-deps-blocking", "a8-fields-collapsed", "a8b-field-search", "a9-pane-sub", "a10-subtask-hover", "a11-subtask-input", "a12-project-pane"];
 pub const WRITE_STEPS: &[&str] = &["w0-my-tasks", "w1-create", "w2-open", "w3-title", "w4-notes", "w5-comment", "w5b-drag", "w5c-fmt-toolbar", "w5c2-style-menu", "w5c3-more-menu", "w5d-fmt-send", "w6-complete", "w7-reload"];
 
 pub fn dir() -> Option<PathBuf> {
@@ -110,6 +110,8 @@ pub fn run_step(app: &mut crate::App, i: usize) -> iced::Task<crate::Message> {
         // audit: 실데이터 눈 검사(서버에 쓰지 않음). ASANA_UI_WATCH_TASK=댓글·스레드 작업, ASANA_UI_AUDIT_TASK2=하위 작업 있는 작업
         "a0-home" => app.navigate(Page::Home),
         "a1-inbox" => app.navigate(Page::Inbox),
+        "a1b-inbox-2" => iced::widget::operation::scroll_by(crate::pages::INBOX_SCROLL_ID, iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 850.0 }),
+        "a1c-inbox-3" => iced::widget::operation::scroll_by(crate::pages::INBOX_SCROLL_ID, iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 850.0 }),
         "a2-pane" => {
             let nav = app.navigate(Page::MyTasks);
             match std::env::var("ASANA_UI_WATCH_TASK") {

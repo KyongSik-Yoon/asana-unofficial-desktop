@@ -686,6 +686,8 @@ pub fn project<'a>(app: &'a App, gid: &'a str, name: &'a str) -> Element<'a, Mes
 
 // ---------- 수신함 (웹 실측: 상단 전체 폭 헤더 + 가운데 800px 열, 날짜 묶음, 카드 그룹화) ----------
 
+pub const INBOX_SCROLL_ID: &str = "inbox-scroll";
+
 pub fn inbox_header(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
     let s = app.s;
@@ -797,6 +799,7 @@ pub fn inbox_body(app: &App) -> Element<'_, Message> {
                 col = col.push(widgets::divider(pal.border));
             }
             scrollable(col.padding(Padding { bottom: 80.0, ..Padding::ZERO }))
+                .id(INBOX_SCROLL_ID)
                 .height(Length::Fill)
                 .direction(crate::shell::thin_scrollbar())
                 .style(crate::shell::scroll_style(app.pal))
@@ -972,7 +975,29 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
         if participants.is_empty() && let Some(u) = who {
             participants.push(u.clone());
         }
-        let who_list = widgets::format_user_list(&participants, me, ko).unwrap_or_else(|| who_name.to_string());
+        // 웹 실측: 알림을 받은 나도 스레드 팔로워라 실명으로 맨 뒤에 붙고("Thread with Ryan and Sam"),
+        // 3명부터는 앞 두 명 + "and N other(s)"("Thread with david, Ryan, and 1 other")
+        if let Some(m) = app.me.as_ref()
+            && !participants.iter().any(|p| p.gid == m.gid)
+        {
+            participants.push(crate::ipc::UserRef { gid: m.gid.clone(), name: m.name.clone(), ..Default::default() });
+        }
+        let names: Vec<&str> = participants.iter().map(|p| p.name.as_str()).filter(|x| !x.is_empty()).collect();
+        let who_list = match names.as_slice() {
+            [] => who_name.to_string(),
+            [a] => a.to_string(),
+            [a, b] => if ko { format!("{a}, {b}") } else { format!("{a} and {b}") },
+            [a, b, rest @ ..] => {
+                let n = rest.len();
+                if ko {
+                    format!("{a}, {b} 외 {n}명")
+                } else if n == 1 {
+                    format!("{a}, {b}, and 1 other")
+                } else {
+                    format!("{a}, {b}, and {n} others")
+                }
+            }
+        };
         let thread_hdr = row![
             Icon::Comment.view(12.0, pal.text_weak),
             t(
@@ -1174,6 +1199,9 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
         Some(t(emoji, (9.0, 12.0), pal.text, theme::regular()).into())
     } else if n.story_resource_subtype == "comment_added" {
         Some(Icon::Comment2.view(9.0, pal.bg).into())
+    } else if n.story_resource_subtype == "marked_complete" {
+        // 웹 실측: "completed this task" 는 초록 원 안의 흰 체크
+        Some(Icon::Check.view(9.0, pal.bg).into())
     } else {
         None
     };
@@ -1189,9 +1217,13 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
     };
     let avatar: Element<Message> = match badge {
         Some(b) => {
-            let dark_bg = n.story_resource_subtype == "comment_added";
+            let chip_bg = match n.story_resource_subtype.as_str() {
+                "comment_added" => pal.text_weak,
+                "marked_complete" => pal.success_icon,
+                _ => pal.bg,
+            };
             let chip = container(b).center(Length::Fixed(16.0)).style(move |_| container::Style {
-                background: Some(Background::Color(if dark_bg { pal.text_weak } else { pal.bg })),
+                background: Some(Background::Color(chip_bg)),
                 border: Border { radius: 8.0.into(), width: 1.5, color: pal.bg },
                 ..Default::default()
             });
