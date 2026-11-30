@@ -664,6 +664,20 @@ pub struct WorkObject {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ThreadComment {
+    #[serde(default)]
+    pub gid: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub created_by: Option<UserRef>,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub html_text: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct Notification {
     pub gid: String,
     #[serde(default)]
@@ -686,6 +700,8 @@ pub struct Notification {
     pub story_target_text: String,
     #[serde(default)]
     pub story_target_html_text: String,
+    #[serde(default)]
+    pub thread_parent: Option<ThreadComment>,
     #[serde(default)]
     pub story_text: String,
     #[serde(default)]

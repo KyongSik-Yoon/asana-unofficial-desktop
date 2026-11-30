@@ -931,11 +931,7 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
         ]
         .align_y(Alignment::Center);
         let mut col = column![header_line].spacing(4);
-        let raw_quote = if !n.story_target_text.trim().is_empty() {
-            n.story_target_text.trim()
-        } else {
-            n.story_text.trim()
-        };
+        let raw_quote = n.story_target_text.trim();
         if !raw_quote.is_empty() {
             let long = raw_quote.chars().count() > 220;
             let shown = if expanded { raw_quote.to_string() } else { ellipsize(raw_quote, 220) };
@@ -956,13 +952,22 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
             col = col.push(reaction_bar(n, sg));
         }
         col.into()
-    } else if card.thread.len() > 1 {
-        // 웹 스레드 카드: "Thread with <참여자>" + 스레드 첫 댓글 + 들여쓴 최신 답글
+    } else if card.thread.len() > 1 || n.thread_parent.is_some() {
+        // 웹 스레드 카드: "Thread with <참여자>" + 스레드 첫 댓글(알림 묶음 또는 데몬 보강 thread_parent) + 들여쓴 최신 답글
         let mut participants: Vec<crate::ipc::UserRef> = Vec::new();
+        if card.thread.len() <= 1
+            && let Some(tp) = &n.thread_parent
+            && let Some(u) = &tp.created_by
+        {
+            participants.push(u.clone());
+        }
         for tn in card.thread.iter().rev() {
             if let Some(u) = &tn.created_by && !participants.iter().any(|p| p.gid == u.gid) {
                 participants.push(u.clone());
             }
+        }
+        if participants.is_empty() && let Some(u) = who {
+            participants.push(u.clone());
         }
         let who_list = widgets::format_user_list(&participants, me, ko).unwrap_or_else(|| who_name.to_string());
         let thread_hdr = row![
@@ -977,16 +982,31 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
         .spacing(6)
         .align_y(Alignment::Center);
 
-        let first = *card.thread.last().unwrap();
-        let latest = *card.thread.first().unwrap();
-        let f_who = first.created_by.as_ref().map(|u| u.name.as_str()).unwrap_or("");
-        let f_when = dates::relative_time(&first.created_at, app.lang);
-        let (f_body, _) = comment_body(first, false);
-        let first_block = column![
-            row![t(f_who, (14.0, 20.0), pal.text, theme::semibold()), t(format!(" · {f_when}"), ty::SMALL, pal.text_weak, theme::regular())].align_y(Alignment::Center),
-            f_body,
-        ]
-        .spacing(2);
+        let latest = card.thread.first().copied().unwrap_or(n);
+        let first_block: Element<Message> = if card.thread.len() > 1 {
+            let first = *card.thread.last().unwrap();
+            let f_who = first.created_by.as_ref().map(|u| u.name.as_str()).unwrap_or("");
+            let f_when = dates::relative_time(&first.created_at, app.lang);
+            let (f_body, _) = comment_body(first, false);
+            column![
+                row![t(f_who, (14.0, 20.0), pal.text, theme::semibold()), t(format!(" · {f_when}"), ty::SMALL, pal.text_weak, theme::regular())].align_y(Alignment::Center),
+                f_body,
+            ]
+            .spacing(2)
+            .into()
+        } else if let Some(tp) = &n.thread_parent {
+            let f_who = tp.created_by.as_ref().map(|u| u.name.as_str()).unwrap_or("");
+            let f_when = dates::relative_time(&tp.created_at, app.lang);
+            let f_txt = ellipsize(tp.text.trim(), 220);
+            column![
+                row![t(f_who, (14.0, 20.0), pal.text, theme::semibold()), t(format!(" · {f_when}"), ty::SMALL, pal.text_weak, theme::regular())].align_y(Alignment::Center),
+                t(f_txt, (14.0, 22.0), pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
+            ]
+            .spacing(2)
+            .into()
+        } else {
+            space().height(0).into()
+        };
 
         let l_av: Element<Message> = match &latest.created_by {
             Some(u) => app.avatar(&u.gid, &u.name, u.photo.as_deref(), 22.0),

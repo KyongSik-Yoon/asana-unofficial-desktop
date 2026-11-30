@@ -192,25 +192,34 @@ type WorkObject struct {
 	NumLikes        int           `json:"num_likes"`
 }
 
+type ThreadComment struct {
+	GID       string   `json:"gid"`
+	CreatedAt string   `json:"created_at"`
+	CreatedBy *UserRef `json:"created_by"`
+	Text      string   `json:"text"`
+	HTMLText  string   `json:"html_text,omitempty"`
+}
+
 type Notification struct {
-	GID                  string       `json:"gid"`
-	CreatedAt            string       `json:"created_at"`
-	IsRead               bool         `json:"is_read"`
-	CreatedBy            *UserRef     `json:"created_by"`
-	StoryResourceSubtype string       `json:"story_resource_subtype"`
-	StoryGID             *string      `json:"story_gid"`
-	StoryCommentGID      *string      `json:"story_comment_gid,omitempty"`
-	StoryAnchorGID       *string      `json:"story_anchor_gid,omitempty"`
-	StoryTargetGID       *string      `json:"story_target_gid,omitempty"`
-	StoryTargetText      string       `json:"story_target_text,omitempty"`
-	StoryTargetHTMLText  string       `json:"story_target_html_text,omitempty"`
-	WorkObjects          []WorkObject `json:"work_objects"`
-	StoryText            string       `json:"story_text"`
-	StoryHTMLText        string       `json:"story_html_text"`
-	StoryNumLikes        int          `json:"story_num_likes"`
-	StoryLiked           bool         `json:"story_liked"`
-	StoryReactions       []Reaction   `json:"story_reactions"`
-	Project              *ProjectRef  `json:"project"`
+	GID                  string         `json:"gid"`
+	CreatedAt            string         `json:"created_at"`
+	IsRead               bool           `json:"is_read"`
+	CreatedBy            *UserRef       `json:"created_by"`
+	StoryResourceSubtype string         `json:"story_resource_subtype"`
+	StoryGID             *string        `json:"story_gid"`
+	StoryCommentGID      *string        `json:"story_comment_gid,omitempty"`
+	StoryAnchorGID       *string        `json:"story_anchor_gid,omitempty"`
+	StoryTargetGID       *string        `json:"story_target_gid,omitempty"`
+	StoryTargetText      string         `json:"story_target_text,omitempty"`
+	StoryTargetHTMLText  string         `json:"story_target_html_text,omitempty"`
+	ThreadParent         *ThreadComment `json:"thread_parent,omitempty"`
+	WorkObjects          []WorkObject   `json:"work_objects"`
+	StoryText            string         `json:"story_text"`
+	StoryHTMLText        string         `json:"story_html_text"`
+	StoryNumLikes        int            `json:"story_num_likes"`
+	StoryLiked           bool           `json:"story_liked"`
+	StoryReactions       []Reaction     `json:"story_reactions"`
+	Project              *ProjectRef    `json:"project"`
 }
 
 type Me struct {

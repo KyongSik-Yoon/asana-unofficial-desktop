@@ -120,9 +120,10 @@ type Server struct {
 	assigned         *ttlMap[[]TaskRow]
 	search           *ttlMap[[]TaskRow]
 	// taskMeta: 수신함 카드 위 프로젝트·상태·완료 정보(알림은 work_objects 상세를 비워 준다)
-	taskMeta       *ttlMap[inboxTaskMeta]
-	storyMeta      *ttlMap[Story]
-	storyReactions *ttlMap[[]UserRef]
+	taskMeta         *ttlMap[inboxTaskMeta]
+	storyMeta        *ttlMap[Story]
+	inboxTaskStories *ttlMap[[]Story]
+	storyReactions   *ttlMap[[]UserRef]
 	taskLikes      *ttlMap[[]UserRef]
 	// counts: 목록 행의 댓글·첨부·미완료 하위 작업 수·커버 이미지(작업별 10분 캐시)
 	counts         *ttlMap[Counts]
@@ -184,6 +185,7 @@ func (s *Server) invalidateAllCaches() {
 	s.search.InvalidateAll()
 	s.taskMeta.InvalidateAll()
 	s.storyMeta.InvalidateAll()
+	s.inboxTaskStories.InvalidateAll()
 	s.storyReactions.InvalidateAll()
 	s.taskLikes.InvalidateAll()
 	s.counts.InvalidateAll()
@@ -227,6 +229,7 @@ func New(ac *asana.Client, workspaceGID string) *Server {
 		search:           newTTLMap[[]TaskRow](30*time.Second, 256),
 		taskMeta:         newTTLMap[inboxTaskMeta](10*time.Minute, 2048),
 		storyMeta:        newTTLMap[Story](10*time.Minute, 512),
+		inboxTaskStories: newTTLMap[[]Story](2*time.Minute, 256),
 		storyReactions:   newTTLMap[[]UserRef](60*time.Second, 256),
 		taskLikes:        newTTLMap[[]UserRef](60*time.Second, 256),
 		counts:           newTTLMap[Counts](10*time.Minute, 2048),
@@ -912,17 +915,22 @@ func (s *Server) fetchInbox(ctx context.Context, ws string) ([]Notification, boo
 	if s.fillInboxReactionTargets(ctx, out) {
 		partial = true
 	}
+	if s.fillInboxThreads(ctx, out) {
+		partial = true
+	}
 	return out, partial, nil
 }
 
 // fillInboxReactionTargets enriches story_reaction_added notifications whose target comment text
 // was not inlined by Asana via GET /stories/{gid} (10-minute TTL cache, bounded concurrency 6).
+// Empty responses and errors are logged and never cached.
 func (s *Server) fillInboxReactionTargets(ctx context.Context, out []Notification) bool {
 	ac := s.client()
 	need := map[string][]int{}
 	for i := range out {
 		n := &out[i]
-		if n.StoryResourceSubtype != "story_reaction_added" || n.StoryTargetText != "" || n.StoryText != "" {
+		// 주의: story.text 에 "reacted to your comment" 등이 채워져 올 수 있으므로 StoryTargetText 만 검사한다.
+		if n.StoryResourceSubtype != "story_reaction_added" || n.StoryTargetText != "" {
 			continue
 		}
 		targetGID := ""
@@ -952,15 +960,21 @@ func (s *Server) fillInboxReactionTargets(ctx context.Context, out []Notificatio
 				partial.Store(true)
 				return nil
 			}
-			st, err := s.storyMeta.Get(ctx, g, func(ctx context.Context) (Story, error) {
+			st, err := s.storyMeta.GetCond(ctx, g, func(ctx context.Context) (Story, bool, error) {
 				var raw aStory
 				q := url.Values{"opt_fields": {"gid,text,html_text,num_likes,liked,reaction_summary.emoji_base,reaction_summary.count,reaction_summary.reacted"}}
 				if err := ac.Get(ctx, "/stories/"+url.PathEscape(g), q, &raw); err != nil {
-					return Story{}, err
+					return Story{}, false, err
 				}
-				return toStory(raw), nil
+				res := toStory(raw)
+				if res.Text == "" && res.HTMLText == "" {
+					log.Printf("asanad: inbox reaction target story %s returned empty text (skipping cache)", g)
+					return res, false, nil
+				}
+				return res, true, nil
 			})
 			if err != nil {
+				log.Printf("asanad: inbox reaction target story %s fetch failed: %v", g, err)
 				if !isPlanPermOrNotFound(err) {
 					partial.Store(true)
 				}
@@ -978,6 +992,108 @@ func (s *Server) fillInboxReactionTargets(ctx context.Context, out []Notificatio
 					n.StoryLiked = st.Liked
 					if len(st.ReactionSummary) > 0 {
 						n.StoryReactions = append([]Reaction{}, st.ReactionSummary...)
+					}
+				}
+			}
+			mu.Unlock()
+			return nil
+		})
+	}
+	_ = par(fns...)
+	return partial.Load()
+}
+
+// fillInboxThreads resolves thread parent comments and backfills story_comment_gid for tasks that
+// have threaded reply notifications (story_anchor_gid != task_gid), because Asana's Notifications API
+// returns comment_gid=null on comment_added stories while GET /tasks/{gid}/stories includes it.
+func (s *Server) fillInboxThreads(ctx context.Context, out []Notification) bool {
+	ac := s.client()
+	tasksWithReplies := map[string]struct{}{}
+	byTask := map[string][]int{}
+	for i := range out {
+		n := &out[i]
+		if n.StoryResourceSubtype != "comment_added" || len(n.WorkObjects) == 0 {
+			continue
+		}
+		wo := n.WorkObjects[0]
+		if wo.ResourceType != "task" || wo.GID == "" {
+			continue
+		}
+		byTask[wo.GID] = append(byTask[wo.GID], i)
+		if n.StoryAnchorGID != nil && *n.StoryAnchorGID != "" && *n.StoryAnchorGID != wo.GID {
+			tasksWithReplies[wo.GID] = struct{}{}
+		}
+	}
+	if len(tasksWithReplies) == 0 {
+		return false
+	}
+	const threadStoryFields = "gid,type,text,html_text,created_at,created_by.gid,created_by.name,created_by.photo.image_60x60,comment_gid,anchor_gid"
+	var mu sync.Mutex
+	var partial atomic.Bool
+	sem := make(chan struct{}, 6)
+	var fns []func() error
+	for taskGID := range tasksWithReplies {
+		idxs := byTask[taskGID]
+		fns = append(fns, func() error {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				partial.Store(true)
+				return nil
+			}
+			stories, err := s.inboxTaskStories.Get(ctx, taskGID, func(ctx context.Context) ([]Story, error) {
+				raw, err := asana.GetAll[aStory](ctx, ac, "/tasks/"+url.PathEscape(taskGID)+"/stories", url.Values{
+					"opt_fields": {threadStoryFields},
+				}, 100)
+				if err != nil {
+					return nil, err
+				}
+				res := make([]Story, 0, len(raw))
+				for _, r := range raw {
+					if r.Type == "comment" {
+						res = append(res, toStory(r))
+					}
+				}
+				return res, nil
+			})
+			if err != nil {
+				log.Printf("asanad: inbox thread stories for task %s fetch failed: %v", taskGID, err)
+				if !isPlanPermOrNotFound(err) {
+					partial.Store(true)
+				}
+				return nil
+			}
+			commentByStory := make(map[string]string, len(stories))
+			parentByComment := make(map[string]Story, len(stories))
+			for _, st := range stories {
+				if st.CommentGID == nil || *st.CommentGID == "" {
+					continue
+				}
+				cg := *st.CommentGID
+				commentByStory[st.GID] = cg
+				if st.AnchorGID == nil || *st.AnchorGID == "" || *st.AnchorGID == taskGID || *st.AnchorGID == cg {
+					parentByComment[cg] = st
+				}
+			}
+			mu.Lock()
+			for _, idx := range idxs {
+				n := &out[idx]
+				if (n.StoryCommentGID == nil || *n.StoryCommentGID == "") && n.StoryGID != nil {
+					if cg, ok := commentByStory[*n.StoryGID]; ok {
+						cCopy := cg
+						n.StoryCommentGID = &cCopy
+					}
+				}
+				if n.StoryAnchorGID != nil && *n.StoryAnchorGID != "" && *n.StoryAnchorGID != taskGID {
+					if p, ok := parentByComment[*n.StoryAnchorGID]; ok {
+						n.ThreadParent = &ThreadComment{
+							GID:       p.GID,
+							CreatedAt: p.CreatedAt,
+							CreatedBy: p.CreatedBy,
+							Text:      p.Text,
+							HTMLText:  p.HTMLText,
+						}
 					}
 				}
 			}
@@ -3806,6 +3922,7 @@ func (s *Server) invalidateStory(taskGID string) {
 		s.counts.InvalidateAll()
 	}
 	s.storyMeta.InvalidateAll()
+	s.inboxTaskStories.InvalidateAll()
 	s.inbox.InvalidateAll()
 }
 

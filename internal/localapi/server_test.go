@@ -3565,16 +3565,22 @@ func TestStoryReactionsCacheAndInvalidation(t *testing.T) {
 
 func TestInboxReactionTargetEnrichmentAndCache(t *testing.T) {
 	var storyHits atomic.Int32
+	var returnEmpty atomic.Bool
+	returnEmpty.Store(true)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/users/me/notifications":
+			// 실계정처럼 story.text 는 비어 있지 않고("reacted to your comment"), story.story 는 gid 만 온다.
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
 				{
 					"gid": "n1", "created_at": "2026-11-30T10:00:00Z", "is_read": false,
 					"created_by":             map[string]any{"gid": "u2", "name": "Bob"},
 					"story_resource_subtype": "story_reaction_added",
-					"story":                  map[string]any{"gid": "st_target", "text": "", "html_text": ""},
-					"work_objects":           []map[string]any{{"gid": "t1", "name": "Task 1", "resource_type": "task"}},
+					"story": map[string]any{
+						"gid": "ns1", "text": "reacted to your comment", "html_text": "",
+						"story": map[string]any{"gid": "st_target"},
+					},
+					"work_objects": []map[string]any{{"gid": "t1", "name": "Task 1", "resource_type": "task"}},
 				},
 			}})
 		case r.Method == http.MethodGet && r.URL.Path == "/tasks/t1":
@@ -3583,6 +3589,10 @@ func TestInboxReactionTargetEnrichmentAndCache(t *testing.T) {
 			storyHits.Add(1)
 			if r.URL.Query().Get("opt_fields") == "" {
 				http.Error(w, "missing opt_fields", 400)
+				return
+			}
+			if returnEmpty.Load() {
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"gid": "st_target", "text": ""}})
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
@@ -3599,23 +3609,101 @@ func TestInboxReactionTargetEnrichmentAndCache(t *testing.T) {
 	api := httptest.NewServer(srv.Handler())
 	defer api.Close()
 
+	// 1. 첫 응답이 빈 text 면 storyMeta 캐시에 저장하지 않는다(다음 요청에서 재조회).
 	var res struct {
 		Notifications []Notification `json:"notifications"`
 	}
 	if code := getJSON(t, api.URL+"/v1/inbox?workspace=ws1", &res); code != http.StatusOK || len(res.Notifications) != 1 {
-		t.Fatalf("first inbox: code=%d notifs=%+v", code, res.Notifications)
+		t.Fatalf("empty first inbox: code=%d notifs=%+v", code, res.Notifications)
+	}
+	if res.Notifications[0].StoryTargetText != "" {
+		t.Fatalf("expected empty target text on first fetch, got %+v", res.Notifications[0])
+	}
+
+	// 2. 정상 본문이 오면 채워지고 캐시된다.
+	returnEmpty.Store(false)
+	res.Notifications = nil
+	if code := getJSON(t, api.URL+"/v1/inbox?workspace=ws1&refresh=1", &res); code != http.StatusOK || len(res.Notifications) != 1 {
+		t.Fatalf("second inbox: code=%d notifs=%+v", code, res.Notifications)
 	}
 	n := res.Notifications[0]
 	if n.StoryTargetText != "Quoted original comment" || n.StoryNumLikes != 2 || !n.StoryLiked {
 		t.Fatalf("reaction target enrichment mismatch: %+v", n)
 	}
-	// inbox refresh 시에도 storyMeta TTL 캐시가 히트하여 /stories/st_target 업스트림 재호출을 막는다
+	// 3. 이후 inbox refresh 시 storyMeta TTL 캐시가 히트하여 업스트림 재호출을 막는다(총 2회).
 	res.Notifications = nil
 	if code := getJSON(t, api.URL+"/v1/inbox?workspace=ws1&refresh=1", &res); code != http.StatusOK || len(res.Notifications) != 1 {
-		t.Fatalf("refresh inbox: code=%d", code)
+		t.Fatalf("third inbox: code=%d", code)
 	}
-	if storyHits.Load() != 1 {
-		t.Fatalf("expected 1 storyMeta upstream hit, got %d", storyHits.Load())
+	if storyHits.Load() != 2 {
+		t.Fatalf("expected 2 storyMeta upstream hits (1 uncached empty + 1 cached), got %d", storyHits.Load())
+	}
+}
+
+func TestInboxThreadEnrichmentWithoutCommentGID(t *testing.T) {
+	var storiesHits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/users/me/notifications":
+			// 실계정 Notification API 처럼 comment_gid 는 null, anchor_gid 만 존재.
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{
+					"gid": "n_reply", "created_at": "2026-11-30T10:05:00Z", "is_read": false,
+					"created_by":             map[string]any{"gid": "u2", "name": "Bob"},
+					"story_resource_subtype": "comment_added",
+					"story":                  map[string]any{"gid": "s_reply", "anchor_gid": "cm_parent", "text": "Latest reply"},
+					"work_objects":           []map[string]any{{"gid": "t1", "name": "Task 1", "resource_type": "task"}},
+				},
+				{
+					"gid": "n_parent", "created_at": "2026-11-30T09:00:00Z", "is_read": true,
+					"created_by":             map[string]any{"gid": "u1", "name": "Alice"},
+					"story_resource_subtype": "comment_added",
+					"story":                  map[string]any{"gid": "s_parent", "anchor_gid": "t1", "text": "Parent comment"},
+					"work_objects":           []map[string]any{{"gid": "t1", "name": "Task 1", "resource_type": "task"}},
+				},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/tasks/t1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"gid": "t1", "name": "Task 1"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/tasks/t1/stories":
+			storiesHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{
+					"gid": "s_parent", "type": "comment", "created_at": "2026-11-30T09:00:00Z",
+					"created_by": map[string]any{"gid": "u1", "name": "Alice"},
+					"text": "Parent comment", "comment_gid": "cm_parent", "anchor_gid": "t1",
+				},
+				{
+					"gid": "s_reply", "type": "comment", "created_at": "2026-11-30T10:05:00Z",
+					"created_by": map[string]any{"gid": "u2", "name": "Bob"},
+					"text": "Latest reply", "comment_gid": "cm_reply", "anchor_gid": "cm_parent",
+				},
+			}})
+		default:
+			http.Error(w, "not found", 404)
+		}
+	}))
+	defer up.Close()
+
+	srv := New(asana.NewWithBase("test-tok", up.URL), "ws1")
+	api := httptest.NewServer(srv.Handler())
+	defer api.Close()
+
+	var res struct {
+		Notifications []Notification `json:"notifications"`
+	}
+	if code := getJSON(t, api.URL+"/v1/inbox?workspace=ws1", &res); code != http.StatusOK || len(res.Notifications) != 2 {
+		t.Fatalf("inbox: code=%d len=%d", code, len(res.Notifications))
+	}
+	reply := res.Notifications[0]
+	parent := res.Notifications[1]
+	if parent.StoryCommentGID == nil || *parent.StoryCommentGID != "cm_parent" {
+		t.Fatalf("parent story_comment_gid should be backfilled to cm_parent, got %+v", parent.StoryCommentGID)
+	}
+	if reply.ThreadParent == nil || reply.ThreadParent.Text != "Parent comment" || reply.ThreadParent.GID != "s_parent" {
+		t.Fatalf("reply thread_parent mismatch: %+v", reply.ThreadParent)
+	}
+	if storiesHits.Load() != 1 {
+		t.Fatalf("expected 1 stories fetch, got %d", storiesHits.Load())
 	}
 }
 
