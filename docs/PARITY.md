@@ -127,10 +127,25 @@ UI 버튼을 눌러 보는 클릭 검증은 아직 하지 않았다(캡처 순�
 - **API 확인(읽기 라이브 확인 2026-11-30, 쓰기 미지원은 문서 확인만)**:
   - `GET /reactions?target=<story_gid>&emoji_base=<emoji>`: 읽기 라이브 확인(`200`, `users[].gid`·`name` 반환, `opt_fields=emoji,user.gid,user.name`, 페이지네이션) → 데몬 `GET /v1/stories/{gid}/reactions` + 60초 TTL 캐시·singleflight + `liked` 변경 시 무효화로 구현.
   - `GET /tasks/{gid}?opt_fields=likes.user.gid,likes.user.name`: 데몬 `GET /v1/tasks/{gid}/likes` + 60초 TTL 캐시·singleflight + 작업 변경 시 무효화로 구현(보드 카드 좋아요 수 호버 지연 조회).
+  - 수신함 반응 알림(`story_reaction_added`): `notifFields` 에 `story.story.*` 추가 + 비어 있으면 `GET /stories/{gid}` (`storyMeta` 10분 TTL 캐시, `opt_fields` 필수)로 대상 댓글 인용·반응 보강(실계정 검증 예정).
+  - 수신함 규칙 알림: 공개 REST API 의 `Story`/`Notification` 스키마에 규칙 이름 필드가 없어 `created_by == null` 일 때 `⚡` 아이콘 + `"Asana"` 표시로 맞춤.
   - 임의 이모지 반응 쓰기(`👀`·`🙌` 등): 공식 API 문서상 쓰기 엔드포인트 없음(읽기 전용 `GET /reactions` 만 존재, `👍` 만 `PUT /stories/{gid}` `liked`) → 기존 브라우저 폴백 유지.
   - 담당자 프로필 카드: `GET /users/{gid}`(`name`, `email`, `photo`) 는 기존 `handleUserProfile` 에 있으나, "Collaborating with you on N projects" 를 싸게 얻는 단일 API 없음 → 호버 카드 미구현.
   - 섹션 이동(`⇅` / `Tab U`): 기존 `POST /v1/tasks/{gid}/move` 재사용(새 API 불필요).
-- **미측정**: 다크 테마 툴팁 색, 태그 칩, 수신함 안 읽음 점, 정렬/그룹 `×`.
-- **앱에 없어 미반영**: 상단바/레일 `Invite`, `Work with Dash`(`Tab J`), 목록 검색 단축키 `Ctrl Shift G` 키캡, 하위작업 `"Filter / Sort"`, 수신함 카드 호버 `⋯`·반응 바, 보드 카드 담당자 아바타 프로필 호버 카드, 툴팁 작은 삼각 caret(iced 기본 `tooltip` 위젯 한계).
+- **미측정**: 다크 테마 툴팁 색, 태그 칩, 수신함 안 읽음 점, 정렬/그룹 `×`, 홈 `My month` 달력 월 기준(추정), 홈 협업자 수 정의(공식 근거 없어 기존 유지).
+- **앱에 없어 미반영**: 상단바/레일 `Invite`, `Work with Dash`(`Tab J`), 목록 검색 단축키 `Ctrl Shift G` 키캡, 하위작업 `"Filter / Sort"`(패널 하위작업 정렬 아이콘은 추가, `"Add subtask"` 생성 전 날짜·담당자 피커는 미구현), 수신함 카드 호버 `⋯`·반응 바, 보드 카드 담당자 아바타 프로필 호버 카드, 툴팁 작은 삼각 caret(iced 기본 `tooltip` 위젯 한계).
 - **웹 근거 없음(앱 고유 유지)**: 탭 바 닫기(`Ctrl W`)·새 탭(`Ctrl T`)·잘린 탭 제목 툴팁, 리사이즈 경계선 호버 강조, 이 PC 즐겨찾기.
 
+
+## 8. 실데이터 대조 (웹 실측 2026-11-30, 실제 계정 · 읽기만)
+
+같은 작업·알림을 웹과 앱(`ASANA_UI_SCENARIO=audit`)에 띄워 맞춘 규칙.
+
+- **시각**(수신함·패널 공통): 오늘 "Today at 4:01pm", 2~29일 "N days ago"(3·21·27일 확인), 30일 이상 "Oct 30"(31·81일 확인). 1시간 미만("N minutes ago")과 어제("Yesterday at …")는 이번에 못 쟀다.
+- **공개 범위 띠** "This custom task is visible to <ws>.": My tasks 에서 연 패널에만. 프로젝트·수신함에서 연 같은 작업엔 없다.
+- **패널 머리글**: 좋아요가 있으면 "1 👍". 협업자 아바타 3개 + 전체 수(예: 6).
+- **Projects**: "Projects 1 +" 머리글, 오른쪽 돋보기는 **Search fields**(이름·값으로 필드 줄을 거르고, 검색 중엔 프로젝트 줄을 숨김). 프로젝트 줄 왼쪽 ▾ 로 필드 접기. 필드는 2:3 칸 나뉜 표.
+- **댓글**: Comments 탭은 최신 3개 + "N more comments". "created this task" 줄은 Comments 탭에도 있다.
+- **하위 작업**: 빈 마감일·담당자 원과 ">" 는 줄에 올렸을 때만 보인다. "Add subtask" 는 작은 회색 글씨.
+- **수신함**: 묶음 수 배지 없음. 아바타 배지는 반응=이모지, 단독 댓글=말풍선, 완료=초록 ✓. 스레드 카드 아바타는 첫 댓글 작성자. 머리글은 나도 실명으로 맨 뒤에 넣고 "david, Ryan, and 1 other".
+- **API 로 못 맞춘 것**: 규칙 알림의 규칙 이름(story `created_by` 가 null, 문구는 "Asana changed …"). 홈 협업자 수(웹 1명의 정의를 알 수 없음, 툴팁·목록 없음). 멘션 알약 아바타. 하위 작업 입력 줄의 마감일·담당자(생성 전 값을 받으려면 subtasks POST 계약 확장 필요).

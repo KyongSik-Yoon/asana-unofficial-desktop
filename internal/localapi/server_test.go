@@ -3563,6 +3563,199 @@ func TestStoryReactionsCacheAndInvalidation(t *testing.T) {
 	}
 }
 
+func TestInboxReactionTargetEnrichmentAndCache(t *testing.T) {
+	var taskStoriesHits atomic.Int32
+	var singleStoryHits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/users/me/notifications":
+			// 실계정 구조:
+			// 1) story_reaction_added: 알림의 story.story.gid == story.gid(자기 자신). 실제 대상 댓글은 /tasks/t1/stories 의 rx1.story.gid.
+			// 2) comment_liked: 같은 구조(알림의 story.story.gid == lk1, 실제 대상 댓글은 /tasks/t1/stories 의 lk1.story.gid).
+			// 3) 삭제된 대상 댓글: /tasks/t2/stories 에 없고 GET /stories/rx_missing 도 404 → 음성 캐시로 재호출 방지.
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{
+					"gid": "n1", "created_at": "2026-11-30T10:00:00Z", "is_read": false,
+					"created_by":             map[string]any{"gid": "u2", "name": "Bob"},
+					"story_resource_subtype": "story_reaction_added",
+					"story": map[string]any{
+						"gid": "rx1", "text": "", "html_text": "",
+						"story": map[string]any{"gid": "rx1"},
+					},
+					"work_objects": []map[string]any{{"gid": "t1", "name": "Task 1", "resource_type": "task"}},
+				},
+				{
+					"gid": "n2", "created_at": "2026-11-30T10:01:00Z", "is_read": false,
+					"created_by":             map[string]any{"gid": "u3", "name": "Carol"},
+					"story_resource_subtype": "comment_liked",
+					"story": map[string]any{
+						"gid": "lk1", "text": "Carol liked your comment", "html_text": "",
+						"story": map[string]any{"gid": "lk1"},
+					},
+					"work_objects": []map[string]any{{"gid": "t1", "name": "Task 1", "resource_type": "task"}},
+				},
+				{
+					"gid": "n3", "created_at": "2026-11-30T10:02:00Z", "is_read": false,
+					"created_by":             map[string]any{"gid": "u2", "name": "Bob"},
+					"story_resource_subtype": "story_reaction_added",
+					"story": map[string]any{
+						"gid": "rx_missing", "text": "", "html_text": "",
+						"story": map[string]any{"gid": "rx_missing"},
+					},
+					"work_objects": []map[string]any{{"gid": "t2", "name": "Task 2", "resource_type": "task"}},
+				},
+			}})
+		case r.Method == http.MethodGet && (r.URL.Path == "/tasks/t1" || r.URL.Path == "/tasks/t2"):
+			gid := strings.TrimPrefix(r.URL.Path, "/tasks/")
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"gid": gid, "name": "Task " + gid}})
+		case r.Method == http.MethodGet && r.URL.Path == "/tasks/t1/stories":
+			taskStoriesHits.Add(1)
+			of := r.URL.Query().Get("opt_fields")
+			if !strings.Contains(of, "story.gid") {
+				http.Error(w, "missing story.gid opt_field", 400)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{
+					"gid": "cm_target1", "type": "comment", "resource_subtype": "comment_added",
+					"text": "Quoted original comment", "num_likes": 2, "liked": true,
+					"reaction_summary": []map[string]any{{"emoji_base": "👍", "count": 2, "reacted": true}},
+				},
+				{
+					"gid": "cm_target2", "type": "comment", "resource_subtype": "comment_added",
+					"text": "Liked comment body", "num_likes": 1, "liked": false,
+				},
+				{
+					"gid": "rx1", "type": "system", "resource_subtype": "story_reaction_added",
+					"story": map[string]any{"gid": "cm_target1"},
+				},
+				{
+					"gid": "lk1", "type": "system", "resource_subtype": "comment_liked",
+					"text": "Carol liked your comment",
+					"story": map[string]any{"gid": "cm_target2"},
+				},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/tasks/t2/stories":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/stories/rx_missing":
+			singleStoryHits.Add(1)
+			http.Error(w, `{"errors":[{"message":"Not found"}]}`, http.StatusNotFound)
+		case r.Method == http.MethodGet && r.URL.Path == "/stories/rx1":
+			singleStoryHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"gid": "rx1", "resource_subtype": "story_reaction_added", "text": "",
+				"story": map[string]any{"gid": "cm_target1"},
+			}})
+		default:
+			http.Error(w, "not found", 404)
+		}
+	}))
+	defer up.Close()
+
+	srv := New(asana.NewWithBase("test-tok", up.URL), "ws1")
+	api := httptest.NewServer(srv.Handler())
+	defer api.Close()
+
+	var res struct {
+		Notifications []Notification `json:"notifications"`
+	}
+	if code := getJSON(t, api.URL+"/v1/inbox?workspace=ws1", &res); code != http.StatusOK || len(res.Notifications) != 3 {
+		t.Fatalf("first inbox: code=%d notifs=%+v", code, res.Notifications)
+	}
+	// 1. story_reaction_added: task stories 에서 대상 댓글(cm_target1) 해결, story_target_gid 도 올바른 대상 gid 로 덮어써짐
+	n1 := res.Notifications[0]
+	if n1.StoryTargetGID == nil || *n1.StoryTargetGID != "cm_target1" || n1.StoryTargetText != "Quoted original comment" || n1.StoryNumLikes != 2 || !n1.StoryLiked {
+		t.Fatalf("n1 reaction target mismatch: %+v", n1)
+	}
+	// 2. comment_liked: 같은 경로로 cm_target2 해결
+	n2 := res.Notifications[1]
+	if n2.StoryTargetGID == nil || *n2.StoryTargetGID != "cm_target2" || n2.StoryTargetText != "Liked comment body" {
+		t.Fatalf("n2 comment_liked target mismatch: %+v", n2)
+	}
+	// 3. t1 은 /tasks/t1/stories 1회로 해결되어 /stories/rx1 단건 호출 0회, rx_missing 은 1회 조회 후 음성 캐시
+	if taskStoriesHits.Load() != 1 {
+		t.Fatalf("expected 1 /tasks/t1/stories hit, got %d", taskStoriesHits.Load())
+	}
+	if singleStoryHits.Load() != 1 {
+		t.Fatalf("expected 1 single-story hit (rx_missing only), got %d", singleStoryHits.Load())
+	}
+	// 4. 두 번째 inbox?refresh=1 에서도 rx_missing 은 음성 캐시 적중으로 재호출하지 않는다
+	res.Notifications = nil
+	if code := getJSON(t, api.URL+"/v1/inbox?workspace=ws1&refresh=1", &res); code != http.StatusOK || len(res.Notifications) != 3 {
+		t.Fatalf("second inbox: code=%d", code)
+	}
+	if singleStoryHits.Load() != 1 {
+		t.Fatalf("negative cache should prevent repeat /stories/rx_missing call, got %d hits", singleStoryHits.Load())
+	}
+}
+
+func TestInboxThreadEnrichmentWithoutCommentGID(t *testing.T) {
+	var storiesHits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/users/me/notifications":
+			// 실계정 Notification API 처럼 comment_gid 는 null, anchor_gid 만 존재.
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{
+					"gid": "n_reply", "created_at": "2026-11-30T10:05:00Z", "is_read": false,
+					"created_by":             map[string]any{"gid": "u2", "name": "Bob"},
+					"story_resource_subtype": "comment_added",
+					"story":                  map[string]any{"gid": "s_reply", "anchor_gid": "cm_parent", "text": "Latest reply"},
+					"work_objects":           []map[string]any{{"gid": "t1", "name": "Task 1", "resource_type": "task"}},
+				},
+				{
+					"gid": "n_parent", "created_at": "2026-11-30T09:00:00Z", "is_read": true,
+					"created_by":             map[string]any{"gid": "u1", "name": "Alice"},
+					"story_resource_subtype": "comment_added",
+					"story":                  map[string]any{"gid": "s_parent", "anchor_gid": "t1", "text": "Parent comment"},
+					"work_objects":           []map[string]any{{"gid": "t1", "name": "Task 1", "resource_type": "task"}},
+				},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/tasks/t1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"gid": "t1", "name": "Task 1"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/tasks/t1/stories":
+			storiesHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{
+					"gid": "s_parent", "type": "comment", "created_at": "2026-11-30T09:00:00Z",
+					"created_by": map[string]any{"gid": "u1", "name": "Alice"},
+					"text": "Parent comment", "comment_gid": "cm_parent", "anchor_gid": "t1",
+				},
+				{
+					"gid": "s_reply", "type": "comment", "created_at": "2026-11-30T10:05:00Z",
+					"created_by": map[string]any{"gid": "u2", "name": "Bob"},
+					"text": "Latest reply", "comment_gid": "cm_reply", "anchor_gid": "cm_parent",
+				},
+			}})
+		default:
+			http.Error(w, "not found", 404)
+		}
+	}))
+	defer up.Close()
+
+	srv := New(asana.NewWithBase("test-tok", up.URL), "ws1")
+	api := httptest.NewServer(srv.Handler())
+	defer api.Close()
+
+	var res struct {
+		Notifications []Notification `json:"notifications"`
+	}
+	if code := getJSON(t, api.URL+"/v1/inbox?workspace=ws1", &res); code != http.StatusOK || len(res.Notifications) != 2 {
+		t.Fatalf("inbox: code=%d len=%d", code, len(res.Notifications))
+	}
+	reply := res.Notifications[0]
+	parent := res.Notifications[1]
+	if parent.StoryCommentGID == nil || *parent.StoryCommentGID != "cm_parent" {
+		t.Fatalf("parent story_comment_gid should be backfilled to cm_parent, got %+v", parent.StoryCommentGID)
+	}
+	if reply.ThreadParent == nil || reply.ThreadParent.Text != "Parent comment" || reply.ThreadParent.GID != "s_parent" {
+		t.Fatalf("reply thread_parent mismatch: %+v", reply.ThreadParent)
+	}
+	if storiesHits.Load() != 1 {
+		t.Fatalf("expected 1 stories fetch, got %d", storiesHits.Load())
+	}
+}
+
 func TestTaskLikesCacheAndInvalidation(t *testing.T) {
 	var hits atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

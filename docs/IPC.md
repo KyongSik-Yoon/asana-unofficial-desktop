@@ -59,8 +59,11 @@ TaskDetail = TaskRow + { notes, html_notes, approval_status,       // approval_s
              tags: [TagRef], custom_fields: [CustomField],
              dependencies: [TaskLink], dependents: [TaskLink], subtasks: [TaskRow], stories: [Story] }
 Notification { gid, created_at, is_read, created_by: UserRef|null, story_resource_subtype, story_gid|null,
+               story_comment_gid|null, story_anchor_gid|null,
+               story_target_gid|null, story_target_text?: string, story_target_html_text?: string,
+               thread_parent?: {gid, created_at, created_by: UserRef|null, text, html_text?},
                story_text: string, story_html_text: string, story_num_likes, story_liked, story_reactions: [Reaction],
-               project: ProjectRef|null,   // 작업별 메타 조회(10분 캐시, 동시 6개)로 project·completed·custom_status·num_likes 보강
+               project: ProjectRef|null,   // 작업별 메타(10분) + 반응 대상 댓글(storyMeta 10분, 빈 결과 미캐시) + 스레드 부모 댓글(inboxTaskStories 2분) 보강
                work_objects: [{gid, name, resource_type, completed, resource_subtype, custom_status, num_likes}] }
 ```
 

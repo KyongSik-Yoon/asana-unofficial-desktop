@@ -119,6 +119,8 @@ type Story struct {
 	// 대댓글 스레드 식별자: 최상위 댓글은 anchor_gid=작업 gid, 대댓글은 anchor_gid=부모 댓글의 comment_gid
 	CommentGID      *string  `json:"comment_gid"`
 	AnchorGID       *string  `json:"anchor_gid"`
+	// 내부 전용: story_reaction_added·comment_liked 등 다른 스토리를 가리키는 참조 gid(story.gid)
+	TargetStoryGID  string   `json:"-"`
 	// 이모지 반응 묶음(👍 는 num_likes·liked 와 같은 값). Asana 는 반응 쓰기 API 가 없어 👍(liked) 만 바꿀 수 있다.
 	ReactionSummary []Reaction `json:"reaction_summary"`
 }
@@ -192,20 +194,34 @@ type WorkObject struct {
 	NumLikes        int           `json:"num_likes"`
 }
 
+type ThreadComment struct {
+	GID       string   `json:"gid"`
+	CreatedAt string   `json:"created_at"`
+	CreatedBy *UserRef `json:"created_by"`
+	Text      string   `json:"text"`
+	HTMLText  string   `json:"html_text,omitempty"`
+}
+
 type Notification struct {
-	GID                  string       `json:"gid"`
-	CreatedAt            string       `json:"created_at"`
-	IsRead               bool         `json:"is_read"`
-	CreatedBy            *UserRef     `json:"created_by"`
-	StoryResourceSubtype string       `json:"story_resource_subtype"`
-	StoryGID             *string      `json:"story_gid"`
-	WorkObjects          []WorkObject `json:"work_objects"`
-	StoryText            string       `json:"story_text"`
-	StoryHTMLText        string       `json:"story_html_text"`
-	StoryNumLikes        int          `json:"story_num_likes"`
-	StoryLiked           bool         `json:"story_liked"`
-	StoryReactions       []Reaction   `json:"story_reactions"`
-	Project              *ProjectRef  `json:"project"`
+	GID                  string         `json:"gid"`
+	CreatedAt            string         `json:"created_at"`
+	IsRead               bool           `json:"is_read"`
+	CreatedBy            *UserRef       `json:"created_by"`
+	StoryResourceSubtype string         `json:"story_resource_subtype"`
+	StoryGID             *string        `json:"story_gid"`
+	StoryCommentGID      *string        `json:"story_comment_gid,omitempty"`
+	StoryAnchorGID       *string        `json:"story_anchor_gid,omitempty"`
+	StoryTargetGID       *string        `json:"story_target_gid,omitempty"`
+	StoryTargetText      string         `json:"story_target_text,omitempty"`
+	StoryTargetHTMLText  string         `json:"story_target_html_text,omitempty"`
+	ThreadParent         *ThreadComment `json:"thread_parent,omitempty"`
+	WorkObjects          []WorkObject   `json:"work_objects"`
+	StoryText            string         `json:"story_text"`
+	StoryHTMLText        string         `json:"story_html_text"`
+	StoryNumLikes        int            `json:"story_num_likes"`
+	StoryLiked           bool           `json:"story_liked"`
+	StoryReactions       []Reaction     `json:"story_reactions"`
+	Project              *ProjectRef    `json:"project"`
 }
 
 type Me struct {
@@ -547,6 +563,16 @@ type aStory struct {
 	PermalinkURL    string     `json:"permalink_url"`
 	CommentGID      *string    `json:"comment_gid"`
 	AnchorGID       *string    `json:"anchor_gid"`
+	Story           *aRef      `json:"story"`
+	ReactionSummary []Reaction `json:"reaction_summary"`
+}
+
+type aNotificationStory struct {
+	GID             string     `json:"gid"`
+	Text            string     `json:"text"`
+	HTMLText        string     `json:"html_text"`
+	NumLikes        int        `json:"num_likes"`
+	Liked           bool       `json:"liked"`
 	ReactionSummary []Reaction `json:"reaction_summary"`
 }
 
@@ -556,12 +582,15 @@ type aNotification struct {
 	IsRead    bool   `json:"is_read"`
 	CreatedBy *aUser `json:"created_by"`
 	Story     *struct {
-		GID             string     `json:"gid"`
-		Text            string     `json:"text"`
-		HTMLText        string     `json:"html_text"`
-		NumLikes        int        `json:"num_likes"`
-		Liked           bool       `json:"liked"`
-		ReactionSummary []Reaction `json:"reaction_summary"`
+		GID             string                `json:"gid"`
+		CommentGID      *string               `json:"comment_gid"`
+		AnchorGID       *string               `json:"anchor_gid"`
+		Text            string                `json:"text"`
+		HTMLText        string                `json:"html_text"`
+		NumLikes        int                   `json:"num_likes"`
+		Liked           bool                  `json:"liked"`
+		ReactionSummary []Reaction            `json:"reaction_summary"`
+		Story           *aNotificationStory   `json:"story"`
 	} `json:"story"`
 	StoryResourceSubtype string `json:"story_resource_subtype"`
 	WorkObjects          []struct {
@@ -690,10 +719,14 @@ func myTaskSection(a aTask) *string {
 }
 
 func toStory(a aStory) Story {
+	target := ""
+	if a.Story != nil {
+		target = a.Story.GID
+	}
 	return Story{GID: a.GID, Type: a.Type, ResourceSubtype: a.ResourceSubtype, Text: a.Text, HTMLText: a.HTMLText,
 		CreatedAt: a.CreatedAt, CreatedBy: a.CreatedBy.ref(), NumLikes: a.NumLikes, Liked: a.Liked,
 		IsPinned: a.IsPinned, IsEditable: a.IsEditable, IsEdited: a.IsEdited, PermalinkURL: a.PermalinkURL,
-		CommentGID: a.CommentGID, AnchorGID: a.AnchorGID,
+		CommentGID: a.CommentGID, AnchorGID: a.AnchorGID, TargetStoryGID: target,
 		ReactionSummary: append([]Reaction{}, a.ReactionSummary...)}
 }
 
@@ -770,6 +803,14 @@ func toNotification(a aNotification) Notification {
 		n.StoryGID = &g
 	}
 	if a.Story != nil {
+		if a.Story.CommentGID != nil && *a.Story.CommentGID != "" {
+			cg := *a.Story.CommentGID
+			n.StoryCommentGID = &cg
+		}
+		if a.Story.AnchorGID != nil && *a.Story.AnchorGID != "" {
+			ag := *a.Story.AnchorGID
+			n.StoryAnchorGID = &ag
+		}
 		n.StoryText = a.Story.Text
 		n.StoryHTMLText = a.Story.HTMLText
 		n.StoryNumLikes = a.Story.NumLikes
@@ -780,6 +821,23 @@ func toNotification(a aNotification) Notification {
 		// 멘션은 text 에 프로필 URL 로 들어온다 — html_text 에서 "@이름" 으로 된 평문을 만든다(웹 알약과 같은 글)
 		if a.Story.HTMLText != "" {
 			n.StoryText = htmlToPlain(a.Story.HTMLText)
+		}
+		// 실계정 Notification API 는 story.story.gid 를 알림 story 자기 자신과 같게 내려주므로 자기 참조는 무시한다.
+		if a.Story.Story != nil && a.Story.Story.GID != "" && a.Story.Story.GID != a.Story.GID {
+			tg := a.Story.Story.GID
+			n.StoryTargetGID = &tg
+			n.StoryTargetText = a.Story.Story.Text
+			n.StoryTargetHTMLText = a.Story.Story.HTMLText
+			if a.Story.Story.HTMLText != "" {
+				n.StoryTargetText = htmlToPlain(a.Story.Story.HTMLText)
+			}
+			if n.StoryNumLikes == 0 && len(n.StoryReactions) == 0 {
+				n.StoryNumLikes = a.Story.Story.NumLikes
+				n.StoryLiked = a.Story.Story.Liked
+				if len(a.Story.Story.ReactionSummary) > 0 {
+					n.StoryReactions = append([]Reaction{}, a.Story.Story.ReactionSummary...)
+				}
+			}
 		}
 	}
 	for _, w := range a.WorkObjects {

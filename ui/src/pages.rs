@@ -686,6 +686,8 @@ pub fn project<'a>(app: &'a App, gid: &'a str, name: &'a str) -> Element<'a, Mes
 
 // ---------- 수신함 (웹 실측: 상단 전체 폭 헤더 + 가운데 800px 열, 날짜 묶음, 카드 그룹화) ----------
 
+pub const INBOX_SCROLL_ID: &str = "inbox-scroll";
+
 pub fn inbox_header(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
     let s = app.s;
@@ -797,6 +799,7 @@ pub fn inbox_body(app: &App) -> Element<'_, Message> {
                 col = col.push(widgets::divider(pal.border));
             }
             scrollable(col.padding(Padding { bottom: 80.0, ..Padding::ZERO }))
+                .id(INBOX_SCROLL_ID)
                 .height(Length::Fill)
                 .direction(crate::shell::thin_scrollbar())
                 .style(crate::shell::scroll_style(app.pal))
@@ -824,11 +827,23 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
     let ko = app.lang == crate::i18n::Lang::Ko;
     let n = card.head;
     let who = n.created_by.as_ref();
-    let who_name = who.map(|u| u.name.as_str()).unwrap_or("");
+    let is_rule = who.is_none() && n.story_resource_subtype != "comment_added";
+    let who_name = who.map(|u| u.name.as_str()).unwrap_or(if is_rule { "Asana" } else { "" });
     let when = dates::relative_time(&n.created_at, app.lang);
-    let avatar = match who {
-        Some(u) => app.avatar(&u.gid, &u.name, u.photo.as_deref(), 28.0),
-        None => app.empty_avatar(28.0),
+    let avatar: Element<Message> = if is_rule {
+        container(t("⚡", (15.0, 20.0), pal.warning_text, theme::medium()))
+            .center(Length::Fixed(28.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(pal.bg_medium)),
+                border: Border { radius: 14.0.into(), width: 1.0, color: pal.border },
+                ..Default::default()
+            })
+            .into()
+    } else {
+        match who {
+            Some(u) => app.avatar(&u.gid, &u.name, u.photo.as_deref(), 28.0),
+            None => app.empty_avatar(28.0),
+        }
     };
 
     // 같은 프로젝트에 여러 작업이 연속 추가된 번들 카드
@@ -865,8 +880,199 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
     let mentioned = crate::inbox::is_mention(n, me);
     let expanded = app.inbox_view.expand || app.inbox_expanded.contains(&n.gid);
 
-    // 본문(댓글이면 서식·멘션 알약 렌더링 + See more + 인라인 리액션)
-    let activity: Element<Message> = if n.story_resource_subtype == "comment_added" {
+    // 반응 줄 헬퍼: count == 0 인 빈 👍 알약은 숨기고, 반응 추가 버튼은 유지
+    let reaction_bar = |notif: &'a crate::ipc::Notification, target_sg: &'a str| -> Element<'a, Message> {
+        let mut react_row = row![].spacing(6).align_y(Alignment::Center);
+        if notif.story_num_likes > 0 {
+            let like_fg = if notif.story_liked { pal.primary_text } else { pal.text_weak };
+            react_row = react_row.push(
+                button(t(format!("👍 {}", notif.story_num_likes), ty::SMALL, like_fg, theme::regular()))
+                    .on_press(Message::InboxLikeStory(notif.gid.clone(), target_sg.to_string()))
+                    .padding([2, 6])
+                    .style(move |_, st| button::Style {
+                        background: Some(Background::Color(if notif.story_liked { pal.selected_bg } else if matches!(st, button::Status::Hovered) { pal.bg_hover } else { Color::TRANSPARENT })),
+                        border: Border { radius: 6.0.into(), width: 1.0, color: if notif.story_liked { pal.primary_bg } else { pal.border } },
+                        ..Default::default()
+                    }),
+            );
+        }
+        for r in notif.story_reactions.iter().filter(|r| r.emoji_base != "👍" && r.count > 0) {
+            react_row = react_row.push(
+                container(t(format!("{} {}", r.emoji_base, r.count), ty::SMALL, pal.text_weak, theme::regular()))
+                    .padding([2, 6])
+                    .style(move |_| container::Style { border: Border { radius: 6.0.into(), width: 1.0, color: pal.border }, ..Default::default() }),
+            );
+        }
+        let add_btn = button(Icon::EmojiAdd.view_hover(14.0, pal.icon, pal.icon_hover))
+            .on_press(Message::InboxLikeStory(notif.gid.clone(), target_sg.to_string()))
+            .padding([2, 4])
+            .style(widgets::ghost_style(pal, 6.0, pal.icon));
+        react_row = react_row.push(widgets::tip_top_delay(pal, add_btn, if ko { "반응 추가" } else { "Add reaction" }, 500));
+        container(react_row).padding(Padding { top: 4.0, ..Padding::ZERO }).into()
+    };
+
+    let comment_body = |notif: &'a crate::ipc::Notification, exp: bool| -> (Element<'a, Message>, bool) {
+        let rich_key = format!("inbox:{}", notif.gid);
+        match app.rich.get(&rich_key) {
+            Some(blocks) => (crate::html::view_preview(app, blocks, if exp { 100 } else { 3 }), blocks.len() > 3),
+            None => {
+                let txt = notif.story_text.trim();
+                let long = txt.chars().count() > 220;
+                let shown = if exp { txt.to_string() } else { ellipsize(txt, 220) };
+                (t(shown, (14.0, 22.0), pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word).into(), long)
+            }
+        }
+    };
+
+    // 본문: 반응·좋아요 알림 / 스레드(첫 댓글 + 들여쓴 최신 답글) / 단일 댓글 / 시스템·규칙 알림
+    let activity: Element<Message> = if n.story_resource_subtype == "story_reaction_added" || n.story_resource_subtype == "comment_liked" {
+        let phrase = crate::i18n::activity(
+            app.lang,
+            if n.story_resource_subtype == "comment_liked" { "liked your comment" } else { "reacted to your comment" },
+        );
+        let header_line = row![
+            t(who_name, (14.0, 20.0), pal.text, theme::semibold()),
+            t(format!(" {phrase}"), (14.0, 20.0), pal.text_weak, theme::regular()),
+            t(format!(" · {when}"), ty::SMALL, pal.text_weak, theme::regular()),
+        ]
+        .align_y(Alignment::Center);
+        let mut col = column![header_line].spacing(4);
+        let raw_quote = n.story_target_text.trim();
+        if !raw_quote.is_empty() {
+            let long = raw_quote.chars().count() > 220;
+            let shown = if expanded { raw_quote.to_string() } else { ellipsize(raw_quote, 220) };
+            col = col.push(
+                t(format!("\"{shown}\""), (14.0, 20.0), pal.text_weak, theme::regular())
+                    .wrapping(iced::widget::text::Wrapping::Word),
+            );
+            if long {
+                col = col.push(
+                    button(t(if expanded { if ko { "접기" } else { "See less" } } else if ko { "더 보기" } else { "See more" }, ty::SMALL, pal.primary_text, theme::regular()))
+                        .on_press(Message::InboxToggleExpand(n.gid.clone()))
+                        .padding([2, 0])
+                        .style(row_style(Color::TRANSPARENT, None)),
+                );
+            }
+        }
+        if let Some(sg) = n.story_target_gid.as_deref().or(n.story_gid.as_deref()).filter(|s| !s.is_empty()) {
+            col = col.push(reaction_bar(n, sg));
+        }
+        col.into()
+    } else if card.thread.len() > 1 || n.thread_parent.is_some() {
+        // 웹 스레드 카드: "Thread with <참여자>" + 스레드 첫 댓글(알림 묶음 또는 데몬 보강 thread_parent) + 들여쓴 최신 답글
+        let mut participants: Vec<crate::ipc::UserRef> = Vec::new();
+        if card.thread.len() <= 1
+            && let Some(tp) = &n.thread_parent
+            && let Some(u) = &tp.created_by
+        {
+            participants.push(u.clone());
+        }
+        for tn in card.thread.iter().rev() {
+            if let Some(u) = &tn.created_by && !participants.iter().any(|p| p.gid == u.gid) {
+                participants.push(u.clone());
+            }
+        }
+        if participants.is_empty() && let Some(u) = who {
+            participants.push(u.clone());
+        }
+        // 웹 실측: 알림을 받은 나도 스레드 팔로워라 실명으로 맨 뒤에 붙고("Thread with Ryan and Sam"),
+        // 3명부터는 앞 두 명 + "and N other(s)"("Thread with david, Ryan, and 1 other")
+        if let Some(m) = app.me.as_ref()
+            && !participants.iter().any(|p| p.gid == m.gid)
+        {
+            participants.push(crate::ipc::UserRef { gid: m.gid.clone(), name: m.name.clone(), ..Default::default() });
+        }
+        let names: Vec<&str> = participants.iter().map(|p| p.name.as_str()).filter(|x| !x.is_empty()).collect();
+        let who_list = match names.as_slice() {
+            [] => who_name.to_string(),
+            [a] => a.to_string(),
+            [a, b] => if ko { format!("{a}, {b}") } else { format!("{a} and {b}") },
+            [a, b, rest @ ..] => {
+                let n = rest.len();
+                if ko {
+                    format!("{a}, {b} 외 {n}명")
+                } else if n == 1 {
+                    format!("{a}, {b}, and 1 other")
+                } else {
+                    format!("{a}, {b}, and {n} others")
+                }
+            }
+        };
+        let thread_hdr = row![
+            Icon::Comment.view(12.0, pal.text_weak),
+            t(
+                if ko { format!("{who_list}님과의 스레드") } else { format!("Thread with {who_list}") },
+                ty::SMALL,
+                pal.text_weak,
+                theme::regular(),
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let latest = card.thread.first().copied().unwrap_or(n);
+        let first_block: Element<Message> = if card.thread.len() > 1 {
+            let first = *card.thread.last().unwrap();
+            let f_who = first.created_by.as_ref().map(|u| u.name.as_str()).unwrap_or("");
+            let f_when = dates::relative_time(&first.created_at, app.lang);
+            let (f_body, _) = comment_body(first, false);
+            column![
+                row![t(f_who, (14.0, 20.0), pal.text, theme::semibold()), t(format!(" · {f_when}"), ty::SMALL, pal.text_weak, theme::regular())].align_y(Alignment::Center),
+                f_body,
+            ]
+            .spacing(2)
+            .into()
+        } else if let Some(tp) = &n.thread_parent {
+            let f_who = tp.created_by.as_ref().map(|u| u.name.as_str()).unwrap_or("");
+            let f_when = dates::relative_time(&tp.created_at, app.lang);
+            let f_txt = ellipsize(tp.text.trim(), 220);
+            column![
+                row![t(f_who, (14.0, 20.0), pal.text, theme::semibold()), t(format!(" · {f_when}"), ty::SMALL, pal.text_weak, theme::regular())].align_y(Alignment::Center),
+                t(f_txt, (14.0, 22.0), pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word),
+            ]
+            .spacing(2)
+            .into()
+        } else {
+            space().height(0).into()
+        };
+
+        let l_av: Element<Message> = match &latest.created_by {
+            Some(u) => app.avatar(&u.gid, &u.name, u.photo.as_deref(), 22.0),
+            None => app.empty_avatar(22.0),
+        };
+        let l_who = latest.created_by.as_ref().map(|u| u.name.as_str()).unwrap_or("");
+        let l_when = dates::relative_time(&latest.created_at, app.lang);
+        let (l_body, l_can_expand) = comment_body(latest, expanded);
+        let mut latest_inner = column![
+            row![t(l_who, (14.0, 20.0), pal.text, theme::semibold()), t(format!(" · {l_when}"), ty::SMALL, pal.text_weak, theme::regular())].align_y(Alignment::Center),
+            l_body,
+        ]
+        .spacing(2);
+        if l_can_expand {
+            latest_inner = latest_inner.push(
+                button(t(if expanded { if ko { "접기" } else { "See less" } } else if ko { "더 보기" } else { "See more" }, ty::SMALL, pal.primary_text, theme::regular()))
+                    .on_press(Message::InboxToggleExpand(latest.gid.clone()))
+                    .padding([2, 0])
+                    .style(row_style(Color::TRANSPARENT, None)),
+            );
+        }
+        if let Some(sg) = latest.story_gid.as_deref().filter(|s| !s.is_empty()) {
+            latest_inner = latest_inner.push(reaction_bar(latest, sg));
+        }
+        let indented_reply = container(
+            row![
+                container(space()).width(Length::Fixed(2.0)).height(Length::Fill).style(move |_| container::Style { background: Some(Background::Color(pal.border)), ..Default::default() }),
+                l_av,
+                latest_inner,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Start)
+            .height(Length::Shrink),
+        )
+        .padding(Padding { left: 8.0, top: 6.0, ..Padding::ZERO });
+
+        column![thread_hdr, first_block, indented_reply].spacing(6).into()
+    } else if n.story_resource_subtype == "comment_added" {
         let header_line = if mentioned {
             row![
                 t(who_name, (14.0, 20.0), pal.text, theme::semibold()),
@@ -881,16 +1087,7 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
             ]
             .align_y(Alignment::Center)
         };
-        let rich_key = format!("inbox:{}", n.gid);
-        let (body_el, can_expand): (Element<Message>, bool) = match app.rich.get(&rich_key) {
-            Some(blocks) => (crate::html::view_preview(app, blocks, if expanded { 100 } else { 3 }), blocks.len() > 3),
-            None => {
-                let txt = n.story_text.trim();
-                let long = txt.chars().count() > 220;
-                let shown = if expanded { txt.to_string() } else { ellipsize(txt, 220) };
-                (t(shown, (14.0, 22.0), pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word).into(), long)
-            }
-        };
+        let (body_el, can_expand) = comment_body(n, expanded);
         let mut col = column![header_line, body_el].spacing(4);
         if can_expand {
             col = col.push(
@@ -900,29 +1097,8 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
                     .style(row_style(Color::TRANSPARENT, None)),
             );
         }
-        // 카드 인라인 리액션(👍 좋아요 + 기타 반응)
-        if let Some(sg) = n.story_gid.as_ref().filter(|s| !s.is_empty()) {
-            let mut react_row = row![].spacing(6).align_y(Alignment::Center);
-            let like_fg = if n.story_liked { pal.primary_text } else { pal.text_weak };
-            let like_lbl = if n.story_num_likes > 0 { format!("👍 {}", n.story_num_likes) } else { "👍".into() };
-            react_row = react_row.push(
-                button(t(like_lbl, ty::SMALL, like_fg, theme::regular()))
-                    .on_press(Message::InboxLikeStory(n.gid.clone(), sg.clone()))
-                    .padding([2, 6])
-                    .style(move |_, st| button::Style {
-                        background: Some(Background::Color(if n.story_liked { pal.selected_bg } else if matches!(st, button::Status::Hovered) { pal.bg_hover } else { Color::TRANSPARENT })),
-                        border: Border { radius: 6.0.into(), width: 1.0, color: if n.story_liked { pal.primary_bg } else { pal.border } },
-                        ..Default::default()
-                    }),
-            );
-            for r in n.story_reactions.iter().filter(|r| r.emoji_base != "👍" && r.count > 0) {
-                react_row = react_row.push(
-                    container(t(format!("{} {}", r.emoji_base, r.count), ty::SMALL, pal.text_weak, theme::regular()))
-                        .padding([2, 6])
-                        .style(move |_| container::Style { border: Border { radius: 6.0.into(), width: 1.0, color: pal.border }, ..Default::default() }),
-                );
-            }
-            col = col.push(container(react_row).padding(Padding { top: 4.0, ..Padding::ZERO }));
+        if let Some(sg) = n.story_gid.as_deref().filter(|s| !s.is_empty()) {
+            col = col.push(reaction_bar(n, sg));
         }
         col.into()
     } else {
@@ -993,17 +1169,7 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
             &["E"],
         ));
     }
-    if card.unread_count > 1 {
-        head = head.push(
-            container(t(format!("{} 💬", card.unread_count), (11.0, 14.0), Color::WHITE, theme::medium()))
-                .padding([2, 6])
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(pal.primary_bg)),
-                    border: Border { radius: 10.0.into(), ..Border::default() },
-                    ..Default::default()
-                }),
-        );
-    } else if card.unread_count == 1 || !n.is_read {
+    if card.unread_count > 0 || !n.is_read {
         head = head.push(widgets::tip_top(
             pal,
             container(space()).width(Length::Fixed(10.0)).height(Length::Fixed(10.0)).style(move |_| container::Style {
@@ -1013,16 +1179,6 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
             }),
             if ko { "안 읽음" } else { "Unread" },
         ));
-    } else if card.count > 1 {
-        head = head.push(
-            container(t(format!("{} 💬", card.count), (11.0, 14.0), pal.text_weak, theme::regular()))
-                .padding([2, 6])
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(pal.bg_medium)),
-                    border: Border { radius: 10.0.into(), ..Border::default() },
-                    ..Default::default()
-                }),
-        );
     }
 
     let head: Element<Message> = match &n.project {
@@ -1033,6 +1189,51 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
         .spacing(4)
         .into(),
         None => head.into(),
+    };
+    // 웹 실측: 반응 알림은 행위자 아바타 오른쪽 아래에 반응 이모지, 단독 댓글 알림은 말풍선 배지(스레드 카드·규칙 알림엔 없음)
+    let is_thread = card.thread.len() > 1 || n.thread_parent.is_some();
+    let badge: Option<Element<Message>> = if is_rule || is_thread {
+        None
+    } else if n.story_resource_subtype == "story_reaction_added" || n.story_resource_subtype == "comment_liked" {
+        let emoji = n.story_reactions.iter().find(|r| r.count > 0).map(|r| r.emoji_base.clone()).unwrap_or_else(|| "👍".into());
+        Some(t(emoji, (9.0, 12.0), pal.text, theme::regular()).into())
+    } else if n.story_resource_subtype == "comment_added" {
+        Some(Icon::Comment2.view(9.0, pal.bg).into())
+    } else if n.story_resource_subtype == "marked_complete" {
+        // 웹 실측: "completed this task" 는 초록 원 안의 흰 체크
+        Some(Icon::Check.view(9.0, pal.bg).into())
+    } else {
+        None
+    };
+    // 웹 실측: 스레드 카드 왼쪽 아바타는 스레드 첫 댓글 작성자(답글 작성자는 들여쓴 답글 쪽에)
+    let thread_first_author = if card.thread.len() > 1 {
+        card.thread.last().and_then(|f| f.created_by.as_ref())
+    } else {
+        n.thread_parent.as_ref().and_then(|tp| tp.created_by.as_ref())
+    };
+    let avatar: Element<Message> = match (is_thread, thread_first_author) {
+        (true, Some(u)) => app.avatar(&u.gid, &u.name, u.photo.as_deref(), 28.0),
+        _ => avatar,
+    };
+    let avatar: Element<Message> = match badge {
+        Some(b) => {
+            let chip_bg = match n.story_resource_subtype.as_str() {
+                "comment_added" => pal.text_weak,
+                "marked_complete" => pal.success_icon,
+                _ => pal.bg,
+            };
+            let chip = container(b).center(Length::Fixed(16.0)).style(move |_| container::Style {
+                background: Some(Background::Color(chip_bg)),
+                border: Border { radius: 8.0.into(), width: 1.5, color: pal.bg },
+                ..Default::default()
+            });
+            iced::widget::stack![
+                container(avatar).width(Length::Fixed(34.0)).height(Length::Fixed(34.0)),
+                container(chip).align_right(Length::Fixed(34.0)).align_bottom(Length::Fixed(34.0)),
+            ]
+            .into()
+        }
+        None => avatar,
     };
     let content: Element<Message> = if app.inbox_view.compact {
         let line = format!("{who_name} · {}", ellipsize(n.story_text.trim(), 90));
@@ -1189,15 +1390,14 @@ pub fn home(app: &App) -> Element<'_, Message> {
     let stat = |icon: Icon, label: String| -> Element<'_, Message> {
         row![icon.view(12.0, pal.text_weak), t(label, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center).into()
     };
-    let days = if app.home_period == 1 { 30 } else { 7 };
-    let cutoff = today - chrono::Duration::days(days);
+    let cutoff = dates::home_period_start(today, app.home_period);
     let completed_count = app
         .my_tasks
         .as_ref()
         .map(|l| {
             l.tasks
                 .iter()
-                .filter(|t| t.completed && t.completed_at.as_deref().and_then(dates::parse).is_none_or(|d| d >= cutoff))
+                .filter(|t| t.completed && t.completed_at.as_deref().and_then(dates::parse).is_some_and(|d| d >= cutoff))
                 .count()
         })
         .unwrap_or(0);

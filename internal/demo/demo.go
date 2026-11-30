@@ -258,6 +258,41 @@ func New() *Server {
 		note("n3", "t5", "u5", "comment_added", "I added last quarter's numbers to the brief.", true, -1),
 		note("n4", "t14", "u4", "marked_complete", "completed this task", true, -2),
 	}
+	// 데모 수신함: 실계정 Notification API 와 동일하게 story.comment_gid 없이 anchor_gid 만 내려오고,
+	// story_reaction_added 는 story.text="reacted to your comment" + story.story.gid 만 내려온다.
+	if st, ok := s.notifs[0]["story"].(obj); ok {
+		st["gid"] = "st2"
+		st["anchor_gid"] = "t1"
+		st["num_likes"] = 1
+		st["liked"] = true
+	}
+	replyNotif := note("n1r", "t1", "u2", "comment_added", "Agreed, the darker button reads much better on light surfaces.", false, 0)
+	if st, ok := replyNotif["story"].(obj); ok {
+		st["gid"] = "st2r"
+		st["anchor_gid"] = "cm2"
+	}
+	s.stories["t1"] = append(s.stories["t1"], obj{
+		"gid": "st_rx1", "type": "system", "resource_subtype": "story_reaction_added",
+		"text": "", "created_at": s.ts(0), "created_by": s.users["u2"],
+		"story": obj{"gid": "st3"},
+	})
+	reactNotif := obj{
+		"gid": "n5", "created_at": s.ts(0), "is_read": false, "created_by": s.users["u2"],
+		"story": obj{
+			"gid": "st_rx1", "text": "", "html_text": "",
+			// 실계정 Notification API 처럼 story.story.gid == 자기 자신(st_rx1)
+			"story": obj{"gid": "st_rx1"},
+		},
+		"story_resource_subtype": "story_reaction_added",
+		"work_objects":           []obj{{"gid": "t1", "name": s.tasks["t1"]["name"], "resource_type": "task", "projects": s.tasks["t1"]["projects"]}},
+	}
+	ruleNotif := obj{
+		"gid": "n6", "created_at": s.ts(0), "is_read": true, "created_by": nil,
+		"story":                  obj{"gid": "ns_rule", "text": "changed Priority to High", "html_text": "<body>changed Priority to High</body>"},
+		"story_resource_subtype": "enum_custom_field_changed",
+		"work_objects":           []obj{{"gid": "t1", "name": s.tasks["t1"]["name"], "resource_type": "task", "projects": s.tasks["t1"]["projects"]}},
+	}
+	s.notifs = append([]obj{replyNotif, reactNotif, ruleNotif}, s.notifs...)
 	return s
 }
 
@@ -1049,6 +1084,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data(w, s.list(func(t obj) bool { return gidOf(t["parent"]) == seg[1] }))
 	case get && len(seg) == 3 && seg[0] == "tasks" && seg[2] == "stories":
 		data(w, append([]obj{}, s.stories[seg[1]]...))
+	case get && len(seg) == 2 && seg[0] == "stories":
+		for _, list := range s.stories {
+			for _, st := range list {
+				if gidOf(st) == seg[1] {
+					data(w, st)
+					return
+				}
+			}
+		}
+		http.Error(w, `{"errors":[{"message":"Not found"}]}`, 404)
 	case get && path == "/reactions":
 		target := q.Get("target")
 		emoji := q.Get("emoji_base")

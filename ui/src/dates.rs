@@ -116,21 +116,24 @@ pub fn relative_time(ts: &str, lang: Lang) -> String {
     if mins < 60 {
         return if ko { format!("{mins}분 전") } else if mins == 1 { "1 minute ago".into() } else { format!("{mins} minutes ago") };
     }
-    // 웹처럼 반올림(예: 2시간 31분 → 3 hours ago)
-    let hours = ((mins + 30) / 60).max(1);
-    if t.date_naive() == now.date_naive() {
-        return if ko { format!("{hours}시간 전") } else if hours == 1 { "1 hour ago".into() } else { format!("{hours} hours ago") };
-    }
     let clock = if ko {
         t.format("%p %-I:%M").to_string().replace("AM", "오전").replace("PM", "오후")
     } else {
         t.format("%-I:%M%P").to_string()
     };
-    if (now.date_naive() - t.date_naive()).num_days() == 1 {
+    // 웹 실측(2026-11-30, 수신함·작업 패널 공통): 오늘 1시간 이상 → "Today at 4:01pm",
+    // 2~29일 전 → "N days ago"(21·27일도 그대로), 30일 이상 → "Oct 30"
+    if t.date_naive() == now.date_naive() {
+        return if ko { format!("오늘 {clock}") } else { format!("Today at {clock}") };
+    }
+    let days = (now.date_naive() - t.date_naive()).num_days();
+    if days == 1 {
         return if ko { format!("어제 {clock}") } else { format!("Yesterday at {clock}") };
     }
-    let day = absolute(t.date_naive(), lang, now.date_naive());
-    if ko { format!("{day} {clock}") } else { format!("{day} at {clock}") }
+    if (2..30).contains(&days) {
+        return if ko { format!("{days}일 전") } else { format!("{days} days ago") };
+    }
+    absolute(t.date_naive(), lang, now.date_naive())
 }
 
 /// 댓글 시각 호버용 절대 시각("Nov 27, 2026 at 5:18pm" / "2026년 11월 27일 오후 5:18").
@@ -180,10 +183,34 @@ pub fn home_date(lang: Lang, s: &S) -> String {
     }
 }
 
+/// 홈 상단 완료 수 집계 시작일: 0("My week")은 월요일 시작 달력 주, 1("My month")은 1일 시작 달력 월(추정).
+pub fn home_period_start(today: NaiveDate, period: u8) -> NaiveDate {
+    if period == 1 {
+        today.with_day(1).unwrap_or(today)
+    } else {
+        today - chrono::Duration::days(today.weekday().num_days_from_monday() as i64)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::i18n::KO;
+
+    #[test]
+    fn relative_time_matches_web() {
+        let at = |d: chrono::Duration| (Local::now() - d).to_rfc3339();
+        let now = Local::now();
+        // 오늘 안에 들어오는 2시간 전(자정 직후 실행이면 건너뜀)
+        if chrono::Timelike::hour(&now) >= 3 {
+            assert!(relative_time(&at(chrono::Duration::hours(2)), Lang::En).starts_with("Today at "));
+        }
+        assert_eq!(relative_time(&at(chrono::Duration::minutes(5)), Lang::En), "5 minutes ago");
+        assert_eq!(relative_time(&at(chrono::Duration::days(21)), Lang::En), "21 days ago");
+        assert_eq!(relative_time(&at(chrono::Duration::days(27)), Lang::En), "27 days ago");
+        let old = relative_time(&at(chrono::Duration::days(31)), Lang::En);
+        assert!(!old.contains("ago"), "{old}");
+    }
 
     #[test]
     fn labels() {
@@ -196,5 +223,19 @@ mod tests {
         assert_eq!(due_label("2027-01-03", &KO, Lang::Ko, now).0, "2027년 1월 3일");
         let r = range_label(Some("2026-11-20"), Some("2026-11-24"), None, &KO, Lang::Ko, now).unwrap();
         assert_eq!(r, ("11월 20일 – 내일".into(), DueTone::Soon));
+    }
+
+    #[test]
+    fn home_period_calendar_bounds() {
+        let mon = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(); // 월요일
+        assert_eq!(home_period_start(mon, 0), mon);
+        assert_eq!(home_period_start(mon, 1), NaiveDate::from_ymd_opt(2026, 11, 1).unwrap());
+
+        let wed = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(); // 수요일
+        assert_eq!(home_period_start(wed, 0), mon);
+        assert_eq!(home_period_start(wed, 1), NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
+
+        let sun = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap(); // 일요일
+        assert_eq!(home_period_start(sun, 0), mon);
     }
 }

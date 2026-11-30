@@ -37,7 +37,7 @@ func TestDemoReadsAndWrites(t *testing.T) {
 		t.Errorf("my tasks after unassign: %d %v", code, out)
 	}
 	call(t, s, "POST", "/tasks/t1/stories", `{"data":{"text":"hi"}}`)
-	if _, out := call(t, s, "GET", "/tasks/t1/stories", ""); len(out["data"].([]any)) != 4 {
+	if _, out := call(t, s, "GET", "/tasks/t1/stories", ""); len(out["data"].([]any)) != 5 {
 		t.Errorf("comment not added: %v", out)
 	}
 	// 대댓글은 parent_comment 를 anchor_gid 로 돌려준다
@@ -52,7 +52,7 @@ func TestDemoReadsAndWrites(t *testing.T) {
 		t.Errorf("edit: %v", out)
 	}
 	call(t, s, "DELETE", "/stories/st3", "")
-	if _, out := call(t, s, "GET", "/tasks/t1/stories", ""); len(out["data"].([]any)) != 4 {
+	if _, out := call(t, s, "GET", "/tasks/t1/stories", ""); len(out["data"].([]any)) != 5 {
 		t.Errorf("story not deleted: %v", out)
 	}
 	if code, _ := call(t, s, "GET", "/events", ""); code != http.StatusPreconditionFailed {
