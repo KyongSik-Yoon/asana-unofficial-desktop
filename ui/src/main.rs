@@ -617,8 +617,8 @@ pub struct App {
     pub renaming: Option<(String, String)>,
     /// 마우스가 올라간 행(상세 열기 버튼 표시)
     pub hovered: Option<String>,
-    /// 마우스가 올라간 사이드바 프로젝트 항목(⋯ 버튼 표시)
-    pub sidebar_hover: Option<String>,
+    /// 마우스가 올라간 태스크 패널 프로젝트 행(× 제거 버튼 표시)
+    pub pane_proj_hover: Option<String>,
     /// 마우스가 올라간 리사이즈 경계선
     pub grip_hover: Option<shell::Divider>,
     pub search_open: bool,
@@ -756,8 +756,8 @@ pub enum Message {
     StartAdd(String),
     Select(String),
     Hover(Option<String>),
-    SidebarHover(Option<String>),
-    SidebarUnhover(String),
+    PaneProjHover(Option<String>),
+    PaneProjUnhover(String),
     GripHover(Option<shell::Divider>),
     GripUnhover(shell::Divider),
     StartRename(String),
@@ -1205,7 +1205,7 @@ impl App {
             adding_after: None,
             renaming: None,
             hovered: None,
-            sidebar_hover: None,
+            pane_proj_hover: None,
             grip_hover: None,
             tab_down: false,
             multi: Vec::new(),
@@ -4417,13 +4417,13 @@ impl App {
                 self.hovered = g;
                 Task::none()
             }
-            Message::SidebarHover(k) => {
-                self.sidebar_hover = k;
+            Message::PaneProjHover(k) => {
+                self.pane_proj_hover = k;
                 Task::none()
             }
-            Message::SidebarUnhover(k) => {
-                if self.sidebar_hover.as_deref() == Some(k.as_str()) {
-                    self.sidebar_hover = None;
+            Message::PaneProjUnhover(k) => {
+                if self.pane_proj_hover.as_deref() == Some(k.as_str()) {
+                    self.pane_proj_hover = None;
                 }
                 Task::none()
             }

@@ -3397,17 +3397,18 @@ fn table_column_resize_drag_clamp_reset_and_renders() {
 }
 
 #[test]
-fn hover_sidebar_more_grip_and_list_details_button() {
+fn hover_pane_project_remove_grip_and_absolute_time() {
     let mut app = fixture();
-    // 1. 사이드바 프로젝트 호버 시 unhover 레이스 없이 상태가 유지되고 렌더링된다
-    let _ = app.update(Message::SidebarHover(Some("work:p1".into())));
-    assert_eq!(app.sidebar_hover.as_deref(), Some("work:p1"));
-    let _ = app.update(Message::SidebarHover(Some("star:p1".into())));
-    let _ = app.update(Message::SidebarUnhover("work:p1".into()));
-    assert_eq!(app.sidebar_hover.as_deref(), Some("star:p1"));
+    // 1. 태스크 패널 프로젝트 행 호버 시 unhover 레이스 없이 상태가 유지되고 렌더링된다
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let _ = app.update(Message::PaneProjHover(Some("p1".into())));
+    assert_eq!(app.pane_proj_hover.as_deref(), Some("p1"));
+    let _ = app.update(Message::PaneProjHover(Some("p2".into())));
+    let _ = app.update(Message::PaneProjUnhover("p1".into()));
+    assert_eq!(app.pane_proj_hover.as_deref(), Some("p2"));
     let _ = sim(&app);
-    let _ = app.update(Message::SidebarUnhover("star:p1".into()));
-    assert_eq!(app.sidebar_hover, None);
+    let _ = app.update(Message::PaneProjUnhover("p2".into()));
+    assert_eq!(app.pane_proj_hover, None);
 
     // 2. 리사이즈 경계선 호버 상태 전환
     let _ = app.update(Message::GripHover(Some(crate::shell::Divider::Sidebar)));
@@ -3418,8 +3419,9 @@ fn hover_sidebar_more_grip_and_list_details_button() {
     let _ = app.update(Message::GripUnhover(crate::shell::Divider::Pane));
     assert_eq!(app.grip_hover, None);
 
-    // 3. 목록 행 호버 시 Details 버튼이 렌더링되고 클릭 시 작업 패널이 열린다
-    let _ = app.update(Message::Hover(Some("t1".into())));
-    let msgs = clicks(&app, "Details");
-    assert!(msgs.iter().any(|m| matches!(m, Message::OpenTask(g) if g == "t1")), "got {msgs:?}");
+    // 3. 댓글 절대 시각 포맷
+    let en = crate::dates::absolute_time("2026-11-27T08:18:00Z", crate::i18n::Lang::En);
+    assert!(en.contains("2026 at "), "got {en}");
+    let ko = crate::dates::absolute_time("2026-11-27T08:18:00Z", crate::i18n::Lang::Ko);
+    assert!(ko.contains("2026년"), "got {ko}");
 }

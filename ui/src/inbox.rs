@@ -298,7 +298,13 @@ pub fn toolbar(app: &App) -> Element<'_, Message> {
             240.0,
         )
     });
-    let more = crate::popover::popover(widgets::icon_button(pal, Icon::More, 16.0, 28.0, open(Menu::More)), more_menu, Message::InboxMenu(None));
+    let more_btn = widgets::icon_button(pal, Icon::More, 16.0, 28.0, open(Menu::More));
+    let more_anchor: Element<Message> = if v.menu == Some(Menu::More) {
+        more_btn
+    } else {
+        widgets::tip_top(pal, more_btn, l(ko, "More actions", "더보기"))
+    };
+    let more = crate::popover::popover(more_anchor, more_menu, Message::InboxMenu(None));
     let hpad = if narrow { 12.0 } else { 24.0 };
     column![
         row![filter, sort, density, space::horizontal(), more].spacing(4).align_y(Alignment::Center).padding(Padding { top: 10.0, bottom: 10.0, left: hpad, right: hpad }),

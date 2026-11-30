@@ -81,31 +81,24 @@ fn tool<'a>(app: &'a App, icon: Icon, label: String, active: bool, open: Menu, c
     match clear.filter(|_| active) {
         Some(msg) => {
             let ko = app.lang == crate::i18n::Lang::Ko;
-            let clear_tip = match open {
-                Menu::Filter => if ko { "필터 지우기" } else { "Clear filters" },
-                Menu::Sort => if ko { "정렬 지우기" } else { "Clear sort" },
-                Menu::Group => if ko { "그룹 지우기" } else { "Clear grouping" },
-                _ => if ko { "지우기" } else { "Clear" },
-            };
             let clear_btn = button(container(Icon::Close.view(12.0, pal.primary_text)).center(Length::Fill))
                 .on_press(msg)
                 .width(Length::Fixed(22.0))
                 .height(Length::Fixed(28.0))
                 .padding(0)
                 .style(widgets::ghost_style(pal, 6.0, pal.primary_text));
-            container(
-                row![
-                    main,
-                    widgets::tip_bottom(pal, clear_btn, clear_tip),
-                ]
-                .align_y(Alignment::Center),
-            )
-            .style(move |_| container::Style {
-                background: Some(Background::Color(pal.selected_bg)),
-                border: Border { radius: 6.0.into(), ..Border::default() },
-                ..Default::default()
-            })
-            .into()
+            let clear_el: Element<Message> = if open == Menu::Filter {
+                widgets::tip_top(pal, clear_btn, if ko { "필터 지우기" } else { "Clear filters" })
+            } else {
+                clear_btn.into()
+            };
+            container(row![main, clear_el].align_y(Alignment::Center))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(pal.selected_bg)),
+                    border: Border { radius: 6.0.into(), ..Border::default() },
+                    ..Default::default()
+                })
+                .into()
         }
         None => main.into(),
     }
@@ -601,7 +594,7 @@ pub fn add_column(app: &App, my: bool, w: f32, h: f32) -> Element<'_, Message> {
     let anchor: Element<Message> = if open {
         b.into()
     } else {
-        widgets::tip_bottom(pal, b, if ko { "열 추가" } else { "Add column" })
+        widgets::tip_top(pal, b, if ko { "필드 추가" } else { "Add field" })
     };
     let o = app.view_opts();
     popover(anchor, open.then(|| columns_page(app, &o, my, None)), Message::ViewMenu(None)).into()

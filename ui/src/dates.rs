@@ -133,6 +133,26 @@ pub fn relative_time(ts: &str, lang: Lang) -> String {
     if ko { format!("{day} {clock}") } else { format!("{day} at {clock}") }
 }
 
+/// 댓글 시각 호버용 절대 시각("Nov 27, 2026 at 5:18pm" / "2026년 11월 27일 오후 5:18").
+pub fn absolute_time(ts: &str, lang: Lang) -> String {
+    let Ok(t) = chrono::DateTime::parse_from_rfc3339(ts) else {
+        return String::new();
+    };
+    let t = t.with_timezone(&Local);
+    let d = t.date_naive();
+    match lang {
+        Lang::Ko => {
+            let clock = t.format("%p %-I:%M").to_string().replace("AM", "오전").replace("PM", "오후");
+            format!("{}년 {}월 {}일 {clock}", d.year(), d.month(), d.day())
+        }
+        Lang::En => {
+            const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            let clock = t.format("%-I:%M%P").to_string();
+            format!("{} {}, {} at {clock}", MON[d.month0() as usize], d.day(), d.year())
+        }
+    }
+}
+
 /// 수신함 날짜 묶음 머리글
 pub fn day_group(ts: &str, lang: Lang) -> String {
     let Ok(t) = chrono::DateTime::parse_from_rfc3339(ts) else { return String::new() };

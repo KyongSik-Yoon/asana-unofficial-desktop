@@ -198,12 +198,12 @@ pub fn menu_style(pal: Palette) -> impl Fn(&iced::Theme) -> iced::widget::contai
     }
 }
 
-/// Asana 웹 스타일 어두운 툴팁 배경(라이트: #1e1f21 + 흰 글자, 다크: #2e2e30 + 테두리).
+/// Asana 웹 실측 툴팁 스타일(라이트: #333333 / #f3f3f3 / r4 / 8×12; 다크: 미측정 기존 유지).
 pub fn tooltip_style(pal: Palette) -> impl Fn(&iced::Theme) -> iced::widget::container::Style {
     move |_| iced::widget::container::Style {
-        background: Some(Background::Color(if pal.dark { Color::from_rgb8(0x2e, 0x2e, 0x30) } else { Color::from_rgb8(0x1e, 0x1f, 0x21) })),
+        background: Some(Background::Color(if pal.dark { Color::from_rgb8(0x2e, 0x2e, 0x30) } else { Color::from_rgb8(0x33, 0x33, 0x33) })),
         border: Border {
-            radius: 6.0.into(),
+            radius: 4.0.into(),
             width: if pal.dark { 1.0 } else { 0.0 },
             color: if pal.dark { pal.border_hover } else { Color::TRANSPARENT },
         },
@@ -212,26 +212,46 @@ pub fn tooltip_style(pal: Palette) -> impl Fn(&iced::Theme) -> iced::widget::con
     }
 }
 
-fn tooltip_fg(pal: Palette) -> Color {
-    if pal.dark { Color::from_rgb8(0xf3, 0xf3, 0xf3) } else { Color::WHITE }
+fn tooltip_fg(_pal: Palette) -> Color {
+    Color::from_rgb8(0xf3, 0xf3, 0xf3)
 }
 
-/// 아이콘·요소 호버 툴팁(Asana 웹 다크 툴팁 스타일).
+fn tooltip_text<'a>(pal: Palette, label: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(label)
+        .size(12.0)
+        .line_height(iced::widget::text::LineHeight::Absolute(Pixels(18.0)))
+        .color(tooltip_fg(pal))
+        .font(theme::regular())
+        .wrapping(iced::widget::text::Wrapping::Word)
+}
+
+/// 아이콘·요소 호버 툴팁(Asana 웹 실측 스타일, 기본 지연 300ms).
 pub fn tip<'a>(
     pal: Palette,
     content: impl Into<Element<'a, Message>>,
     label: impl iced::widget::text::IntoFragment<'a>,
     pos: iced::widget::tooltip::Position,
 ) -> Element<'a, Message> {
+    tip_delay(pal, content, label, pos, 300)
+}
+
+pub fn tip_delay<'a>(
+    pal: Palette,
+    content: impl Into<Element<'a, Message>>,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    pos: iced::widget::tooltip::Position,
+    delay_ms: u64,
+) -> Element<'a, Message> {
     iced::widget::tooltip(
         content,
-        container(t(label, theme::ty::SMALL, tooltip_fg(pal), theme::regular()))
-            .padding([5, 9])
+        container(tooltip_text(pal, label))
+            .max_width(174.0)
+            .padding([8, 12])
             .style(tooltip_style(pal)),
         pos,
     )
     .gap(6.0)
-    .delay(std::time::Duration::from_millis(300))
+    .delay(std::time::Duration::from_millis(delay_ms))
     .into()
 }
 
@@ -239,11 +259,20 @@ pub fn tip_top<'a>(pal: Palette, content: impl Into<Element<'a, Message>>, label
     tip(pal, content, label, iced::widget::tooltip::Position::Top)
 }
 
+pub fn tip_top_delay<'a>(
+    pal: Palette,
+    content: impl Into<Element<'a, Message>>,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    delay_ms: u64,
+) -> Element<'a, Message> {
+    tip_delay(pal, content, label, iced::widget::tooltip::Position::Top, delay_ms)
+}
+
 pub fn tip_bottom<'a>(pal: Palette, content: impl Into<Element<'a, Message>>, label: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Message> {
     tip(pal, content, label, iced::widget::tooltip::Position::Bottom)
 }
 
-/// 단축키 키캡이 함께 표시되는 툴팁(Asana 웹 툴팁 스타일: 라벨 + 키캡 알약).
+/// 단축키 키캡이 함께 표시되는 툴팁(Asana 웹 실측: #1e1e1e 바탕, 1px #a0a0a0 테두리, r4, 높이 16px, 좌우 4px, 간격 4px).
 pub fn tip_keys<'a>(
     pal: Palette,
     content: impl Into<Element<'a, Message>>,
@@ -252,26 +281,25 @@ pub fn tip_keys<'a>(
     pos: iced::widget::tooltip::Position,
 ) -> Element<'a, Message> {
     let fg = tooltip_fg(pal);
-    let mut r = iced::widget::row![t(label, theme::ty::SMALL, fg, theme::regular())]
+    let mut r = iced::widget::row![t(label, (12.0, 18.0), fg, theme::regular())]
         .spacing(4)
         .align_y(iced::Alignment::Center);
-    if !keys.is_empty() {
-        r = r.push(iced::widget::space().width(4));
-        for k in keys {
-            r = r.push(
-                container(t(*k, (11.0, 14.0), fg, theme::medium()))
-                    .padding([1, 5])
-                    .style(move |_| iced::widget::container::Style {
-                        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16))),
-                        border: Border { radius: 3.0.into(), ..Border::default() },
-                        ..Default::default()
-                    }),
-            );
-        }
+    for k in keys {
+        r = r.push(
+            container(t(*k, (12.0, 14.0), fg, theme::medium()))
+                .padding([0, 4])
+                .height(Length::Fixed(16.0))
+                .center_y(Length::Fixed(16.0))
+                .style(move |_| iced::widget::container::Style {
+                    background: Some(Background::Color(Color::from_rgb8(0x1e, 0x1e, 0x1e))),
+                    border: Border { radius: 4.0.into(), width: 1.0, color: Color::from_rgb8(0xa0, 0xa0, 0xa0) },
+                    ..Default::default()
+                }),
+        );
     }
     iced::widget::tooltip(
         content,
-        container(r).padding([5, 9]).style(tooltip_style(pal)),
+        container(r).padding([8, 12]).style(tooltip_style(pal)),
         pos,
     )
     .gap(6.0)
