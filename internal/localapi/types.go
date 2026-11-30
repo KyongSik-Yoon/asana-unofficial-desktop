@@ -119,6 +119,8 @@ type Story struct {
 	// 대댓글 스레드 식별자: 최상위 댓글은 anchor_gid=작업 gid, 대댓글은 anchor_gid=부모 댓글의 comment_gid
 	CommentGID      *string  `json:"comment_gid"`
 	AnchorGID       *string  `json:"anchor_gid"`
+	// 내부 전용: story_reaction_added·comment_liked 등 다른 스토리를 가리키는 참조 gid(story.gid)
+	TargetStoryGID  string   `json:"-"`
 	// 이모지 반응 묶음(👍 는 num_likes·liked 와 같은 값). Asana 는 반응 쓰기 API 가 없어 👍(liked) 만 바꿀 수 있다.
 	ReactionSummary []Reaction `json:"reaction_summary"`
 }
@@ -561,6 +563,7 @@ type aStory struct {
 	PermalinkURL    string     `json:"permalink_url"`
 	CommentGID      *string    `json:"comment_gid"`
 	AnchorGID       *string    `json:"anchor_gid"`
+	Story           *aRef      `json:"story"`
 	ReactionSummary []Reaction `json:"reaction_summary"`
 }
 
@@ -716,10 +719,14 @@ func myTaskSection(a aTask) *string {
 }
 
 func toStory(a aStory) Story {
+	target := ""
+	if a.Story != nil {
+		target = a.Story.GID
+	}
 	return Story{GID: a.GID, Type: a.Type, ResourceSubtype: a.ResourceSubtype, Text: a.Text, HTMLText: a.HTMLText,
 		CreatedAt: a.CreatedAt, CreatedBy: a.CreatedBy.ref(), NumLikes: a.NumLikes, Liked: a.Liked,
 		IsPinned: a.IsPinned, IsEditable: a.IsEditable, IsEdited: a.IsEdited, PermalinkURL: a.PermalinkURL,
-		CommentGID: a.CommentGID, AnchorGID: a.AnchorGID,
+		CommentGID: a.CommentGID, AnchorGID: a.AnchorGID, TargetStoryGID: target,
 		ReactionSummary: append([]Reaction{}, a.ReactionSummary...)}
 }
 
@@ -815,11 +822,10 @@ func toNotification(a aNotification) Notification {
 		if a.Story.HTMLText != "" {
 			n.StoryText = htmlToPlain(a.Story.HTMLText)
 		}
-		if a.Story.Story != nil {
-			if a.Story.Story.GID != "" {
-				tg := a.Story.Story.GID
-				n.StoryTargetGID = &tg
-			}
+		// 실계정 Notification API 는 story.story.gid 를 알림 story 자기 자신과 같게 내려주므로 자기 참조는 무시한다.
+		if a.Story.Story != nil && a.Story.Story.GID != "" && a.Story.Story.GID != a.Story.GID {
+			tg := a.Story.Story.GID
+			n.StoryTargetGID = &tg
 			n.StoryTargetText = a.Story.Story.Text
 			n.StoryTargetHTMLText = a.Story.Story.HTMLText
 			if a.Story.Story.HTMLText != "" {

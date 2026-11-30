@@ -271,11 +271,17 @@ func New() *Server {
 		st["gid"] = "st2r"
 		st["anchor_gid"] = "cm2"
 	}
+	s.stories["t1"] = append(s.stories["t1"], obj{
+		"gid": "st_rx1", "type": "system", "resource_subtype": "story_reaction_added",
+		"text": "", "created_at": s.ts(0), "created_by": s.users["u2"],
+		"story": obj{"gid": "st3"},
+	})
 	reactNotif := obj{
 		"gid": "n5", "created_at": s.ts(0), "is_read": false, "created_by": s.users["u2"],
 		"story": obj{
-			"gid": "ns_react", "text": "reacted to your comment", "html_text": "",
-			"story": obj{"gid": "st3"},
+			"gid": "st_rx1", "text": "", "html_text": "",
+			// 실계정 Notification API 처럼 story.story.gid == 자기 자신(st_rx1)
+			"story": obj{"gid": "st_rx1"},
 		},
 		"story_resource_subtype": "story_reaction_added",
 		"work_objects":           []obj{{"gid": "t1", "name": s.tasks["t1"]["name"], "resource_type": "task", "projects": s.tasks["t1"]["projects"]}},

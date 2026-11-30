@@ -124,7 +124,7 @@ pub fn visible_cards<'a>(v: &View, items: &'a [Notification], me: &str, local: &
                 } else {
                     (format!("task:{task_gid}"), false)
                 }
-            } else if n.story_resource_subtype == "story_reaction_added" {
+            } else if n.story_resource_subtype == "story_reaction_added" || n.story_resource_subtype == "comment_liked" {
                 (format!("react:{}", n.gid), false)
             } else {
                 (format!("task:{task_gid}"), false)

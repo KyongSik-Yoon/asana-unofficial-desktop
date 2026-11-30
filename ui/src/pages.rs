@@ -921,9 +921,12 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
         }
     };
 
-    // 본문: 반응 알림 / 스레드(첫 댓글 + 들여쓴 최신 답글) / 단일 댓글 / 시스템·규칙 알림
-    let activity: Element<Message> = if n.story_resource_subtype == "story_reaction_added" {
-        let phrase = crate::i18n::activity(app.lang, "reacted to your comment");
+    // 본문: 반응·좋아요 알림 / 스레드(첫 댓글 + 들여쓴 최신 답글) / 단일 댓글 / 시스템·규칙 알림
+    let activity: Element<Message> = if n.story_resource_subtype == "story_reaction_added" || n.story_resource_subtype == "comment_liked" {
+        let phrase = crate::i18n::activity(
+            app.lang,
+            if n.story_resource_subtype == "comment_liked" { "liked your comment" } else { "reacted to your comment" },
+        );
         let header_line = row![
             t(who_name, (14.0, 20.0), pal.text, theme::semibold()),
             t(format!(" {phrase}"), (14.0, 20.0), pal.text_weak, theme::regular()),
