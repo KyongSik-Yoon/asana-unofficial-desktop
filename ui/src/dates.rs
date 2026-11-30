@@ -116,21 +116,21 @@ pub fn relative_time(ts: &str, lang: Lang) -> String {
     if mins < 60 {
         return if ko { format!("{mins}분 전") } else if mins == 1 { "1 minute ago".into() } else { format!("{mins} minutes ago") };
     }
-    // 웹처럼 반올림(예: 2시간 31분 → 3 hours ago)
-    let hours = ((mins + 30) / 60).max(1);
-    if t.date_naive() == now.date_naive() {
-        return if ko { format!("{hours}시간 전") } else if hours == 1 { "1 hour ago".into() } else { format!("{hours} hours ago") };
-    }
-    let days = (now.date_naive() - t.date_naive()).num_days();
     let clock = if ko {
         t.format("%p %-I:%M").to_string().replace("AM", "오전").replace("PM", "오후")
     } else {
         t.format("%-I:%M%P").to_string()
     };
+    // 웹 실측(2026-11-30, 수신함·작업 패널 공통): 오늘 1시간 이상 → "Today at 4:01pm",
+    // 2~29일 전 → "N days ago"(21·27일도 그대로), 30일 이상 → "Oct 30"
+    if t.date_naive() == now.date_naive() {
+        return if ko { format!("오늘 {clock}") } else { format!("Today at {clock}") };
+    }
+    let days = (now.date_naive() - t.date_naive()).num_days();
     if days == 1 {
         return if ko { format!("어제 {clock}") } else { format!("Yesterday at {clock}") };
     }
-    if (2..=6).contains(&days) {
+    if (2..30).contains(&days) {
         return if ko { format!("{days}일 전") } else { format!("{days} days ago") };
     }
     absolute(t.date_naive(), lang, now.date_naive())
@@ -196,6 +196,21 @@ pub fn home_period_start(today: NaiveDate, period: u8) -> NaiveDate {
 mod tests {
     use super::*;
     use crate::i18n::KO;
+
+    #[test]
+    fn relative_time_matches_web() {
+        let at = |d: chrono::Duration| (Local::now() - d).to_rfc3339();
+        let now = Local::now();
+        // 오늘 안에 들어오는 2시간 전(자정 직후 실행이면 건너뜀)
+        if chrono::Timelike::hour(&now) >= 3 {
+            assert!(relative_time(&at(chrono::Duration::hours(2)), Lang::En).starts_with("Today at "));
+        }
+        assert_eq!(relative_time(&at(chrono::Duration::minutes(5)), Lang::En), "5 minutes ago");
+        assert_eq!(relative_time(&at(chrono::Duration::days(21)), Lang::En), "21 days ago");
+        assert_eq!(relative_time(&at(chrono::Duration::days(27)), Lang::En), "27 days ago");
+        let old = relative_time(&at(chrono::Duration::days(31)), Lang::En);
+        assert!(!old.contains("ago"), "{old}");
+    }
 
     #[test]
     fn labels() {
