@@ -977,36 +977,39 @@ func par(fns ...func() error) error {
 	return nil
 }
 
-// parCtx runs fns concurrently with panic recovery and cancels sibling contexts on the first error.
+// parCtx runs fns concurrently with panic recovery and cancels sibling contexts on the first error,
+// returning the first error that triggered cancellation rather than a sibling's context.Canceled.
 func parCtx(ctx context.Context, fns ...func(context.Context) error) error {
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	errs := make([]error, len(fns))
-	var wg sync.WaitGroup
-	for i, fn := range fns {
+	var (
+		errOnce sync.Once
+		first   error
+		wg      sync.WaitGroup
+	)
+	record := func(err error) {
+		errOnce.Do(func() {
+			first = err
+			cancel()
+		})
+	}
+	for _, fn := range fns {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer func() {
 				if r := recover(); r != nil {
 					log.Printf("asanad: parCtx panic: %v", r)
-					errs[i] = fmt.Errorf("internal panic: %v", r)
-					cancel()
+					record(fmt.Errorf("internal panic: %v", r))
 				}
 			}()
 			if err := fn(cctx); err != nil {
-				errs[i] = err
-				cancel()
+				record(err)
 			}
 		}()
 	}
 	wg.Wait()
-	for _, e := range errs {
-		if e != nil {
-			return e
-		}
-	}
-	return nil
+	return first
 }
 
 // ---- handlers ----

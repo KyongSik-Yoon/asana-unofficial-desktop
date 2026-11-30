@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -3168,6 +3169,66 @@ func TestPartialFailureDoesNotPoisonCache(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/users/u2?workspace=w1", nil))
 	if rec.Code != 500 {
 		t.Fatalf("userProfile 500 on tasks should not be swallowed, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestParCtxReturnsRootCauseNotSiblingCanceled(t *testing.T) {
+	// 1. 단위 수준: 뒷순서 fn 이 먼저 실패해 앞순서 fn 이 context.Canceled 로 중단돼도 원인 에러를 반환해야 한다.
+	rootErr := errors.New("root cause failure")
+	started := make(chan struct{})
+	err := parCtx(context.Background(),
+		func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			return fmt.Errorf("sibling aborted: %w", ctx.Err())
+		},
+		func(ctx context.Context) error {
+			<-started
+			return rootErr
+		},
+	)
+	if !errors.Is(err, rootErr) {
+		t.Fatalf("parCtx should return root cause error, got %v", err)
+	}
+
+	// 2. HTTP 종단간: /users/u2 가 응답 전에 /tasks 가 500 을 반환해 형제가 취소돼도 502(context canceled)가 아닌 500 을 반환해야 한다.
+	userReqStarted := make(chan struct{}, 1)
+	release := make(chan struct{})
+	defer close(release)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/users/u2":
+			select {
+			case userReqStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		case "/users/u2/teams":
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		case "/tasks":
+			<-userReqStarted
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"errors":[{"message":"upstream 500"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer up.Close()
+
+	s := New(asana.NewWithBase("t", up.URL), "w1")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/users/u2?workspace=w1", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 from /tasks root cause, got %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "upstream 500") {
+		t.Fatalf("expected upstream 500 message, got %s", rec.Body.String())
 	}
 }
 
