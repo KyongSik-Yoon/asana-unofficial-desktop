@@ -3232,6 +3232,71 @@ func TestParCtxReturnsRootCauseNotSiblingCanceled(t *testing.T) {
 	}
 }
 
+func TestSidebarTeamCapDoesNotSwallowRealError(t *testing.T) {
+	makeProjects := func(n int) []aProject {
+		out := make([]aProject, n)
+		for i := range n {
+			out[i] = aProject{GID: fmt.Sprintf("p%d", i), Name: fmt.Sprintf("Proj %d", i)}
+		}
+		return out
+	}
+	teams := []aRef{{GID: "tm1", Name: "Team 1"}, {GID: "tm2", Name: "Team 2"}}
+
+	// 1. tm1 이 100개 상한에 도달해 teamCtx 를 취소한 직후, 이미 응답을 받은 tm2 가 실제 500 에러를 반환하면
+	//    100개 결과는 유지하되 partial=true(캐시 생략)로 표시되어야 하며, 에러를 조용히 삼켜 캐시하면 안 된다.
+	tm2Started := make(chan struct{})
+	perTeam, partial, err := fetchSidebarTeamProjects(context.Background(), teams, func(ctx context.Context, gid string) ([]aProject, error) {
+		if gid == "tm1" {
+			<-tm2Started
+			return makeProjects(100), nil
+		}
+		close(tm2Started)
+		<-ctx.Done() // tm1 의 상한 도달로 cancelTeams() 가 호출된 직후 시점을 결정적으로 강제
+		return nil, &asana.Error{Status: http.StatusInternalServerError, Message: "upstream 500"}
+	})
+	if err != nil {
+		t.Fatalf("cap already reached: should return partial result instead of failing sidebar, got err=%v", err)
+	}
+	if !partial {
+		t.Fatalf("real 500 error after cap must mark partial=true (skip cache), got partial=false")
+	}
+	if len(perTeam[0]) != 100 {
+		t.Fatalf("expected 100 collected projects from tm1, got %d", len(perTeam[0]))
+	}
+
+	// 2. 상한 도달로 인해 tm2 가 실제로 context.Canceled 로 중단된 경우는 정상 조기 중단(partial=false, err=nil).
+	tm2Started2 := make(chan struct{})
+	_, partial2, err2 := fetchSidebarTeamProjects(context.Background(), teams, func(ctx context.Context, gid string) ([]aProject, error) {
+		if gid == "tm1" {
+			<-tm2Started2
+			return makeProjects(100), nil
+		}
+		close(tm2Started2)
+		<-ctx.Done()
+		return nil, fmt.Errorf("asana: Get: %w", ctx.Err())
+	})
+	if err2 != nil || partial2 {
+		t.Fatalf("expected clean early stop on sibling context.Canceled, got partial=%v err=%v", partial2, err2)
+	}
+
+	// 3. 상한 미달 상태에서 tm2 가 500 으로 먼저 실패해 tm1 이 context.Canceled 로 중단되면,
+	//    tm1 의 context.Canceled 가 아니라 tm2 의 실제 500 에러를 반환해야 한다.
+	tm1Started := make(chan struct{})
+	_, _, err3 := fetchSidebarTeamProjects(context.Background(), teams, func(ctx context.Context, gid string) ([]aProject, error) {
+		if gid == "tm1" {
+			close(tm1Started)
+			<-ctx.Done()
+			return nil, fmt.Errorf("asana: Get: %w", ctx.Err())
+		}
+		<-tm1Started
+		return nil, &asana.Error{Status: http.StatusInternalServerError, Message: "team2 500"}
+	})
+	var ae *asana.Error
+	if !errors.As(err3, &ae) || ae.Status != http.StatusInternalServerError {
+		t.Fatalf("expected real 500 error before cap, got %v", err3)
+	}
+}
+
 func TestCountsUsesInlineImgRegexOnly(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/batch" {

@@ -510,47 +510,11 @@ func (s *Server) getSidebar(ctx context.Context, ws string) (*Sidebar, error) {
 		out.Portfolios = projectRefs(ports)
 
 		// 팀별 프로젝트 조회: 100개 상한에 도달하면 남은 팀 호출을 조기 중단한다.
-		perTeam := make([][]aProject, len(teams))
-		teamCtx, cancelTeams := context.WithCancel(ctx)
-		defer cancelTeams()
-		var seenMu sync.Mutex
-		seenQuick := make(map[string]bool, 100)
-		sem := make(chan struct{}, 4)
-		fns := make([]func() error, len(teams))
-		for i, t := range teams {
-			fns[i] = func() error {
-				select {
-				case sem <- struct{}{}:
-					defer func() { <-sem }()
-				case <-teamCtx.Done():
-					return nil
-				}
-				if teamCtx.Err() != nil {
-					return nil
-				}
-				ps, terr := asana.GetAll[aProject](teamCtx, ac, "/teams/"+url.PathEscape(t.GID)+"/projects", url.Values{
-					"archived": {"false"}, "opt_fields": {"gid,name,color,icon"}}, 100)
-				if terr != nil {
-					if ctx.Err() == nil && teamCtx.Err() != nil {
-						return nil // 100개 상한 도달로 조기 중단됨
-					}
-					cancelTeams()
-					return terr
-				}
-				perTeam[i] = ps
-				seenMu.Lock()
-				for _, p := range ps {
-					seenQuick[p.GID] = true
-				}
-				reached := len(seenQuick) >= 100
-				seenMu.Unlock()
-				if reached {
-					cancelTeams()
-				}
-				return nil
-			}
-		}
-		if err := par(fns...); err != nil {
+		perTeam, teamsPartial, err := fetchSidebarTeamProjects(ctx, teams, func(c context.Context, teamGID string) ([]aProject, error) {
+			return asana.GetAll[aProject](c, ac, "/teams/"+url.PathEscape(teamGID)+"/projects", url.Values{
+				"archived": {"false"}, "opt_fields": {"gid,name,color,icon"}}, 100)
+		})
+		if err != nil {
 			return nil, false, err
 		}
 		seen := map[string]bool{}
@@ -567,8 +531,91 @@ func (s *Server) getSidebar(ctx context.Context, ws string) (*Sidebar, error) {
 				}
 			}
 		}
-		return out, !portsPartial.Load(), nil
+		return out, !portsPartial.Load() && !teamsPartial, nil
 	})
+}
+
+// fetchSidebarTeamProjects fetches projects per team with concurrency 4 and early-cancels remaining
+// teams once 100 unique projects are collected. Only context.Canceled caused by our own cancelTeams()
+// is ignored. If a real upstream error occurs after the 100-project cap is already reached, it returns
+// the collected projects with partial=true (skipping cache, matching portsPartial) instead of failing
+// the whole sidebar; if a real error occurs before the cap is reached, it fails with that error.
+func fetchSidebarTeamProjects(
+	ctx context.Context,
+	teams []aRef,
+	fetch func(ctx context.Context, teamGID string) ([]aProject, error),
+) ([][]aProject, bool, error) {
+	perTeam := make([][]aProject, len(teams))
+	if len(teams) == 0 {
+		return perTeam, false, nil
+	}
+	teamCtx, cancelTeams := context.WithCancel(ctx)
+	defer cancelTeams()
+	var (
+		seenMu     sync.Mutex
+		seenQuick  = make(map[string]bool, 100)
+		capReached atomic.Bool
+		partial    atomic.Bool
+		errOnce    sync.Once
+		firstErr   error
+	)
+	sem := make(chan struct{}, 4)
+	fns := make([]func() error, len(teams))
+	for i, t := range teams {
+		fns[i] = func() error {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-teamCtx.Done():
+				return nil
+			}
+			if teamCtx.Err() != nil {
+				return nil
+			}
+			ps, terr := fetch(teamCtx, t.GID)
+			if terr != nil {
+				// 우리가 일으킨 cancelTeams()로 인한 context.Canceled 만 무시한다.
+				if errors.Is(terr, context.Canceled) && ctx.Err() == nil && teamCtx.Err() != nil {
+					return nil
+				}
+				// 이미 100개 상한을 채운 뒤 다른 팀에서 실제 오류가 났다면 사이드바를 비우지 않고 부분 결과로 반환하되 캐시는 건너뛴다.
+				if capReached.Load() {
+					partial.Store(true)
+					log.Printf("asanad: sidebar team %s projects fetch failed after cap (skipping cache): %v", t.GID, terr)
+					return nil
+				}
+				errOnce.Do(func() {
+					firstErr = terr
+					cancelTeams()
+				})
+				return nil
+			}
+			perTeam[i] = ps
+			seenMu.Lock()
+			for _, p := range ps {
+				seenQuick[p.GID] = true
+			}
+			reached := len(seenQuick) >= 100
+			seenMu.Unlock()
+			if reached {
+				capReached.Store(true)
+				cancelTeams()
+			}
+			return nil
+		}
+	}
+	if err := par(fns...); err != nil {
+		return nil, false, err
+	}
+	if firstErr != nil {
+		if capReached.Load() {
+			partial.Store(true)
+			log.Printf("asanad: sidebar team projects partial failure after cap (skipping cache): %v", firstErr)
+			return perTeam, true, nil
+		}
+		return nil, false, firstErr
+	}
+	return perTeam, partial.Load(), nil
 }
 
 func (s *Server) userTaskListGID(ctx context.Context, ws string) (string, error) {
