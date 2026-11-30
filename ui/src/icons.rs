@@ -235,6 +235,15 @@ impl Icon {
             .height(Length::Fixed(size))
             .style(move |_, _| svg::Style { color: Some(color) })
     }
+
+    pub fn view_hover<'a>(self, size: f32, color: Color, hover: Color) -> svg::Svg<'a> {
+        svg(self.handle())
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
+            .style(move |_, st| svg::Style {
+                color: Some(if matches!(st, svg::Status::Hovered) { hover } else { color }),
+            })
+    }
 }
 
 #[cfg(test)]

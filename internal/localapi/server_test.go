@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -3171,6 +3172,131 @@ func TestPartialFailureDoesNotPoisonCache(t *testing.T) {
 	}
 }
 
+func TestParCtxReturnsRootCauseNotSiblingCanceled(t *testing.T) {
+	// 1. 단위 수준: 뒷순서 fn 이 먼저 실패해 앞순서 fn 이 context.Canceled 로 중단돼도 원인 에러를 반환해야 한다.
+	rootErr := errors.New("root cause failure")
+	started := make(chan struct{})
+	err := parCtx(context.Background(),
+		func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			return fmt.Errorf("sibling aborted: %w", ctx.Err())
+		},
+		func(ctx context.Context) error {
+			<-started
+			return rootErr
+		},
+	)
+	if !errors.Is(err, rootErr) {
+		t.Fatalf("parCtx should return root cause error, got %v", err)
+	}
+
+	// 2. HTTP 종단간: /users/u2 가 응답 전에 /tasks 가 500 을 반환해 형제가 취소돼도 502(context canceled)가 아닌 500 을 반환해야 한다.
+	userReqStarted := make(chan struct{}, 1)
+	release := make(chan struct{})
+	defer close(release)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/users/u2":
+			select {
+			case userReqStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		case "/users/u2/teams":
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		case "/tasks":
+			<-userReqStarted
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"errors":[{"message":"upstream 500"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer up.Close()
+
+	s := New(asana.NewWithBase("t", up.URL), "w1")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/users/u2?workspace=w1", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 from /tasks root cause, got %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "upstream 500") {
+		t.Fatalf("expected upstream 500 message, got %s", rec.Body.String())
+	}
+}
+
+func TestSidebarTeamCapDoesNotSwallowRealError(t *testing.T) {
+	makeProjects := func(n int) []aProject {
+		out := make([]aProject, n)
+		for i := range n {
+			out[i] = aProject{GID: fmt.Sprintf("p%d", i), Name: fmt.Sprintf("Proj %d", i)}
+		}
+		return out
+	}
+	teams := []aRef{{GID: "tm1", Name: "Team 1"}, {GID: "tm2", Name: "Team 2"}}
+
+	// 1. tm1 이 100개 상한에 도달해 teamCtx 를 취소한 직후, 이미 응답을 받은 tm2 가 실제 500 에러를 반환하면
+	//    100개 결과는 유지하되 partial=true(캐시 생략)로 표시되어야 하며, 에러를 조용히 삼켜 캐시하면 안 된다.
+	tm2Started := make(chan struct{})
+	perTeam, partial, err := fetchSidebarTeamProjects(context.Background(), teams, func(ctx context.Context, gid string) ([]aProject, error) {
+		if gid == "tm1" {
+			<-tm2Started
+			return makeProjects(100), nil
+		}
+		close(tm2Started)
+		<-ctx.Done() // tm1 의 상한 도달로 cancelTeams() 가 호출된 직후 시점을 결정적으로 강제
+		return nil, &asana.Error{Status: http.StatusInternalServerError, Message: "upstream 500"}
+	})
+	if err != nil {
+		t.Fatalf("cap already reached: should return partial result instead of failing sidebar, got err=%v", err)
+	}
+	if !partial {
+		t.Fatalf("real 500 error after cap must mark partial=true (skip cache), got partial=false")
+	}
+	if len(perTeam[0]) != 100 {
+		t.Fatalf("expected 100 collected projects from tm1, got %d", len(perTeam[0]))
+	}
+
+	// 2. 상한 도달로 인해 tm2 가 실제로 context.Canceled 로 중단된 경우는 정상 조기 중단(partial=false, err=nil).
+	tm2Started2 := make(chan struct{})
+	_, partial2, err2 := fetchSidebarTeamProjects(context.Background(), teams, func(ctx context.Context, gid string) ([]aProject, error) {
+		if gid == "tm1" {
+			<-tm2Started2
+			return makeProjects(100), nil
+		}
+		close(tm2Started2)
+		<-ctx.Done()
+		return nil, fmt.Errorf("asana: Get: %w", ctx.Err())
+	})
+	if err2 != nil || partial2 {
+		t.Fatalf("expected clean early stop on sibling context.Canceled, got partial=%v err=%v", partial2, err2)
+	}
+
+	// 3. 상한 미달 상태에서 tm2 가 500 으로 먼저 실패해 tm1 이 context.Canceled 로 중단되면,
+	//    tm1 의 context.Canceled 가 아니라 tm2 의 실제 500 에러를 반환해야 한다.
+	tm1Started := make(chan struct{})
+	_, _, err3 := fetchSidebarTeamProjects(context.Background(), teams, func(ctx context.Context, gid string) ([]aProject, error) {
+		if gid == "tm1" {
+			close(tm1Started)
+			<-ctx.Done()
+			return nil, fmt.Errorf("asana: Get: %w", ctx.Err())
+		}
+		<-tm1Started
+		return nil, &asana.Error{Status: http.StatusInternalServerError, Message: "team2 500"}
+	})
+	var ae *asana.Error
+	if !errors.As(err3, &ae) || ae.Status != http.StatusInternalServerError {
+		t.Fatalf("expected real 500 error before cap, got %v", err3)
+	}
+}
+
 func TestCountsUsesInlineImgRegexOnly(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/batch" {
@@ -3368,6 +3494,136 @@ func TestSetTokenEndpoint(t *testing.T) {
 		t.Fatalf("demo mode: got %d %+v (%s)", code, eb, resp)
 	}
 }
+
+func TestStoryReactionsCacheAndInvalidation(t *testing.T) {
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/reactions":
+			n := hits.Add(1)
+			if r.URL.Query().Get("target") != "st1" || r.URL.Query().Get("emoji_base") != "👍" {
+				http.Error(w, "bad query", 400)
+				return
+			}
+			if r.URL.Query().Get("opt_fields") == "" {
+				http.Error(w, "missing opt_fields", 400)
+				return
+			}
+			users := []map[string]any{
+				{"gid": "rx1", "emoji": "👍", "user": map[string]any{"gid": "u1", "name": "Alice"}},
+				{"gid": "rx2", "emoji": "👍", "user": map[string]any{"gid": "u2", "name": "Bob"}},
+			}
+			if n > 1 {
+				users = users[:1]
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": users})
+		case r.Method == http.MethodPut && r.URL.Path == "/stories/st1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"gid": "st1", "liked": false, "num_likes": 1}})
+		default:
+			http.Error(w, "not found", 404)
+		}
+	}))
+	defer up.Close()
+
+	srv := New(asana.NewWithBase("test-tok", up.URL), "ws1")
+	api := httptest.NewServer(srv.Handler())
+	defer api.Close()
+
+	// emoji_base 누락 → 400
+	var eb errBody
+	if code := getJSON(t, api.URL+"/v1/stories/st1/reactions", &eb); code != http.StatusBadRequest {
+		t.Fatalf("missing emoji_base: got %d", code)
+	}
+
+	// 첫 조회 → 2명, 두 번째 조회 → 캐시 히트(업스트림 1회)
+	var res struct {
+		Users []UserRef `json:"users"`
+	}
+	if code := getJSON(t, api.URL+"/v1/stories/st1/reactions?emoji_base="+url.QueryEscape("👍"), &res); code != http.StatusOK || len(res.Users) != 2 {
+		t.Fatalf("first fetch: code=%d users=%+v", code, res.Users)
+	}
+	res.Users = nil
+	if code := getJSON(t, api.URL+"/v1/stories/st1/reactions?emoji_base="+url.QueryEscape("👍"), &res); code != http.StatusOK || len(res.Users) != 2 {
+		t.Fatalf("cached fetch: code=%d users=%+v", code, res.Users)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 upstream hit, got %d", hits.Load())
+	}
+
+	// liked 변경 시 👍 반응 캐시 무효화
+	if code, body := doReq(t, http.MethodPatch, api.URL+"/v1/stories/st1?task=t1", `{"liked":false}`); code != http.StatusOK {
+		t.Fatalf("patch story: %d %s", code, body)
+	}
+	res.Users = nil
+	if code := getJSON(t, api.URL+"/v1/stories/st1/reactions?emoji_base="+url.QueryEscape("👍"), &res); code != http.StatusOK || len(res.Users) != 1 {
+		t.Fatalf("after invalidation: code=%d users=%+v", code, res.Users)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 upstream hits after invalidation, got %d", hits.Load())
+	}
+}
+
+func TestTaskLikesCacheAndInvalidation(t *testing.T) {
+	var hits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/tasks/t1":
+			of := r.URL.Query().Get("opt_fields")
+			if strings.Contains(of, "likes.user.gid") && strings.Contains(of, "likes.user.name") {
+				n := hits.Add(1)
+				likes := []map[string]any{
+					{"gid": "lk1", "user": map[string]any{"gid": "u1", "name": "Alice"}},
+					{"gid": "lk2", "user": map[string]any{"gid": "u2", "name": "Bob"}},
+				}
+				if n > 1 {
+					likes = likes[:1]
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"gid": "t1", "likes": likes}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"gid": "t1", "name": "Task"}})
+		case r.Method == http.MethodGet && (r.URL.Path == "/tasks/t1/subtasks" || r.URL.Path == "/tasks/t1/stories" || r.URL.Path == "/attachments" || r.URL.Path == "/tasks/t1/dependencies" || r.URL.Path == "/tasks/t1/dependents"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+		case r.Method == http.MethodPut && r.URL.Path == "/tasks/t1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"gid": "t1"}})
+		default:
+			http.Error(w, "not found", 404)
+		}
+	}))
+	defer up.Close()
+
+	srv := New(asana.NewWithBase("test-tok", up.URL), "ws1")
+	api := httptest.NewServer(srv.Handler())
+	defer api.Close()
+
+	var res struct {
+		Users []UserRef `json:"users"`
+	}
+	if code := getJSON(t, api.URL+"/v1/tasks/t1/likes", &res); code != http.StatusOK || len(res.Users) != 2 {
+		t.Fatalf("first fetch: code=%d users=%+v", code, res.Users)
+	}
+	res.Users = nil
+	if code := getJSON(t, api.URL+"/v1/tasks/t1/likes", &res); code != http.StatusOK || len(res.Users) != 2 {
+		t.Fatalf("cached fetch: code=%d users=%+v", code, res.Users)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 upstream hit, got %d", hits.Load())
+	}
+
+	// liked 변경 시 taskLikes 캐시 무효화
+	if code, body := doReq(t, http.MethodPatch, api.URL+"/v1/tasks/t1", `{"liked":false}`); code != http.StatusOK {
+		t.Fatalf("patch task: %d %s", code, body)
+	}
+	res.Users = nil
+	if code := getJSON(t, api.URL+"/v1/tasks/t1/likes", &res); code != http.StatusOK || len(res.Users) != 1 {
+		t.Fatalf("after invalidation: code=%d users=%+v", code, res.Users)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 upstream hits after invalidation, got %d", hits.Load())
+	}
+}
+
+
 
 
 

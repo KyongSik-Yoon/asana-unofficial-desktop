@@ -307,6 +307,8 @@ pub struct CustomField {
     pub gid: String,
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub description: String,
     #[serde(default, rename = "type")]
     pub kind: String,
     #[serde(default)]
@@ -1226,6 +1228,28 @@ pub async fn task_rel_remove(gid: String, rel: &'static str, other: String) -> R
 pub async fn upload(gid: String, path: String) -> Result<Attachment, String> {
     let bytes = serde_json::to_vec(&serde_json::json!({ "path": path })).map_err(|e| e.to_string())?;
     json_with_timeout("POST", &format!("/v1/tasks/{}/attachments", enc(&gid)), Some(&bytes), LONG_REQUEST_TIMEOUT).await
+}
+
+/// 댓글 반응 사용자 목록 조회(호버 시 지연 조회, 데몬 60초 TTL 캐시)
+pub async fn get_story_reactions(gid: String, emoji_base: String) -> Result<Vec<UserRef>, String> {
+    #[derive(Deserialize)]
+    struct Resp {
+        #[serde(default)]
+        users: Vec<UserRef>,
+    }
+    let r: Resp = json("GET", &format!("/v1/stories/{}/reactions?emoji_base={}", enc(&gid), enc(&emoji_base)), None).await?;
+    Ok(r.users)
+}
+
+/// 작업 좋아요 사용자 목록 조회(호버 시 지연 조회, 데몬 60초 TTL 캐시)
+pub async fn get_task_likes(gid: String) -> Result<Vec<UserRef>, String> {
+    #[derive(Deserialize)]
+    struct Resp {
+        #[serde(default)]
+        users: Vec<UserRef>,
+    }
+    let r: Resp = json("GET", &format!("/v1/tasks/{}/likes", enc(&gid)), None).await?;
+    Ok(r.users)
 }
 
 /// 댓글 바꾸기: body 는 {text|html_text, is_pinned, liked} 중 일부

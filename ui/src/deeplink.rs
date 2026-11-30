@@ -55,6 +55,8 @@ pub fn take_initial() -> Option<Route> {
 
 /// 외부 URL을 기본 브라우저로 연다.
 /// `ASANA_OPEN_IN_BROWSER=1`을 부여해 `link-router`가 다시 `asana-ui`로 되돌리지 않도록 차단한다.
+// 테스트 빌드에선 아래 cfg(not(test)) 블록이 빠져 early return 이 마지막 문장이 된다.
+#[cfg_attr(test, allow(clippy::needless_return))]
 pub fn open_in_browser(url: &str) {
     let trimmed = url.trim();
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {

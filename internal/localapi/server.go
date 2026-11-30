@@ -63,7 +63,7 @@ const (
 	attachmentFields = "name,host,view_url,download_url,created_at,size"
 	projectFields    = "gid,name,color,icon,permalink_url,notes,due_on,start_on,owner.name,owner.photo.image_60x60,team.name," +
 		"privacy_setting,members.name,members.photo.image_60x60,current_status_update.status_type,current_status_update.title," +
-		"custom_field_settings.custom_field.gid,custom_field_settings.custom_field.name,custom_field_settings.custom_field.type," +
+		"custom_field_settings.custom_field.gid,custom_field_settings.custom_field.name,custom_field_settings.custom_field.description,custom_field_settings.custom_field.type," +
 		"custom_field_settings.custom_field.enabled,custom_field_settings.custom_field.enum_options.gid," +
 		"custom_field_settings.custom_field.enum_options.name,custom_field_settings.custom_field.enum_options.color," +
 		"custom_field_settings.custom_field.enum_options.enabled"
@@ -117,7 +117,9 @@ type Server struct {
 	assigned         *ttlMap[[]TaskRow]
 	search           *ttlMap[[]TaskRow]
 	// taskMeta: 수신함 카드 위 프로젝트·상태·완료 정보(알림은 work_objects 상세를 비워 준다)
-	taskMeta *ttlMap[inboxTaskMeta]
+	taskMeta       *ttlMap[inboxTaskMeta]
+	storyReactions *ttlMap[[]UserRef]
+	taskLikes      *ttlMap[[]UserRef]
 	// counts: 목록 행의 댓글·첨부·미완료 하위 작업 수·커버 이미지(작업별 10분 캐시)
 	counts         *ttlMap[Counts]
 	typeahead      *ttlMap[*Typeahead]
@@ -177,6 +179,8 @@ func (s *Server) invalidateAllCaches() {
 	s.assigned.InvalidateAll()
 	s.search.InvalidateAll()
 	s.taskMeta.InvalidateAll()
+	s.storyReactions.InvalidateAll()
+	s.taskLikes.InvalidateAll()
 	s.counts.InvalidateAll()
 	s.typeahead.InvalidateAll()
 	s.listGIDs.InvalidateAll()
@@ -217,6 +221,8 @@ func New(ac *asana.Client, workspaceGID string) *Server {
 		assigned:         newTTLMap[[]TaskRow](60*time.Second, 64),
 		search:           newTTLMap[[]TaskRow](30*time.Second, 256),
 		taskMeta:         newTTLMap[inboxTaskMeta](10*time.Minute, 2048),
+		storyReactions:   newTTLMap[[]UserRef](60*time.Second, 256),
+		taskLikes:        newTTLMap[[]UserRef](60*time.Second, 256),
 		counts:           newTTLMap[Counts](10*time.Minute, 2048),
 		inbox:            newTTLMap[[]Notification](30*time.Second, 32),
 		typeahead:        newTTLMap[*Typeahead](typeaheadTTL, 512),
@@ -271,6 +277,7 @@ func (s *Server) Handler() http.Handler {
 	v1("DELETE /v1/projects/{gid}/custom-fields/{field}", s.handleProjectRemoveCustomField)
 	v1("POST /v1/task-templates/{gid}/instantiate", s.handleInstantiateTaskTemplate)
 	v1("GET /v1/tasks/{gid}", s.handleTask)
+	v1("GET /v1/tasks/{gid}/likes", s.handleTaskLikes)
 	v1("POST /v1/tags", s.handleCreateTag)
 	v1("PATCH /v1/tasks/{gid}", s.handlePatchTask)
 	v1("DELETE /v1/tasks/{gid}", s.handleDeleteTask)
@@ -280,6 +287,7 @@ func (s *Server) Handler() http.Handler {
 	v1("POST /v1/tasks/{gid}/attachments", s.handleUpload)
 	v1("GET /v1/attachments/{gid}/file", s.handleAttachmentFile)
 	v1("DELETE /v1/attachments/{gid}", s.handleDeleteAttachment)
+	v1("GET /v1/stories/{gid}/reactions", s.handleStoryReactions)
 	v1("PATCH /v1/stories/{gid}", s.handlePatchStory)
 	v1("DELETE /v1/stories/{gid}", s.handleDeleteStory)
 	v1("POST /v1/tasks/{gid}/rel/{rel}", s.handleTaskRelation)
@@ -502,47 +510,11 @@ func (s *Server) getSidebar(ctx context.Context, ws string) (*Sidebar, error) {
 		out.Portfolios = projectRefs(ports)
 
 		// 팀별 프로젝트 조회: 100개 상한에 도달하면 남은 팀 호출을 조기 중단한다.
-		perTeam := make([][]aProject, len(teams))
-		teamCtx, cancelTeams := context.WithCancel(ctx)
-		defer cancelTeams()
-		var seenMu sync.Mutex
-		seenQuick := make(map[string]bool, 100)
-		sem := make(chan struct{}, 4)
-		fns := make([]func() error, len(teams))
-		for i, t := range teams {
-			fns[i] = func() error {
-				select {
-				case sem <- struct{}{}:
-					defer func() { <-sem }()
-				case <-teamCtx.Done():
-					return nil
-				}
-				if teamCtx.Err() != nil {
-					return nil
-				}
-				ps, terr := asana.GetAll[aProject](teamCtx, ac, "/teams/"+url.PathEscape(t.GID)+"/projects", url.Values{
-					"archived": {"false"}, "opt_fields": {"gid,name,color,icon"}}, 100)
-				if terr != nil {
-					if ctx.Err() == nil && teamCtx.Err() != nil {
-						return nil // 100개 상한 도달로 조기 중단됨
-					}
-					cancelTeams()
-					return terr
-				}
-				perTeam[i] = ps
-				seenMu.Lock()
-				for _, p := range ps {
-					seenQuick[p.GID] = true
-				}
-				reached := len(seenQuick) >= 100
-				seenMu.Unlock()
-				if reached {
-					cancelTeams()
-				}
-				return nil
-			}
-		}
-		if err := par(fns...); err != nil {
+		perTeam, teamsPartial, err := fetchSidebarTeamProjects(ctx, teams, func(c context.Context, teamGID string) ([]aProject, error) {
+			return asana.GetAll[aProject](c, ac, "/teams/"+url.PathEscape(teamGID)+"/projects", url.Values{
+				"archived": {"false"}, "opt_fields": {"gid,name,color,icon"}}, 100)
+		})
+		if err != nil {
 			return nil, false, err
 		}
 		seen := map[string]bool{}
@@ -559,8 +531,91 @@ func (s *Server) getSidebar(ctx context.Context, ws string) (*Sidebar, error) {
 				}
 			}
 		}
-		return out, !portsPartial.Load(), nil
+		return out, !portsPartial.Load() && !teamsPartial, nil
 	})
+}
+
+// fetchSidebarTeamProjects fetches projects per team with concurrency 4 and early-cancels remaining
+// teams once 100 unique projects are collected. Only context.Canceled caused by our own cancelTeams()
+// is ignored. If a real upstream error occurs after the 100-project cap is already reached, it returns
+// the collected projects with partial=true (skipping cache, matching portsPartial) instead of failing
+// the whole sidebar; if a real error occurs before the cap is reached, it fails with that error.
+func fetchSidebarTeamProjects(
+	ctx context.Context,
+	teams []aRef,
+	fetch func(ctx context.Context, teamGID string) ([]aProject, error),
+) ([][]aProject, bool, error) {
+	perTeam := make([][]aProject, len(teams))
+	if len(teams) == 0 {
+		return perTeam, false, nil
+	}
+	teamCtx, cancelTeams := context.WithCancel(ctx)
+	defer cancelTeams()
+	var (
+		seenMu     sync.Mutex
+		seenQuick  = make(map[string]bool, 100)
+		capReached atomic.Bool
+		partial    atomic.Bool
+		errOnce    sync.Once
+		firstErr   error
+	)
+	sem := make(chan struct{}, 4)
+	fns := make([]func() error, len(teams))
+	for i, t := range teams {
+		fns[i] = func() error {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-teamCtx.Done():
+				return nil
+			}
+			if teamCtx.Err() != nil {
+				return nil
+			}
+			ps, terr := fetch(teamCtx, t.GID)
+			if terr != nil {
+				// 우리가 일으킨 cancelTeams()로 인한 context.Canceled 만 무시한다.
+				if errors.Is(terr, context.Canceled) && ctx.Err() == nil && teamCtx.Err() != nil {
+					return nil
+				}
+				// 이미 100개 상한을 채운 뒤 다른 팀에서 실제 오류가 났다면 사이드바를 비우지 않고 부분 결과로 반환하되 캐시는 건너뛴다.
+				if capReached.Load() {
+					partial.Store(true)
+					log.Printf("asanad: sidebar team %s projects fetch failed after cap (skipping cache): %v", t.GID, terr)
+					return nil
+				}
+				errOnce.Do(func() {
+					firstErr = terr
+					cancelTeams()
+				})
+				return nil
+			}
+			perTeam[i] = ps
+			seenMu.Lock()
+			for _, p := range ps {
+				seenQuick[p.GID] = true
+			}
+			reached := len(seenQuick) >= 100
+			seenMu.Unlock()
+			if reached {
+				capReached.Store(true)
+				cancelTeams()
+			}
+			return nil
+		}
+	}
+	if err := par(fns...); err != nil {
+		return nil, false, err
+	}
+	if firstErr != nil {
+		if capReached.Load() {
+			partial.Store(true)
+			log.Printf("asanad: sidebar team projects partial failure after cap (skipping cache): %v", firstErr)
+			return perTeam, true, nil
+		}
+		return nil, false, firstErr
+	}
+	return perTeam, partial.Load(), nil
 }
 
 func (s *Server) userTaskListGID(ctx context.Context, ws string) (string, error) {
@@ -929,8 +984,10 @@ func (s *Server) invalidateMutation(taskGID string) {
 		s.task.Invalidate(taskGID)
 		s.counts.Invalidate(taskGID)
 		s.taskMeta.Invalidate(taskGID)
+		s.taskLikes.Invalidate(taskGID)
 	} else {
 		s.taskMeta.InvalidateAll()
+		s.taskLikes.InvalidateAll()
 	}
 	s.inbox.InvalidateAll()
 	s.assigned.InvalidateAll()
@@ -967,36 +1024,39 @@ func par(fns ...func() error) error {
 	return nil
 }
 
-// parCtx runs fns concurrently with panic recovery and cancels sibling contexts on the first error.
+// parCtx runs fns concurrently with panic recovery and cancels sibling contexts on the first error,
+// returning the first error that triggered cancellation rather than a sibling's context.Canceled.
 func parCtx(ctx context.Context, fns ...func(context.Context) error) error {
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	errs := make([]error, len(fns))
-	var wg sync.WaitGroup
-	for i, fn := range fns {
+	var (
+		errOnce sync.Once
+		first   error
+		wg      sync.WaitGroup
+	)
+	record := func(err error) {
+		errOnce.Do(func() {
+			first = err
+			cancel()
+		})
+	}
+	for _, fn := range fns {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer func() {
 				if r := recover(); r != nil {
 					log.Printf("asanad: parCtx panic: %v", r)
-					errs[i] = fmt.Errorf("internal panic: %v", r)
-					cancel()
+					record(fmt.Errorf("internal panic: %v", r))
 				}
 			}()
 			if err := fn(cctx); err != nil {
-				errs[i] = err
-				cancel()
+				record(err)
 			}
 		}()
 	}
 	wg.Wait()
-	for _, e := range errs {
-		if e != nil {
-			return e
-		}
-	}
-	return nil
+	return first
 }
 
 // ---- handlers ----
@@ -3704,9 +3764,13 @@ func (s *Server) handlePatchStory(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "nothing to change")
 		return
 	}
+	gid := r.PathValue("gid")
 	var st aStory
-	err := s.client().Put(r.Context(), "/stories/"+url.PathEscape(r.PathValue("gid")), url.Values{"opt_fields": {storyFields}}, payload, &st)
+	err := s.client().Put(r.Context(), "/stories/"+url.PathEscape(gid), url.Values{"opt_fields": {storyFields}}, payload, &st)
 	s.invalidateStory(r.URL.Query().Get("task"))
+	if body.Liked != nil {
+		s.storyReactions.Invalidate(gid + "|👍")
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -3714,9 +3778,102 @@ func (s *Server) handlePatchStory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, toStory(st))
 }
 
+// handleStoryReactions returns users who reacted with emoji_base on a story.
+// Upstream: GET /reactions?target={story_gid}&emoji_base={emoji}&opt_fields=emoji,user.gid,user.name.
+// Cached per (story_gid, emoji_base) for 60s with singleflight (?refresh=1 bypasses).
+func (s *Server) handleStoryReactions(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	emoji := r.URL.Query().Get("emoji_base")
+	if gid == "" || emoji == "" {
+		badRequest(w, "gid and emoji_base are required")
+		return
+	}
+	key := gid + "|" + emoji
+	if isRefresh(r) {
+		s.storyReactions.Invalidate(key)
+	}
+	users, err := s.storyReactions.Get(r.Context(), key, func(ctx context.Context) ([]UserRef, error) {
+		type aReaction struct {
+			Emoji string `json:"emoji"`
+			User  *aUser `json:"user"`
+		}
+		raw, err := asana.GetAll[aReaction](ctx, s.client(), "/reactions", url.Values{
+			"target":     {gid},
+			"emoji_base": {emoji},
+			"opt_fields": {"emoji,user.gid,user.name"},
+		}, 100)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]UserRef, 0, len(raw))
+		seen := make(map[string]struct{}, len(raw))
+		for _, item := range raw {
+			if item.User == nil || item.User.GID == "" {
+				continue
+			}
+			if _, dup := seen[item.User.GID]; dup {
+				continue
+			}
+			seen[item.User.GID] = struct{}{}
+			out = append(out, UserRef{GID: item.User.GID, Name: item.User.Name})
+		}
+		return out, nil
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"users": users})
+}
+
+// handleTaskLikes returns users who liked a task.
+// Upstream: GET /tasks/{gid}?opt_fields=likes.user.gid,likes.user.name.
+// Cached per task gid for 60s with singleflight (?refresh=1 bypasses).
+func (s *Server) handleTaskLikes(w http.ResponseWriter, r *http.Request) {
+	gid := r.PathValue("gid")
+	if gid == "" {
+		badRequest(w, "gid is required")
+		return
+	}
+	if isRefresh(r) {
+		s.taskLikes.Invalidate(gid)
+	}
+	users, err := s.taskLikes.Get(r.Context(), gid, func(ctx context.Context) ([]UserRef, error) {
+		var res struct {
+			Likes []struct {
+				User *aUser `json:"user"`
+			} `json:"likes"`
+		}
+		if err := s.client().Get(ctx, "/tasks/"+url.PathEscape(gid), url.Values{
+			"opt_fields": {"likes.user.gid,likes.user.name"},
+		}, &res); err != nil {
+			return nil, err
+		}
+		out := make([]UserRef, 0, len(res.Likes))
+		seen := make(map[string]struct{}, len(res.Likes))
+		for _, item := range res.Likes {
+			if item.User == nil || item.User.GID == "" {
+				continue
+			}
+			if _, dup := seen[item.User.GID]; dup {
+				continue
+			}
+			seen[item.User.GID] = struct{}{}
+			out = append(out, UserRef{GID: item.User.GID, Name: item.User.Name})
+		}
+		return out, nil
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"users": users})
+}
+
 func (s *Server) handleDeleteStory(w http.ResponseWriter, r *http.Request) {
 	_, err := s.client().Do(r.Context(), http.MethodDelete, "/stories/"+url.PathEscape(r.PathValue("gid")), nil, nil)
 	s.invalidateStory(r.URL.Query().Get("task"))
+	s.storyReactions.InvalidateAll()
 	if err != nil {
 		writeErr(w, err)
 		return

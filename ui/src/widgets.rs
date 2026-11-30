@@ -99,7 +99,7 @@ pub fn row_style(hover: Color, active: Option<Color>) -> impl Fn(&iced::Theme, b
 }
 
 pub fn icon_button<'a>(pal: Palette, icon: Icon, size: f32, box_size: f32, msg: Message) -> Element<'a, Message> {
-    button(container(icon.view(size, pal.icon)).center(Length::Fill))
+    button(container(icon.view_hover(size, pal.icon, pal.icon_hover)).center(Length::Fill))
         .on_press(msg)
         .padding(0)
         .width(Length::Fixed(box_size))
@@ -198,24 +198,206 @@ pub fn menu_style(pal: Palette) -> impl Fn(&iced::Theme) -> iced::widget::contai
     }
 }
 
-/// 아이콘 전용 버튼 접근성 툴팁.
-pub fn tip<'a>(pal: Palette, content: impl Into<Element<'a, Message>>, label: &'a str, pos: iced::widget::tooltip::Position) -> Element<'a, Message> {
+/// Asana 웹 실측 툴팁 스타일(라이트: #333333 / #f3f3f3 / r4 / 8×12; 다크: 미측정 기존 유지).
+pub fn tooltip_style(pal: Palette) -> impl Fn(&iced::Theme) -> iced::widget::container::Style {
+    move |_| iced::widget::container::Style {
+        background: Some(Background::Color(if pal.dark { Color::from_rgb8(0x2e, 0x2e, 0x30) } else { Color::from_rgb8(0x33, 0x33, 0x33) })),
+        border: Border {
+            radius: 4.0.into(),
+            width: if pal.dark { 1.0 } else { 0.0 },
+            color: if pal.dark { pal.border_hover } else { Color::TRANSPARENT },
+        },
+        shadow: Shadow { color: Color::from_rgba8(0, 0, 0, 0.22), offset: iced::Vector::new(0.0, 2.0), blur_radius: 10.0 },
+        ..Default::default()
+    }
+}
+
+fn tooltip_fg(_pal: Palette) -> Color {
+    Color::from_rgb8(0xf3, 0xf3, 0xf3)
+}
+
+fn tooltip_text<'a>(pal: Palette, label: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(label)
+        .size(12.0)
+        .line_height(iced::widget::text::LineHeight::Absolute(Pixels(18.0)))
+        .color(tooltip_fg(pal))
+        .font(theme::regular())
+        .wrapping(iced::widget::text::Wrapping::Word)
+}
+
+/// 아이콘·요소 호버 툴팁(Asana 웹 실측 스타일, 기본 지연 300ms).
+pub fn tip<'a>(
+    pal: Palette,
+    content: impl Into<Element<'a, Message>>,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    pos: iced::widget::tooltip::Position,
+) -> Element<'a, Message> {
+    tip_delay(pal, content, label, pos, 300)
+}
+
+pub fn tip_delay<'a>(
+    pal: Palette,
+    content: impl Into<Element<'a, Message>>,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    pos: iced::widget::tooltip::Position,
+    delay_ms: u64,
+) -> Element<'a, Message> {
     iced::widget::tooltip(
         content,
-        container(t(label, theme::ty::SMALL, pal.text, theme::regular()))
-            .padding([4, 8])
-            .style(menu_style(pal)),
+        container(tooltip_text(pal, label))
+            .max_width(174.0)
+            .padding([8, 12])
+            .style(tooltip_style(pal)),
         pos,
     )
     .gap(6.0)
-    .delay(std::time::Duration::from_millis(350))
+    .delay(std::time::Duration::from_millis(delay_ms))
     .into()
 }
 
-pub fn tip_top<'a>(pal: Palette, content: impl Into<Element<'a, Message>>, label: &'a str) -> Element<'a, Message> {
+pub fn tip_top<'a>(pal: Palette, content: impl Into<Element<'a, Message>>, label: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Message> {
     tip(pal, content, label, iced::widget::tooltip::Position::Top)
 }
 
-pub fn tip_bottom<'a>(pal: Palette, content: impl Into<Element<'a, Message>>, label: &'a str) -> Element<'a, Message> {
+pub fn tip_top_delay<'a>(
+    pal: Palette,
+    content: impl Into<Element<'a, Message>>,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    delay_ms: u64,
+) -> Element<'a, Message> {
+    tip_delay(pal, content, label, iced::widget::tooltip::Position::Top, delay_ms)
+}
+
+pub fn tip_bottom<'a>(pal: Palette, content: impl Into<Element<'a, Message>>, label: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Message> {
     tip(pal, content, label, iced::widget::tooltip::Position::Bottom)
 }
+
+pub fn tip_bottom_delay<'a>(
+    pal: Palette,
+    content: impl Into<Element<'a, Message>>,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    delay_ms: u64,
+) -> Element<'a, Message> {
+    tip_delay(pal, content, label, iced::widget::tooltip::Position::Bottom, delay_ms)
+}
+
+/// 단축키 키캡이 함께 표시되는 툴팁(Asana 웹 실측: #1e1e1e 바탕, 1px #a0a0a0 테두리, r4, 높이 16px, 좌우 4px, 간격 4px).
+pub fn tip_keys_delay<'a>(
+    pal: Palette,
+    content: impl Into<Element<'a, Message>>,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    keys: &'a [&'a str],
+    pos: iced::widget::tooltip::Position,
+    delay_ms: u64,
+) -> Element<'a, Message> {
+    let fg = tooltip_fg(pal);
+    let mut r = iced::widget::row![t(label, (12.0, 18.0), fg, theme::regular())]
+        .spacing(4)
+        .align_y(iced::Alignment::Center);
+    for k in keys {
+        r = r.push(
+            container(t(*k, (12.0, 14.0), fg, theme::medium()))
+                .padding([0, 4])
+                .height(Length::Fixed(16.0))
+                .center_y(Length::Fixed(16.0))
+                .style(move |_| iced::widget::container::Style {
+                    background: Some(Background::Color(Color::from_rgb8(0x1e, 0x1e, 0x1e))),
+                    border: Border { radius: 4.0.into(), width: 1.0, color: Color::from_rgb8(0xa0, 0xa0, 0xa0) },
+                    ..Default::default()
+                }),
+        );
+    }
+    iced::widget::tooltip(
+        content,
+        container(r).padding([8, 12]).style(tooltip_style(pal)),
+        pos,
+    )
+    .gap(6.0)
+    .delay(std::time::Duration::from_millis(delay_ms))
+    .into()
+}
+
+pub fn tip_keys<'a>(
+    pal: Palette,
+    content: impl Into<Element<'a, Message>>,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    keys: &'a [&'a str],
+    pos: iced::widget::tooltip::Position,
+) -> Element<'a, Message> {
+    tip_keys_delay(pal, content, label, keys, pos, 300)
+}
+
+pub fn tip_top_k<'a>(pal: Palette, content: impl Into<Element<'a, Message>>, label: impl iced::widget::text::IntoFragment<'a>, keys: &'a [&'a str]) -> Element<'a, Message> {
+    tip_keys(pal, content, label, keys, iced::widget::tooltip::Position::Top)
+}
+
+pub fn tip_top_k_delay<'a>(
+    pal: Palette,
+    content: impl Into<Element<'a, Message>>,
+    label: impl iced::widget::text::IntoFragment<'a>,
+    keys: &'a [&'a str],
+    delay_ms: u64,
+) -> Element<'a, Message> {
+    tip_keys_delay(pal, content, label, keys, iced::widget::tooltip::Position::Top, delay_ms)
+}
+
+pub fn tip_bottom_k<'a>(pal: Palette, content: impl Into<Element<'a, Message>>, label: impl iced::widget::text::IntoFragment<'a>, keys: &'a [&'a str]) -> Element<'a, Message> {
+    tip_keys(pal, content, label, keys, iced::widget::tooltip::Position::Bottom)
+}
+
+/// 텍스트가 말줄임(`max_chars` 초과)된 경우에만 호버 시 전체 텍스트를 툴팁으로 표시한다.
+pub fn tip_if_truncated<'a>(
+    pal: Palette,
+    content: impl Into<Element<'a, Message>>,
+    full: impl Into<String>,
+    max_chars: usize,
+    pos: iced::widget::tooltip::Position,
+) -> Element<'a, Message> {
+    tip_if_truncated_delay(pal, content, full, max_chars, pos, 300)
+}
+
+/// 텍스트가 말줄임(`max_chars` 초과)된 경우에만 지정 지연(ms) 후 전체 텍스트를 툴팁으로 표시한다.
+pub fn tip_if_truncated_delay<'a>(
+    pal: Palette,
+    content: impl Into<Element<'a, Message>>,
+    full: impl Into<String>,
+    max_chars: usize,
+    pos: iced::widget::tooltip::Position,
+    delay_ms: u64,
+) -> Element<'a, Message> {
+    let full = full.into();
+    if full.chars().count() > max_chars {
+        tip_delay(pal, content, full, pos, delay_ms)
+    } else {
+        content.into()
+    }
+}
+
+/// 반응·좋아요 사용자 목록을 자연스럽게 나열한다(본인 우선: "You"/"나").
+pub fn format_user_list(users: &[crate::ipc::UserRef], me_gid: &str, ko: bool) -> Option<String> {
+    let mut names: Vec<String> = Vec::with_capacity(users.len());
+    let mut has_me = false;
+    for u in users {
+        if !me_gid.is_empty() && u.gid == me_gid {
+            has_me = true;
+        } else if !u.name.is_empty() {
+            names.push(u.name.clone());
+        }
+    }
+    if has_me {
+        names.insert(0, if ko { "나".into() } else { "You".into() });
+    }
+    if names.is_empty() {
+        return None;
+    }
+    Some(match names.as_slice() {
+        [a] => a.clone(),
+        [a, b] => if ko { format!("{a}, {b}") } else { format!("{a} and {b}") },
+        [a, b, c] => if ko { format!("{a}, {b}, {c}") } else { format!("{a}, {b}, and {c}") },
+        _ => {
+            let rest = names.len() - 2;
+            if ko { format!("{}, {} 외 {rest}명", names[0], names[1]) } else { format!("{}, {}, and {rest} others", names[0], names[1]) }
+        }
+    })
+}
+

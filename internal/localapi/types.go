@@ -137,6 +137,7 @@ type Membership struct {
 type CustomField struct {
 	GID             string       `json:"gid"`
 	Name            string       `json:"name"`
+	Description     string       `json:"description,omitempty"`
 	Type            string       `json:"type"`
 	DisplayValue    *string      `json:"display_value"`
 	EnumColor       *string      `json:"enum_color"`
@@ -470,6 +471,7 @@ type aEnumOption struct {
 type aCustomField struct {
 	GID          string        `json:"gid"`
 	Name         string        `json:"name"`
+	Description  string        `json:"description"`
 	Type         string        `json:"type"`
 	DisplayValue *string       `json:"display_value"`
 	EnumValue    *aEnumOption  `json:"enum_value"`
@@ -586,7 +588,7 @@ func toCustomField(c aCustomField) CustomField {
 		en = *c.Enabled
 	}
 	cf := CustomField{
-		GID: c.GID, Name: c.Name, Type: c.Type, DisplayValue: c.DisplayValue,
+		GID: c.GID, Name: c.Name, Description: c.Description, Type: c.Type, DisplayValue: c.DisplayValue,
 		NumberValue: c.NumberValue, TextValue: c.TextValue, Enabled: en,
 	}
 	if c.EnumValue != nil {

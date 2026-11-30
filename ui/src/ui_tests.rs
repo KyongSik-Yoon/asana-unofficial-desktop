@@ -3396,7 +3396,88 @@ fn table_column_resize_drag_clamp_reset_and_renders() {
     let _ = sim(&app);
 }
 
+#[test]
+fn hover_pane_project_remove_grip_and_absolute_time() {
+    let mut app = fixture();
+    // 1. 태스크 패널 프로젝트 행 호버 시 unhover 레이스 없이 상태가 유지되고 렌더링된다
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let _ = app.update(Message::PaneProjHover(Some("p1".into())));
+    assert_eq!(app.pane_proj_hover.as_deref(), Some("p1"));
+    let _ = app.update(Message::PaneProjHover(Some("p2".into())));
+    let _ = app.update(Message::PaneProjUnhover("p1".into()));
+    assert_eq!(app.pane_proj_hover.as_deref(), Some("p2"));
+    let _ = sim(&app);
+    let _ = app.update(Message::PaneProjUnhover("p2".into()));
+    assert_eq!(app.pane_proj_hover, None);
 
+    // 2. 리사이즈 경계선 호버 상태 전환
+    let _ = app.update(Message::GripHover(Some(crate::shell::Divider::Sidebar)));
+    assert_eq!(app.grip_hover, Some(crate::shell::Divider::Sidebar));
+    let _ = app.update(Message::GripHover(Some(crate::shell::Divider::Pane)));
+    let _ = app.update(Message::GripUnhover(crate::shell::Divider::Sidebar));
+    assert_eq!(app.grip_hover, Some(crate::shell::Divider::Pane));
+    let _ = app.update(Message::GripUnhover(crate::shell::Divider::Pane));
+    assert_eq!(app.grip_hover, None);
 
+    // 3. 댓글 절대 시각 포맷
+    let en = crate::dates::absolute_time("2026-11-27T08:18:00Z", crate::i18n::Lang::En);
+    assert!(en.contains("2026 at "), "got {en}");
+    let ko = crate::dates::absolute_time("2026-11-27T08:18:00Z", crate::i18n::Lang::Ko);
+    assert!(ko.contains("2026년"), "got {ko}");
 
+    // 4. 목록에서 Tab+U 는 행 섹션 이동 메뉴를 열고, PaneMoveSection 이 메뉴를 닫는다
+    let _ = app.update(Message::ClosePane);
+    let _ = app.update(Message::Select("t1".into()));
+    let _ = app.update(Message::TabKey(true));
+    let _ = app.update(Message::Key(iced::keyboard::Key::Character("u".into()), iced::keyboard::Modifiers::empty(), false));
+    let _ = app.update(Message::TabKey(false));
+    assert_eq!(app.row_section_menu.as_deref(), Some("t1"));
+    let _ = sim(&app);
+    let _ = app.update(Message::PaneMoveSection("t1".into(), "s2".into()));
+    assert_eq!(app.row_section_menu, None);
+
+    // 5. 반응 알약 호버 조회 결과 저장, 캐시가 있어도 재호버 시 재조회(로딩 중 중복 방지·기존 값 유지)
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let _ = app.update(Message::ReactionUsersLoaded(
+        "st1".into(),
+        "👍".into(),
+        Ok(vec![
+            crate::ipc::UserRef { gid: "u1".into(), name: "Me".into(), photo: None },
+            crate::ipc::UserRef { gid: "u2".into(), name: "Bob".into(), photo: None },
+        ]),
+    ));
+    let rx_key = ("st1".into(), "👍".into());
+    assert_eq!(app.reaction_users.get(&rx_key).map(Vec::len), Some(2));
+    let t_re = app.update(Message::ReactionHover("st1".into(), "👍".into()));
+    assert!(t_re.units() > 0, "cached ReactionHover should re-fetch from daemon");
+    assert!(app.reaction_loading.contains(&rx_key));
+    assert_eq!(app.reaction_users.get(&rx_key).map(Vec::len), Some(2), "existing cached value stays while loading");
+    let t_dup = app.update(Message::ReactionHover("st1".into(), "👍".into()));
+    assert_eq!(t_dup.units(), 0, "in-flight ReactionHover should not duplicate");
+    let _ = app.update(Message::ReactionUsersLoaded("st1".into(), "👍".into(), Ok(vec![
+        crate::ipc::UserRef { gid: "u1".into(), name: "Me".into(), photo: None },
+    ])));
+    assert!(!app.reaction_loading.contains(&rx_key));
+    assert_eq!(app.reaction_users.get(&rx_key).map(Vec::len), Some(1));
+    let _ = sim(&app);
+
+    // 6. 보드 카드 좋아요 사용자 지연 조회 저장, 캐시가 있어도 재조회(로딩 중 중복 방지) 및 LikeTask 시 무효화
+    let users = vec![
+        crate::ipc::UserRef { gid: "u1".into(), name: "Alex".into(), photo: None },
+        crate::ipc::UserRef { gid: "u2".into(), name: "Bob".into(), photo: None },
+    ];
+    assert_eq!(crate::widgets::format_user_list(&users, "u1", false).as_deref(), Some("You and Bob"));
+    assert_eq!(crate::widgets::format_user_list(&users, "u1", true).as_deref(), Some("나, Bob"));
+    let _ = app.update(Message::TaskLikesLoaded("t1".into(), Ok(users)));
+    assert_eq!(app.task_likes.get("t1").map(Vec::len), Some(2));
+    let t_re = app.update(Message::TaskLikesHover("t1".into()));
+    assert!(t_re.units() > 0, "cached TaskLikesHover should re-fetch from daemon");
+    assert!(app.task_likes_loading.contains("t1"));
+    assert_eq!(app.task_likes.get("t1").map(Vec::len), Some(2), "existing cached likes stay while loading");
+    let t_dup = app.update(Message::TaskLikesHover("t1".into()));
+    assert_eq!(t_dup.units(), 0, "in-flight TaskLikesHover should not duplicate");
+    let _ = app.update(Message::LikeTask("t1".into()));
+    assert!(!app.task_likes.contains_key("t1"));
+    assert!(!app.task_likes_loading.contains("t1"));
+}
 
