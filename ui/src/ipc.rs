@@ -677,6 +677,16 @@ pub struct Notification {
     #[serde(default)]
     pub story_gid: Option<String>,
     #[serde(default)]
+    pub story_comment_gid: Option<String>,
+    #[serde(default)]
+    pub story_anchor_gid: Option<String>,
+    #[serde(default)]
+    pub story_target_gid: Option<String>,
+    #[serde(default)]
+    pub story_target_text: String,
+    #[serde(default)]
+    pub story_target_html_text: String,
+    #[serde(default)]
     pub story_text: String,
     #[serde(default)]
     pub story_html_text: String,

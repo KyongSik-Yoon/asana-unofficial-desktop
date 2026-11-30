@@ -40,13 +40,15 @@ pub struct View {
     pub menu: Option<Menu>,
 }
 
-/// 화면 카드 한 장: 같은 작업의 알림 여러 개(혹은 같은 프로젝트 added_to_project 연속 알림)를 하나로 묶는다.
+/// 화면 카드 한 장: 스레드(대댓글 묶음)·개별 댓글·반응 알림·같은 프로젝트 added_to_project 번들을 표현한다.
 pub struct InboxCard<'a> {
     pub head: &'a Notification,
     pub count: usize,
     pub unread_count: usize,
     /// 같은 프로젝트에 여러 작업이 연속 추가된 경우("added_to_project") 묶인 알림들
     pub bundle: Vec<&'a Notification>,
+    /// 같은 댓글 스레드(anchor_gid == 부모 comment_gid)에 속한 알림들(최신순)
+    pub thread: Vec<&'a Notification>,
 }
 
 pub fn is_mention(n: &Notification, me: &str) -> bool {
@@ -88,8 +90,10 @@ pub fn visible_local<'a>(v: &View, items: &'a [Notification], me: &str, local: &
 }
 
 /// 웹과 같은 카드 그룹화:
-/// 1) 같은 작업(work_objects[0].gid)의 알림은 대표 1장에 count/unread_count 를 누적
-/// 2) 같은 날짜·같은 프로젝트의 `added_to_project` 연속 알림은 멀티 태스크 번들 카드로 묶음
+/// 1) 댓글(`comment_added`)은 스레드(anchor_gid/comment_gid) 또는 개별 댓글(story_gid) 단위로 별도 카드
+/// 2) 반응 알림(`story_reaction_added`)은 개별 카드
+/// 3) 같은 날짜·같은 프로젝트의 `added_to_project` 연속 알림은 멀티 태스크 번들 카드로 묶음
+/// 4) 그 외 알림(또는 story/comment 식별자가 없는 레거시 알림)은 작업 단위로 묶음
 pub fn visible_cards<'a>(v: &View, items: &'a [Notification], me: &str, local: &crate::localstore::Local) -> Vec<InboxCard<'a>> {
     let filtered: Vec<&Notification> = items
         .iter()
@@ -102,14 +106,37 @@ pub fn visible_cards<'a>(v: &View, items: &'a [Notification], me: &str, local: &
         .filter(|n| v.filters.iter().all(|f| passes(f, n, me)))
         .collect();
 
-    let mut by_task: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut by_key: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut cards: Vec<InboxCard<'a>> = Vec::new();
     for n in filtered {
         if let Some(o) = n.work_objects.first() {
-            if let Some(&idx) = by_task.get(&o.gid) {
+            let task_gid = o.gid.as_str();
+            let (key, is_thread) = if n.story_resource_subtype == "comment_added" {
+                let anchor = n.story_anchor_gid.as_deref().filter(|s| !s.is_empty() && *s != task_gid);
+                let comment_gid = n.story_comment_gid.as_deref().filter(|s| !s.is_empty());
+                let story_gid = n.story_gid.as_deref().filter(|s| !s.is_empty());
+                if let Some(a) = anchor {
+                    (format!("thread:{task_gid}:{a}"), true)
+                } else if let Some(cg) = comment_gid {
+                    (format!("thread:{task_gid}:{cg}"), true)
+                } else if let Some(sg) = story_gid {
+                    (format!("comment:{task_gid}:{sg}"), false)
+                } else {
+                    (format!("task:{task_gid}"), false)
+                }
+            } else if n.story_resource_subtype == "story_reaction_added" {
+                (format!("react:{}", n.gid), false)
+            } else {
+                (format!("task:{task_gid}"), false)
+            };
+
+            if let Some(&idx) = by_key.get(&key) {
                 cards[idx].count += 1;
                 if !n.is_read {
                     cards[idx].unread_count += 1;
+                }
+                if is_thread {
+                    cards[idx].thread.push(n);
                 }
                 continue;
             }
@@ -126,16 +153,25 @@ pub fn visible_cards<'a>(v: &View, items: &'a [Notification], me: &str, local: &
                 if !n.is_read {
                     last.unread_count += 1;
                 }
-                by_task.insert(o.gid.clone(), cards.len() - 1);
+                by_key.insert(key, cards.len() - 1);
                 continue;
             }
-            by_task.insert(o.gid.clone(), cards.len());
+            by_key.insert(key, cards.len());
+            cards.push(InboxCard {
+                head: n,
+                count: 1,
+                unread_count: usize::from(!n.is_read),
+                bundle: vec![n],
+                thread: if is_thread { vec![n] } else { Vec::new() },
+            });
+            continue;
         }
         cards.push(InboxCard {
             head: n,
             count: 1,
             unread_count: usize::from(!n.is_read),
             bundle: vec![n],
+            thread: Vec::new(),
         });
     }
     if v.oldest {
@@ -346,5 +382,37 @@ mod tests {
         let mut x = n("1", "A", "comment_added", "u1", false);
         x.story_html_text = r#"<body><a data-asana-gid="me" data-asana-type="user">@Me</a> hi</body>"#.into();
         assert!(is_mention(&x, "me"));
+    }
+
+    #[test]
+    fn groups_comment_threads_and_reactions_into_separate_cards() {
+        let mut parent = n("c1", "A", "comment_added", "u1", true);
+        parent.story_gid = Some("s1".into());
+        parent.story_comment_gid = Some("cm1".into());
+        parent.story_anchor_gid = Some("A".into());
+
+        let mut reply = n("c2", "A", "comment_added", "u2", false);
+        reply.story_gid = Some("s2".into());
+        reply.story_comment_gid = Some("cm2".into());
+        reply.story_anchor_gid = Some("cm1".into());
+
+        let mut other_comment = n("c3", "A", "comment_added", "u3", false);
+        other_comment.story_gid = Some("s3".into());
+        other_comment.story_comment_gid = Some("cm3".into());
+        other_comment.story_anchor_gid = Some("A".into());
+
+        let mut reaction = n("r1", "A", "story_reaction_added", "u2", false);
+        reaction.story_gid = Some("sr1".into());
+
+        // 최신순 입력: reaction, other_comment, reply, parent
+        let items = vec![reaction, other_comment, reply, parent];
+        let cards = visible_cards(&View::default(), &items, "me", &crate::localstore::Local::default());
+        assert_eq!(cards.len(), 3, "same task splits into reaction + standalone comment + thread card");
+        assert_eq!(cards[0].head.gid, "r1");
+        assert_eq!(cards[1].head.gid, "c3");
+        assert_eq!(cards[2].head.gid, "c2");
+        assert_eq!(cards[2].thread.len(), 2, "thread card keeps reply + parent");
+        assert_eq!(cards[2].thread[0].gid, "c2");
+        assert_eq!(cards[2].thread[1].gid, "c1");
     }
 }

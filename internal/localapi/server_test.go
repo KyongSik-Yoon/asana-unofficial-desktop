@@ -3563,6 +3563,62 @@ func TestStoryReactionsCacheAndInvalidation(t *testing.T) {
 	}
 }
 
+func TestInboxReactionTargetEnrichmentAndCache(t *testing.T) {
+	var storyHits atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/users/me/notifications":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{
+					"gid": "n1", "created_at": "2026-11-30T10:00:00Z", "is_read": false,
+					"created_by":             map[string]any{"gid": "u2", "name": "Bob"},
+					"story_resource_subtype": "story_reaction_added",
+					"story":                  map[string]any{"gid": "st_target", "text": "", "html_text": ""},
+					"work_objects":           []map[string]any{{"gid": "t1", "name": "Task 1", "resource_type": "task"}},
+				},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/tasks/t1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"gid": "t1", "name": "Task 1"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/stories/st_target":
+			storyHits.Add(1)
+			if r.URL.Query().Get("opt_fields") == "" {
+				http.Error(w, "missing opt_fields", 400)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"gid": "st_target", "text": "Quoted original comment", "num_likes": 2, "liked": true,
+				"reaction_summary": []map[string]any{{"emoji_base": "👍", "count": 2, "reacted": true}},
+			}})
+		default:
+			http.Error(w, "not found", 404)
+		}
+	}))
+	defer up.Close()
+
+	srv := New(asana.NewWithBase("test-tok", up.URL), "ws1")
+	api := httptest.NewServer(srv.Handler())
+	defer api.Close()
+
+	var res struct {
+		Notifications []Notification `json:"notifications"`
+	}
+	if code := getJSON(t, api.URL+"/v1/inbox?workspace=ws1", &res); code != http.StatusOK || len(res.Notifications) != 1 {
+		t.Fatalf("first inbox: code=%d notifs=%+v", code, res.Notifications)
+	}
+	n := res.Notifications[0]
+	if n.StoryTargetText != "Quoted original comment" || n.StoryNumLikes != 2 || !n.StoryLiked {
+		t.Fatalf("reaction target enrichment mismatch: %+v", n)
+	}
+	// inbox refresh 시에도 storyMeta TTL 캐시가 히트하여 /stories/st_target 업스트림 재호출을 막는다
+	res.Notifications = nil
+	if code := getJSON(t, api.URL+"/v1/inbox?workspace=ws1&refresh=1", &res); code != http.StatusOK || len(res.Notifications) != 1 {
+		t.Fatalf("refresh inbox: code=%d", code)
+	}
+	if storyHits.Load() != 1 {
+		t.Fatalf("expected 1 storyMeta upstream hit, got %d", storyHits.Load())
+	}
+}
+
 func TestTaskLikesCacheAndInvalidation(t *testing.T) {
 	var hits atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

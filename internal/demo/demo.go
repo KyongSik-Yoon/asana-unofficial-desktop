@@ -258,6 +258,39 @@ func New() *Server {
 		note("n3", "t5", "u5", "comment_added", "I added last quarter's numbers to the brief.", true, -1),
 		note("n4", "t14", "u4", "marked_complete", "completed this task", true, -2),
 	}
+	// 데모 수신함: 스레드(부모+답글), 반응 알림(story_reaction_added), 규칙 알림(created_by=nil) 포함
+	if st, ok := s.notifs[0]["story"].(obj); ok {
+		st["comment_gid"] = "cm2"
+		st["anchor_gid"] = "t1"
+		st["num_likes"] = 1
+		st["liked"] = true
+	}
+	replyNotif := note("n1r", "t1", "u2", "comment_added", "Agreed, the darker button reads much better on light surfaces.", false, 0)
+	if st, ok := replyNotif["story"].(obj); ok {
+		st["comment_gid"] = "cm2r"
+		st["anchor_gid"] = "cm2"
+	}
+	reactNotif := obj{
+		"gid": "n5", "created_at": s.ts(0), "is_read": false, "created_by": s.users["u2"],
+		"story": obj{
+			"gid": "ns_react", "text": "", "html_text": "",
+			"story": obj{
+				"gid": "st3", "text": "Pushed a new version with the darker button 👍",
+				"html_text": "<body>Pushed a new version with the darker button 👍</body>",
+				"num_likes": 1, "liked": false,
+				"reaction_summary": []obj{{"emoji_base": "👍", "count": 1, "reacted": false}},
+			},
+		},
+		"story_resource_subtype": "story_reaction_added",
+		"work_objects":           []obj{{"gid": "t1", "name": s.tasks["t1"]["name"], "resource_type": "task", "projects": s.tasks["t1"]["projects"]}},
+	}
+	ruleNotif := obj{
+		"gid": "n6", "created_at": s.ts(0), "is_read": true, "created_by": nil,
+		"story":                  obj{"gid": "ns_rule", "text": "changed Priority to High", "html_text": "<body>changed Priority to High</body>"},
+		"story_resource_subtype": "enum_custom_field_changed",
+		"work_objects":           []obj{{"gid": "t1", "name": s.tasks["t1"]["name"], "resource_type": "task", "projects": s.tasks["t1"]["projects"]}},
+	}
+	s.notifs = append([]obj{replyNotif, reactNotif, ruleNotif}, s.notifs...)
 	return s
 }
 

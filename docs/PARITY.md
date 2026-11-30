@@ -127,10 +127,12 @@ UI 버튼을 눌러 보는 클릭 검증은 아직 하지 않았다(캡처 순�
 - **API 확인(읽기 라이브 확인 2026-11-30, 쓰기 미지원은 문서 확인만)**:
   - `GET /reactions?target=<story_gid>&emoji_base=<emoji>`: 읽기 라이브 확인(`200`, `users[].gid`·`name` 반환, `opt_fields=emoji,user.gid,user.name`, 페이지네이션) → 데몬 `GET /v1/stories/{gid}/reactions` + 60초 TTL 캐시·singleflight + `liked` 변경 시 무효화로 구현.
   - `GET /tasks/{gid}?opt_fields=likes.user.gid,likes.user.name`: 데몬 `GET /v1/tasks/{gid}/likes` + 60초 TTL 캐시·singleflight + 작업 변경 시 무효화로 구현(보드 카드 좋아요 수 호버 지연 조회).
+  - 수신함 반응 알림(`story_reaction_added`): `notifFields` 에 `story.story.*` 추가 + 비어 있으면 `GET /stories/{gid}` (`storyMeta` 10분 TTL 캐시, `opt_fields` 필수)로 대상 댓글 인용·반응 보강(실계정 검증 예정).
+  - 수신함 규칙 알림: 공개 REST API 의 `Story`/`Notification` 스키마에 규칙 이름 필드가 없어 `created_by == null` 일 때 `⚡` 아이콘 + `"Asana"` 표시로 맞춤.
   - 임의 이모지 반응 쓰기(`👀`·`🙌` 등): 공식 API 문서상 쓰기 엔드포인트 없음(읽기 전용 `GET /reactions` 만 존재, `👍` 만 `PUT /stories/{gid}` `liked`) → 기존 브라우저 폴백 유지.
   - 담당자 프로필 카드: `GET /users/{gid}`(`name`, `email`, `photo`) 는 기존 `handleUserProfile` 에 있으나, "Collaborating with you on N projects" 를 싸게 얻는 단일 API 없음 → 호버 카드 미구현.
   - 섹션 이동(`⇅` / `Tab U`): 기존 `POST /v1/tasks/{gid}/move` 재사용(새 API 불필요).
-- **미측정**: 다크 테마 툴팁 색, 태그 칩, 수신함 안 읽음 점, 정렬/그룹 `×`.
-- **앱에 없어 미반영**: 상단바/레일 `Invite`, `Work with Dash`(`Tab J`), 목록 검색 단축키 `Ctrl Shift G` 키캡, 하위작업 `"Filter / Sort"`, 수신함 카드 호버 `⋯`·반응 바, 보드 카드 담당자 아바타 프로필 호버 카드, 툴팁 작은 삼각 caret(iced 기본 `tooltip` 위젯 한계).
+- **미측정**: 다크 테마 툴팁 색, 태그 칩, 수신함 안 읽음 점, 정렬/그룹 `×`, 홈 `My month` 달력 월 기준(추정), 홈 협업자 수 정의(공식 근거 없어 기존 유지).
+- **앱에 없어 미반영**: 상단바/레일 `Invite`, `Work with Dash`(`Tab J`), 목록 검색 단축키 `Ctrl Shift G` 키캡, 하위작업 `"Filter / Sort"`(패널 하위작업 정렬 아이콘은 추가, `"Add subtask"` 생성 전 날짜·담당자 피커는 미구현), 수신함 카드 호버 `⋯`·반응 바, 보드 카드 담당자 아바타 프로필 호버 카드, 툴팁 작은 삼각 caret(iced 기본 `tooltip` 위젯 한계).
 - **웹 근거 없음(앱 고유 유지)**: 탭 바 닫기(`Ctrl W`)·새 탭(`Ctrl T`)·잘린 탭 제목 툴팁, 리사이즈 경계선 호버 강조, 이 PC 즐겨찾기.
 

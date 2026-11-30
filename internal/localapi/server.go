@@ -52,8 +52,11 @@ const (
 		"comment_gid,anchor_gid," +
 		"reaction_summary.emoji_base,reaction_summary.count,reaction_summary.reacted"
 	notifFields = "created_at,is_read,created_by.gid,created_by.name,created_by.photo.image_60x60,story.gid," +
+		"story.comment_gid,story.anchor_gid," +
 		"story.text,story.html_text,story.num_likes,story.liked," +
 		"story.reaction_summary.emoji_base,story.reaction_summary.count,story.reaction_summary.reacted," +
+		"story.story.gid,story.story.text,story.story.html_text,story.story.num_likes,story.story.liked," +
+		"story.story.reaction_summary.emoji_base,story.story.reaction_summary.count,story.story.reaction_summary.reacted," +
 		"story_resource_subtype,work_objects.gid,work_objects.name,work_objects.resource_type," +
 		"work_objects.projects.name,work_objects.projects.color,work_objects.projects.icon"
 
@@ -118,6 +121,7 @@ type Server struct {
 	search           *ttlMap[[]TaskRow]
 	// taskMeta: 수신함 카드 위 프로젝트·상태·완료 정보(알림은 work_objects 상세를 비워 준다)
 	taskMeta       *ttlMap[inboxTaskMeta]
+	storyMeta      *ttlMap[Story]
 	storyReactions *ttlMap[[]UserRef]
 	taskLikes      *ttlMap[[]UserRef]
 	// counts: 목록 행의 댓글·첨부·미완료 하위 작업 수·커버 이미지(작업별 10분 캐시)
@@ -179,6 +183,7 @@ func (s *Server) invalidateAllCaches() {
 	s.assigned.InvalidateAll()
 	s.search.InvalidateAll()
 	s.taskMeta.InvalidateAll()
+	s.storyMeta.InvalidateAll()
 	s.storyReactions.InvalidateAll()
 	s.taskLikes.InvalidateAll()
 	s.counts.InvalidateAll()
@@ -221,6 +226,7 @@ func New(ac *asana.Client, workspaceGID string) *Server {
 		assigned:         newTTLMap[[]TaskRow](60*time.Second, 64),
 		search:           newTTLMap[[]TaskRow](30*time.Second, 256),
 		taskMeta:         newTTLMap[inboxTaskMeta](10*time.Minute, 2048),
+		storyMeta:        newTTLMap[Story](10*time.Minute, 512),
 		storyReactions:   newTTLMap[[]UserRef](60*time.Second, 256),
 		taskLikes:        newTTLMap[[]UserRef](60*time.Second, 256),
 		counts:           newTTLMap[Counts](10*time.Minute, 2048),
@@ -903,7 +909,84 @@ func (s *Server) fetchInbox(ctx context.Context, ws string) ([]Notification, boo
 		out = append(out, toNotification(n))
 	}
 	partial := s.fillInboxTaskMeta(ctx, raw, out)
+	if s.fillInboxReactionTargets(ctx, out) {
+		partial = true
+	}
 	return out, partial, nil
+}
+
+// fillInboxReactionTargets enriches story_reaction_added notifications whose target comment text
+// was not inlined by Asana via GET /stories/{gid} (10-minute TTL cache, bounded concurrency 6).
+func (s *Server) fillInboxReactionTargets(ctx context.Context, out []Notification) bool {
+	ac := s.client()
+	need := map[string][]int{}
+	for i := range out {
+		n := &out[i]
+		if n.StoryResourceSubtype != "story_reaction_added" || n.StoryTargetText != "" || n.StoryText != "" {
+			continue
+		}
+		targetGID := ""
+		if n.StoryTargetGID != nil && *n.StoryTargetGID != "" {
+			targetGID = *n.StoryTargetGID
+		} else if n.StoryGID != nil && *n.StoryGID != "" {
+			targetGID = *n.StoryGID
+		}
+		if targetGID == "" {
+			continue
+		}
+		need[targetGID] = append(need[targetGID], i)
+	}
+	if len(need) == 0 {
+		return false
+	}
+	var mu sync.Mutex
+	var partial atomic.Bool
+	sem := make(chan struct{}, 6)
+	var fns []func() error
+	for g, idxs := range need {
+		fns = append(fns, func() error {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				partial.Store(true)
+				return nil
+			}
+			st, err := s.storyMeta.Get(ctx, g, func(ctx context.Context) (Story, error) {
+				var raw aStory
+				q := url.Values{"opt_fields": {"gid,text,html_text,num_likes,liked,reaction_summary.emoji_base,reaction_summary.count,reaction_summary.reacted"}}
+				if err := ac.Get(ctx, "/stories/"+url.PathEscape(g), q, &raw); err != nil {
+					return Story{}, err
+				}
+				return toStory(raw), nil
+			})
+			if err != nil {
+				if !isPlanPermOrNotFound(err) {
+					partial.Store(true)
+				}
+				return nil
+			}
+			mu.Lock()
+			for _, idx := range idxs {
+				n := &out[idx]
+				gidCopy := g
+				n.StoryTargetGID = &gidCopy
+				n.StoryTargetText = st.Text
+				n.StoryTargetHTMLText = st.HTMLText
+				if n.StoryNumLikes == 0 && len(n.StoryReactions) == 0 {
+					n.StoryNumLikes = st.NumLikes
+					n.StoryLiked = st.Liked
+					if len(st.ReactionSummary) > 0 {
+						n.StoryReactions = append([]Reaction{}, st.ReactionSummary...)
+					}
+				}
+			}
+			mu.Unlock()
+			return nil
+		})
+	}
+	_ = par(fns...)
+	return partial.Load()
 }
 
 // fillInboxTaskMeta enriches task notifications with project, completed, resource_subtype and custom_status:
@@ -3722,6 +3805,7 @@ func (s *Server) invalidateStory(taskGID string) {
 		s.task.InvalidateAll()
 		s.counts.InvalidateAll()
 	}
+	s.storyMeta.InvalidateAll()
 	s.inbox.InvalidateAll()
 }
 
