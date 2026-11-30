@@ -307,10 +307,47 @@ pub fn to_notes_html(text: &str, mentions: &[(String, String)]) -> Option<String
     Some(html.replace("<h3>", "<h2>").replace("</h3>", "</h2>").replace("<mark>", "").replace("</mark>", ""))
 }
 
+fn close_lists(out: &mut String, stack: &mut Vec<&'static str>, target_len: usize) {
+    while stack.len() > target_len {
+        let tag = stack.pop().unwrap();
+        out.push_str("</li></");
+        out.push_str(tag);
+        out.push('>');
+    }
+}
+
+fn parse_list_line(line: &str) -> Option<(&'static str, usize, &str)> {
+    let mut spaces = 0usize;
+    let mut byte_idx = 0usize;
+    for (idx, ch) in line.char_indices() {
+        match ch {
+            ' ' => spaces += 1,
+            '\t' => spaces += 2,
+            _ => {
+                byte_idx = idx;
+                break;
+            }
+        }
+        byte_idx = idx + ch.len_utf8();
+    }
+    let rest = &line[byte_idx..];
+    let level = spaces / 2;
+    if let Some(c) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("• ")) {
+        return Some(("ul", level, c));
+    }
+    if let Some((n, c)) = rest.split_once(". ")
+        && !n.is_empty()
+        && n.chars().all(|ch| ch.is_ascii_digit())
+    {
+        return Some(("ol", level, c));
+    }
+    None
+}
+
 fn to_html_inner(text: &str, force: bool) -> Option<String> {
     let mut changed = force;
     let mut out = String::from("<body>");
-    let mut list: Option<&str> = None;
+    let mut list_stack: Vec<&'static str> = Vec::new();
     let lines: Vec<&str> = text.trim_end().lines().collect();
     let mut pre: Option<Vec<&str>> = None;
     for (i, line) in lines.iter().enumerate() {
@@ -318,9 +355,7 @@ fn to_html_inner(text: &str, force: bool) -> Option<String> {
         if is_code_fence(line, pre.is_some()) {
             match pre.take() {
                 Some(body) => {
-                    if let Some(l) = list.take() {
-                        out.push_str(&format!("</{l}>"));
-                    }
+                    close_lists(&mut out, &mut list_stack, 0);
                     out.push_str(&format!("<pre>{}</pre>", esc(&body.join("\n"))));
                     changed = true;
                 }
@@ -334,44 +369,40 @@ fn to_html_inner(text: &str, force: bool) -> Option<String> {
         }
         let block = [("### ", "h3"), ("## ", "h2"), ("# ", "h1"), ("> ", "blockquote")].iter().find_map(|(p, tag)| line.strip_prefix(p).map(|c| (*tag, c)));
         if let Some((tag, content)) = block {
-            if let Some(l) = list.take() {
-                out.push_str(&format!("</{l}>"));
-            }
+            close_lists(&mut out, &mut list_stack, 0);
             let html = inline(content, &mut changed);
             out.push_str(&format!("<{tag}>{html}</{tag}>"));
             changed = true;
             continue;
         }
-        let bullet = line.strip_prefix("- ").or_else(|| line.strip_prefix("• "));
-        let numbered = line.split_once(". ").filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).map(|(_, r)| r);
-        let (kind, content) = match (bullet, numbered) {
-            (Some(c), _) => (Some("ul"), c),
-            (None, Some(c)) => (Some("ol"), c),
-            _ => (None, *line),
-        };
-        if list != kind {
-            if let Some(l) = list {
-                out.push_str(&format!("</{l}>"));
+        if let Some((kind, raw_level, content)) = parse_list_line(line) {
+            let level = raw_level.min(list_stack.len());
+            let target = level + 1;
+            let html = inline(content, &mut changed);
+            changed = true;
+            if target > list_stack.len() {
+                out.push_str(&format!("<{kind}><li>{html}"));
+                list_stack.push(kind);
+            } else {
+                close_lists(&mut out, &mut list_stack, target);
+                if list_stack.last().copied() == Some(kind) {
+                    out.push_str(&format!("</li><li>{html}"));
+                } else {
+                    let old = list_stack.pop().unwrap();
+                    out.push_str(&format!("</li></{old}><{kind}><li>{html}"));
+                    list_stack.push(kind);
+                }
             }
-            if let Some(k) = kind {
-                out.push_str(&format!("<{k}>"));
-                changed = true;
-            }
-            list = kind;
+            continue;
         }
-        let html = inline(content, &mut changed);
-        if kind.is_some() {
-            out.push_str(&format!("<li>{html}</li>"));
-        } else {
-            out.push_str(&html);
-            if i + 1 < lines.len() {
-                out.push('\n');
-            }
+        close_lists(&mut out, &mut list_stack, 0);
+        let html = inline(line, &mut changed);
+        out.push_str(&html);
+        if i + 1 < lines.len() {
+            out.push('\n');
         }
     }
-    if let Some(l) = list {
-        out.push_str(&format!("</{l}>"));
-    }
+    close_lists(&mut out, &mut list_stack, 0);
     // 닫히지 않은 ``` 는 그대로 글자로
     if let Some(body) = pre {
         out.push_str("```");
@@ -416,6 +447,12 @@ mod tests {
     fn links_and_lists() {
         let h = to_html("보기 [x](noturl) [문서](https://ex.com/a)\n- 하나\n- 둘\n1. 첫\n2. 둘째\n끝").unwrap();
         assert_eq!(h, "<body>보기 [x](noturl) <a href=\"https://ex.com/a\">문서</a>\n<ul><li>하나</li><li>둘</li></ul><ol><li>첫</li><li>둘째</li></ol>끝</body>");
+    }
+
+    #[test]
+    fn nested_lists() {
+        let h = to_html("- 상위\n  - 하위 1\n  - 하위 2\n    1. 깊이 2\n- 다음").unwrap();
+        assert_eq!(h, "<body><ul><li>상위<ul><li>하위 1</li><li>하위 2<ol><li>깊이 2</li></ol></li></ul></li><li>다음</li></ul></body>");
     }
 
     #[test]

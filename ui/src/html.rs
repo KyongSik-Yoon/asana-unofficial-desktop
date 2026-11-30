@@ -542,11 +542,13 @@ pub fn view_with_images<'a>(app: &'a App, blocks: &'a [Block], inline_map: Optio
             Block::Heading(_, i) => para(app, i, 13.0, 20.0, true),
             Block::Item { ordered, index, level, content } => {
                 let marker = if *ordered { format!("{index}.") } else if level % 2 == 0 { "•".into() } else { "◦".into() };
+                let marker_w = if *ordered { 20.0 } else { 14.0 };
                 row![
-                    container(crate::widgets::t(marker, (14.0, 22.0), pal.text, theme::regular())).width(Length::Fixed(20.0)),
-                    para(app, content, 14.0, 22.0, false),
+                    container(crate::widgets::t(marker, (14.0, 22.0), pal.text, theme::regular())).width(Length::Fixed(marker_w)),
+                    container(para(app, content, 14.0, 22.0, false)).width(Length::Fill),
                 ]
-                .padding(Padding { left: 12.0 + *level as f32 * 24.0, ..Padding::ZERO })
+                .padding(Padding { left: 10.0 + *level as f32 * 20.0, ..Padding::ZERO })
+                .width(Length::Fill)
                 .into()
             }
             Block::Quote(i) => container(para(app, i, 14.0, 22.0, false))
@@ -631,7 +633,7 @@ pub fn view_with_images<'a>(app: &'a App, blocks: &'a [Block], inline_map: Optio
                     })
                     .into()
             }
-            Block::Rule => crate::widgets::divider(pal.border),
+            Block::Rule => container(crate::widgets::divider(pal.border)).padding([8, 0]).width(Length::Fill).into(),
         };
         col = col.push(el);
     }
@@ -780,11 +782,9 @@ fn to_markup_inner(raw: &str, blocks: &[Block], for_comment: bool) -> (String, V
                 lines.push(format!("{} {}", "#".repeat((*h).min(max_heading) as usize), inl(c, &mut ok)));
             }
             Block::Item { ordered, index, level, content } => {
-                if *level > 0 {
-                    ok = false;
-                }
+                let indent = "  ".repeat(*level);
                 let m = if *ordered { format!("{index}. ") } else { "- ".into() };
-                lines.push(format!("{m}{}", inl(content, &mut ok)));
+                lines.push(format!("{indent}{m}{}", inl(content, &mut ok)));
             }
             Block::Quote(c) => lines.push(format!("> {}", inl(c, &mut ok))),
             Block::Pre(t) => {
@@ -822,8 +822,19 @@ mod markup_tests {
     }
 
     #[test]
+    fn nested_lists_round_trip() {
+        let raw = "<body><ul><li>상위<ul><li>하위</li></ul></li><li>다음</li></ul></body>";
+        let blocks = parse(raw);
+        let (md, mentions, ok) = to_markup(raw, &blocks);
+        assert!(ok, "{md}");
+        assert_eq!(md, "- 상위\n  - 하위\n- 다음");
+        let back = crate::fmt::to_notes_html(&md, &mentions).unwrap();
+        assert_eq!(back, raw);
+    }
+
+    #[test]
     fn lossy_content_stays_read_only() {
-        for raw in [r#"<body><table><tr><td>a</td></tr></table></body>"#, "<body><ul><li>a<ul><li>b</li></ul></li></ul></body>", "<body><mark>m</mark></body>", "<body><h3>x</h3></body>"] {
+        for raw in [r#"<body><table><tr><td>a</td></tr></table></body>"#, "<body><mark>m</mark></body>", "<body><h3>x</h3></body>"] {
             let (_, _, ok) = to_markup(raw, &parse(raw));
             assert!(!ok, "{raw}");
         }

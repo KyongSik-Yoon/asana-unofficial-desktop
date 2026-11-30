@@ -672,6 +672,7 @@ pub struct App {
     pub cf_menu: Option<(String, String)>,
     pub cf_edit: Option<(String, String, String)>,
     pub composer_popup: Option<u8>,
+    pub comment_focused: bool,
     pub project_overviews: HashMap<String, ipc::ProjectOverview>,
     pub home_period: u8,
     pub inbox_expanded: HashSet<String>,
@@ -1238,6 +1239,7 @@ impl App {
             cf_menu: None,
             cf_edit: None,
             composer_popup: None,
+            comment_focused: false,
             project_overviews: HashMap::new(),
             home_period: 0,
             inbox_expanded: HashSet::new(),
@@ -1367,6 +1369,7 @@ impl App {
         self.bulk_menu = None;
         self.fmt_menu = None;
         self.composer_popup = None;
+        self.comment_focused = false;
         self.custom_status_menu = false;
         self.story_menu = None;
         self.story_edit = None;
@@ -2608,6 +2611,7 @@ impl App {
                 self.cf_menu = None;
                 self.cf_edit = None;
                 self.composer_popup = None;
+                self.comment_focused = false;
                 self.story_menu = None;
                 self.story_edit = None;
                 self.story_reply = None;
@@ -2726,6 +2730,7 @@ impl App {
                 Task::none()
             }
             Message::TitleAction(a) => {
+                self.comment_focused = false;
                 if let Some(d) = self.draft.as_mut() {
                     let edit = a.is_edit();
                     d.title_editor.perform(a);
@@ -2743,6 +2748,7 @@ impl App {
                 Task::none()
             }
             Message::NotesAction(a) => {
+                self.comment_focused = false;
                 if let Some(d) = self.draft.as_mut() {
                     let edit = a.is_edit();
                     let click = matches!(a, text_editor::Action::Click(_));
@@ -2848,12 +2854,14 @@ impl App {
             }
             Message::CommentFormat(f) => {
                 self.fmt_menu = None;
+                self.comment_focused = true;
                 let lang = self.lang;
                 let Some(d) = self.draft.as_mut() else { return Task::none() };
                 Self::apply_format(&mut d.comment, f, lang);
                 iced::widget::operation::focus(pane::COMMENT_ID)
             }
             Message::CommentAction(a) => {
+                self.comment_focused = true;
                 let Some(d) = self.draft.as_mut() else { return Task::none() };
                 d.comment.perform(a);
                 self.refresh_mention_for(MentionTarget::Comment)
@@ -2864,6 +2872,7 @@ impl App {
             }
             Message::InsertAt => {
                 use iced::widget::text_editor::{Action, Edit};
+                self.comment_focused = true;
                 if let Some(d) = self.draft.as_mut() {
                     d.comment.perform(Action::Edit(Edit::Insert('@')));
                 }
@@ -2963,6 +2972,7 @@ impl App {
                 }
             }
             Message::CommentSubmit => {
+                self.comment_focused = false;
                 let Some(d) = self.draft.as_mut() else { return Task::none() };
                 let text = d.comment.text().trim().to_string();
                 if text.is_empty() {
@@ -5800,6 +5810,7 @@ impl App {
             Message::InsertTextInComment(txt) => {
                 use iced::widget::text_editor::{Action, Edit};
                 self.composer_popup = None;
+                self.comment_focused = true;
                 if let Some(d) = self.draft.as_mut() {
                     d.comment.perform(Action::Edit(Edit::Paste(std::sync::Arc::new(txt))));
                 }

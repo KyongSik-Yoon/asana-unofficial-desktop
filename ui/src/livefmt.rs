@@ -78,19 +78,24 @@ pub fn analyze(line: &str, in_code: bool, names: &[String]) -> Vec<(Range<usize>
         set(&mut f, 0..n, MARKER);
         return runs(&f);
     }
-    // 줄 머리 표시
+    // 줄 머리 표시(들여쓴 중첩 목록 포함)
     let mut start = 0;
-    let heads = [("### ", HEADING), ("## ", HEADING), ("# ", HEADING), ("> ", QUOTE), ("- ", 0), ("• ", 0)];
+    let heads = [("### ", HEADING), ("## ", HEADING), ("# ", HEADING), ("> ", QUOTE)];
+    let indent_len = line.len() - line.trim_start_matches([' ', '\t']).len();
+    let trimmed = &line[indent_len..];
     if let Some((p, v)) = heads.iter().find(|(p, _)| line.starts_with(p)) {
         start = p.len();
         set(&mut f, 0..start, MARKER | *v);
         set(&mut f, start..n, *v);
-    } else if let Some((num, _)) = line.split_once(". ")
+    } else if let Some(p) = ["- ", "• "].iter().find(|p| trimmed.starts_with(*p)) {
+        start = indent_len + p.len();
+        set(&mut f, indent_len..start, MARKER);
+    } else if let Some((num, _)) = trimmed.split_once(". ")
         && !num.is_empty()
         && num.chars().all(|c| c.is_ascii_digit())
     {
-        start = num.len() + 2;
-        set(&mut f, 0..start, MARKER);
+        start = indent_len + num.len() + 2;
+        set(&mut f, indent_len..start, MARKER);
     }
     // 보낼 때(fmt::inline)와 같게: 짝이 맞는 ` 구간만 코드, 홀수 개의 마지막 ` 이후는 평문으로 처리
     let ticks: Vec<usize> = line[start..].match_indices('`').map(|(i, _)| start + i).collect();
