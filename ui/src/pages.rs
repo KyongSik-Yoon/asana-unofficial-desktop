@@ -1154,16 +1154,6 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
             }),
             if ko { "안 읽음" } else { "Unread" },
         ));
-    } else if card.count > 1 {
-        head = head.push(
-            container(t(format!("{} 💬", card.count), (11.0, 14.0), pal.text_weak, theme::regular()))
-                .padding([2, 6])
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(pal.bg_medium)),
-                    border: Border { radius: 10.0.into(), ..Border::default() },
-                    ..Default::default()
-                }),
-        );
     }
 
     let head: Element<Message> = match &n.project {
@@ -1174,6 +1164,44 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
         .spacing(4)
         .into(),
         None => head.into(),
+    };
+    // 웹 실측: 반응 알림은 행위자 아바타 오른쪽 아래에 반응 이모지, 단독 댓글 알림은 말풍선 배지(스레드 카드·규칙 알림엔 없음)
+    let is_thread = card.thread.len() > 1 || n.thread_parent.is_some();
+    let badge: Option<Element<Message>> = if is_rule || is_thread {
+        None
+    } else if n.story_resource_subtype == "story_reaction_added" || n.story_resource_subtype == "comment_liked" {
+        let emoji = n.story_reactions.iter().find(|r| r.count > 0).map(|r| r.emoji_base.clone()).unwrap_or_else(|| "👍".into());
+        Some(t(emoji, (9.0, 12.0), pal.text, theme::regular()).into())
+    } else if n.story_resource_subtype == "comment_added" {
+        Some(Icon::Comment2.view(9.0, pal.bg).into())
+    } else {
+        None
+    };
+    // 웹 실측: 스레드 카드 왼쪽 아바타는 스레드 첫 댓글 작성자(답글 작성자는 들여쓴 답글 쪽에)
+    let thread_first_author = if card.thread.len() > 1 {
+        card.thread.last().and_then(|f| f.created_by.as_ref())
+    } else {
+        n.thread_parent.as_ref().and_then(|tp| tp.created_by.as_ref())
+    };
+    let avatar: Element<Message> = match (is_thread, thread_first_author) {
+        (true, Some(u)) => app.avatar(&u.gid, &u.name, u.photo.as_deref(), 28.0),
+        _ => avatar,
+    };
+    let avatar: Element<Message> = match badge {
+        Some(b) => {
+            let dark_bg = n.story_resource_subtype == "comment_added";
+            let chip = container(b).center(Length::Fixed(16.0)).style(move |_| container::Style {
+                background: Some(Background::Color(if dark_bg { pal.text_weak } else { pal.bg })),
+                border: Border { radius: 8.0.into(), width: 1.5, color: pal.bg },
+                ..Default::default()
+            });
+            iced::widget::stack![
+                container(avatar).width(Length::Fixed(34.0)).height(Length::Fixed(34.0)),
+                container(chip).align_right(Length::Fixed(34.0)).align_bottom(Length::Fixed(34.0)),
+            ]
+            .into()
+        }
+        None => avatar,
     };
     let content: Element<Message> = if app.inbox_view.compact {
         let line = format!("{who_name} · {}", ellipsize(n.story_text.trim(), 90));
