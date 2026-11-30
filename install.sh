@@ -20,7 +20,7 @@ echo "[2/3] asana-ui (Rust, release)"
 echo "[3/3] install → $BIN_DIR"
 install -Dm755 "$TMP_DIR/asanad" "$BIN_DIR/asanad"
 install -Dm755 "$ROOT_DIR/ui/target/release/asana-ui" "$BIN_DIR/asana-ui"
-sed "s|^Exec=.*|Exec=$BIN_DIR/asana-ui|" "$ROOT_DIR/assets/asana-ui.desktop" > "$TMP_DIR/asana-ui.desktop"
+sed "s|^Exec=.*|Exec=$BIN_DIR/asana-ui %U|" "$ROOT_DIR/assets/asana-ui.desktop" > "$TMP_DIR/asana-ui.desktop"
 install -Dm644 "$TMP_DIR/asana-ui.desktop" "$DATA_DIR/applications/asana-ui.desktop"
 install -Dm644 "$ROOT_DIR/assets/asana-ui.svg" "$DATA_DIR/icons/hicolor/scalable/apps/asana-ui.svg"
 command -v update-desktop-database >/dev/null && update-desktop-database "$DATA_DIR/applications" || true

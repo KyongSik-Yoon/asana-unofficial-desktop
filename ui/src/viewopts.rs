@@ -109,10 +109,27 @@ pub struct ViewOpts {
     /// 섹션 ⋯ "Hide all empty groups"
     #[serde(default)]
     pub hide_empty: bool,
+    /// 이름 열 너비(None 이면 창 폭에 맞춰 자동 채움)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_width: Option<f32>,
+    /// 기본 열별 사용자 지정 너비(px)
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub col_widths: HashMap<ColId, f32>,
+    /// 프로젝트 커스텀 필드 열별 사용자 지정 너비(gid → px)
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub cf_widths: HashMap<String, f32>,
+}
+
+/// 너비 조절 대상 열.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ColWidthTarget {
+    Name,
+    Col(ColId),
+    CustomField(String),
 }
 
 /// 그리드 열. 웹 "Show/hide columns" 가운데 앱이 데이터를 가진 것.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ColId {
     Due,
     StartDate,
@@ -191,6 +208,9 @@ impl Default for ViewOpts {
             cols: None,
             hidden_cf: Vec::new(),
             hide_empty: false,
+            name_width: None,
+            col_widths: HashMap::new(),
+            cf_widths: HashMap::new(),
         }
     }
 }
@@ -211,6 +231,34 @@ impl ViewOpts {
 
     pub fn columns(&self, my_tasks: bool) -> Vec<ColId> {
         self.cols.clone().unwrap_or_else(|| ColId::defaults(my_tasks))
+    }
+
+    pub fn set_width(&mut self, target: &ColWidthTarget, width: f32) {
+        match target {
+            ColWidthTarget::Name => self.name_width = Some(width),
+            ColWidthTarget::Col(c) => {
+                self.col_widths.insert(*c, width);
+            }
+            ColWidthTarget::CustomField(gid) => {
+                self.cf_widths.insert(gid.clone(), width);
+            }
+        }
+    }
+
+    pub fn reset_width(&mut self, target: &ColWidthTarget) -> bool {
+        match target {
+            ColWidthTarget::Name => self.name_width.take().is_some(),
+            ColWidthTarget::Col(c) => self.col_widths.remove(c).is_some(),
+            ColWidthTarget::CustomField(gid) => self.cf_widths.remove(gid).is_some(),
+        }
+    }
+
+    pub fn has_custom_width(&self, target: &ColWidthTarget) -> bool {
+        match target {
+            ColWidthTarget::Name => self.name_width.is_some(),
+            ColWidthTarget::Col(c) => self.col_widths.contains_key(c),
+            ColWidthTarget::CustomField(gid) => self.cf_widths.contains_key(gid),
+        }
     }
 }
 
@@ -258,6 +306,8 @@ pub enum Change {
     /// 열을 왼쪽(-1)·오른쪽(+1)으로
     MoveCol(ColId, i32, bool),
     HideEmpty(bool),
+    /// 열 너비를 기본값으로 되돌리기
+    ResetColWidth(ColWidthTarget),
 }
 
 impl ViewOpts {
@@ -288,6 +338,9 @@ impl ViewOpts {
             }
             Change::GroupAsc(v) => self.group_asc = v,
             Change::HideEmpty(v) => self.hide_empty = v,
+            Change::ResetColWidth(target) => {
+                self.reset_width(&target);
+            }
             Change::ToggleCustomField(gid) => {
                 if let Some(i) = self.hidden_cf.iter().position(|x| x == &gid) {
                     self.hidden_cf.remove(i);
@@ -653,13 +706,23 @@ mod tests {
         let mut all = HashMap::new();
         let mut o = ViewOpts { sort: Some(SortKey::Likes), sort_asc: false, group: GroupKey::DueDate, hide_empty: true, ..Default::default() };
         o.apply(Change::ToggleCol(ColId::CreatedBy, true));
+        o.set_width(&ColWidthTarget::Name, 420.0);
+        o.set_width(&ColWidthTarget::Col(ColId::Projects), 280.0);
+        o.set_width(&ColWidthTarget::CustomField("cf1".into()), 210.0);
         all.insert("my".to_string(), o.clone());
         let raw = serde_json::to_vec(&all).unwrap();
         let back: HashMap<String, ViewOpts> = serde_json::from_slice(&raw).unwrap();
         assert_eq!(back["my"], o);
+        assert!(back["my"].has_custom_width(&ColWidthTarget::Name));
+        assert!(back["my"].has_custom_width(&ColWidthTarget::Col(ColId::Projects)));
+        assert!(back["my"].has_custom_width(&ColWidthTarget::CustomField("cf1".into())));
+        let mut reset_o = back["my"].clone();
+        reset_o.apply(Change::ResetColWidth(ColWidthTarget::Col(ColId::Projects)));
+        assert!(!reset_o.has_custom_width(&ColWidthTarget::Col(ColId::Projects)));
         let old: HashMap<String, ViewOpts> = serde_json::from_str(r#"{"p1":{"completion":"All"}}"#).unwrap();
         assert_eq!(old["p1"].completion, Completion::All);
         assert!(old["p1"].sort_asc && old["p1"].cols.is_none());
+        assert!(old["p1"].name_width.is_none() && old["p1"].col_widths.is_empty() && old["p1"].cf_widths.is_empty());
     }
 
     #[test]

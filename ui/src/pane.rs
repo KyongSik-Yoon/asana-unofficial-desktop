@@ -1576,7 +1576,12 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
         col.width(Length::Fill),
     ]
     .spacing(if is_reply { 10 } else { 12 });
-    // 고정: 왼쪽 노란 막대(원래 자리도), 맨 위 사본은 노란 배경까지
+    let highlighted = !pinned_copy
+        && app
+            .highlighted_comment
+            .as_deref()
+            .is_some_and(|h| h == st.gid || st.comment_gid.as_deref() == Some(h));
+    // 고정: 왼쪽 노란 막대(원래 자리도), 맨 위 사본은 노란 배경까지; 딥링크 대상 댓글은 선택 강조
     let framed: Element<'a, Message> = if st.is_pinned {
         row![
             container(space()).width(Length::Fixed(3.0)).height(Length::Fill).style(move |_| container::Style { background: Some(Background::Color(pal.pinned_bar)), ..Default::default() }),
@@ -1584,11 +1589,24 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
         ]
         .height(Length::Shrink)
         .into()
+    } else if highlighted {
+        container(inner).padding([8, 12]).width(Length::Fill).into()
     } else {
         inner.into()
     };
     let framed = container(framed).width(Length::Fill).style(move |_| container::Style {
-        background: (pinned_copy && st.is_pinned).then_some(Background::Color(pal.pinned_bg)),
+        background: if pinned_copy && st.is_pinned {
+            Some(Background::Color(pal.pinned_bg))
+        } else if highlighted {
+            Some(Background::Color(pal.selected_bg))
+        } else {
+            None
+        },
+        border: if highlighted {
+            Border { radius: 8.0.into(), width: 1.0, color: pal.primary_bg }
+        } else {
+            Border::default()
+        },
         ..Default::default()
     });
     iced::widget::mouse_area(framed).on_enter(Message::StoryHover(key.clone(), true)).on_exit(Message::StoryHover(key, false)).into()

@@ -2,15 +2,18 @@
 //! 데이터는 asanad(Go 데몬)가 Asana REST API 로 가져오고, 이 프로세스는 그리기만 한다.
 
 mod dates;
+mod deeplink;
 mod fmt;
 mod html;
 mod i18n;
 mod icons;
 mod inbox;
+mod instance;
 mod ipc;
 mod list;
 mod livefmt;
 mod localstore;
+mod notify;
 mod pages;
 mod pane;
 mod picker;
@@ -44,6 +47,38 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 fn main() -> iced::Result {
+    // CLI URL 인자 처리: 앱이 지원하지 않는 웹 전용 경로는 창을 띄우지 않고 즉시 브라우저로 폴백한다.
+    let cli_url = std::env::args().skip(1).find(|a| !a.starts_with('-'));
+    let initial_route = if let Some(url) = cli_url.as_deref() {
+        match deeplink::parse(url) {
+            deeplink::Target::External(ext) => {
+                // 우회 환경변수가 이미 설정돼 있으면 재귀 실행을 막는다.
+                if std::env::var_os(deeplink::BROWSER_BYPASS_ENV).is_none() {
+                    deeplink::open_in_browser(&ext);
+                }
+                return Ok(());
+            }
+            deeplink::Target::InApp(route) => Some(route),
+        }
+    } else {
+        None
+    };
+
+    // 단일 인스턴스: 이미 실행 중인 asana-ui가 있으면 URL/포커스를 전달하고 종료한다.
+    let _socket_guard = if shots::dir().is_none() && std::env::var_os("ASANA_UI_ALLOW_MULTI").is_none() {
+        match instance::acquire(cli_url.as_deref()) {
+            instance::AcquireResult::Forwarded => return Ok(()),
+            instance::AcquireResult::Primary(guard) => Some(guard),
+            instance::AcquireResult::Disabled => None,
+        }
+    } else {
+        None
+    };
+
+    if let Some(route) = initial_route {
+        deeplink::set_initial(route);
+    }
+
     let init_size = if shots::dir().is_none() {
         session::load_full()
             .map(|(_, _, w)| Size::new(w.width.unwrap_or(1280.0), w.height.unwrap_or(860.0)))
@@ -321,28 +356,6 @@ impl Mention {
     }
 }
 
-/// 새 알림을 데스크톱 알림으로(notify-send). 셋까지는 하나씩, 그보다 많으면 묶어서 하나. 테스트·캡처·ASANA_UI_NOTIFY=0 이면 끈다.
-fn notify_desktop(fresh: &[&ipc::Notification], lang: i18n::Lang) {
-    if fresh.is_empty() || cfg!(test) || shots::dir().is_some() || std::env::var("ASANA_UI_NOTIFY").is_ok_and(|v| v == "0") {
-        return;
-    }
-    let send = |title: &str, body: &str| {
-        let _ = std::process::Command::new("notify-send").args(["-a", APP, "-i", "mail-unread", "--", title, body]).spawn();
-    };
-    if fresh.len() > 3 {
-        let ko = lang == i18n::Lang::Ko;
-        send(APP, &if ko { format!("새 알림 {}개", fresh.len()) } else { format!("{} new notifications", fresh.len()) });
-        return;
-    }
-    for n in fresh {
-        let task = n.work_objects.first().map(|o| o.name.clone()).unwrap_or_else(|| APP.into());
-        let who = n.created_by.as_ref().map(|u| u.name.as_str()).unwrap_or("");
-        let what = i18n::activity(lang, n.story_text.strip_prefix(who).unwrap_or(&n.story_text).trim());
-        let body: String = format!("{who} {what}").chars().take(200).collect();
-        send(&task, body.trim());
-    }
-}
-
 /// 커서 앞 "@검색어"(앞이 줄 처음이나 공백, 검색어에 공백 없음)
 pub fn mention_query(content: &text_editor::Content) -> Option<String> {
     let pos = content.cursor().position;
@@ -572,6 +585,8 @@ pub struct App {
     pub inbox_view: inbox::View,
     /// 시스템 트레이(없으면 None — 트레이 호스트가 없는 데스크톱)
     pub tray: Option<tray::Handle>,
+    /// D-Bus 데스크톱 알림 핸들(없으면 notify-send 폴백)
+    pub notifier: Option<notify::Handle>,
     /// 목록 행 옆 숫자(웹: 💬 · 📎 · 미완료 하위 작업)
     pub counts: HashMap<String, ipc::Counts>,
     /// 이 PC 에만 저장하는 즐겨찾기·수신함 보관·북마크(localstore.rs)
@@ -614,6 +629,8 @@ pub struct App {
     pub dragging: Option<String>,
     /// 끌고 있는 세로 경계(사이드바·작업 패널 폭)
     pub resizing: Option<shell::Divider>,
+    /// 끌고 있는 테이블 열 경계
+    pub col_resizing: Option<list::ColResize>,
     /// 댓글 도구 줄의 열린 메뉴: 0 = 글 스타일(Normal text), 1 = 더보기
     pub fmt_menu: Option<u8>,
     /// 목록마다 필터·정렬·그룹(viewopts), 열린 툴바 메뉴
@@ -687,6 +704,10 @@ pub struct App {
     pub project_overview_errors: HashMap<String, String>,
     pub inbox_error: Option<String>,
     pub task_errors: HashMap<String, String>,
+    /// 기동 직후 또는 연결 완료 후 적용할 대기 중 딥링크
+    pub pending_deeplink: Option<deeplink::Route>,
+    /// 딥링크로 지정된 강조 대상 댓글/스토리 GID
+    pub highlighted_comment: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -767,6 +788,11 @@ pub enum Message {
     ResizeMove(f32),
     ResizeEnd,
     ResizeReset(shell::Divider),
+    /// 테이블 열 너비 끌기: 누름(대상, 시작 너비), 커서 x, 놓음, 더블클릭(기본 폭으로)
+    ColResizeStart(viewopts::ColWidthTarget, f32),
+    ColResizeMove(f32),
+    ColResizeEnd,
+    ColResizeReset(viewopts::ColWidthTarget),
     OpenContextMenu(String),
     CloseContextMenu,
     CtxDuplicate(String),
@@ -887,6 +913,8 @@ pub enum Message {
     InboxMenu(Option<inbox::Menu>),
     Tray(tray::Event),
     TrayReady(tray::Handle),
+    NotifyReady(notify::Handle),
+    NotifyActivated(notify::Action),
     CountsLoaded(Result<HashMap<String, ipc::Counts>, String>),
     /// 이 PC 즐겨찾기 토글, 수신함 카드 보관·북마크(그 작업의 알림 전부), Bookmarks·Archive 탭
     ToggleLocalStar(ipc::ProjectRef),
@@ -1063,6 +1091,8 @@ pub enum Message {
     SetThemeOverride(Option<String>),
     SetLangOverride(Option<String>),
     SwitchWorkspace(String),
+    /// 단일 인스턴스 소켓으로 전달된 외부 URL(또는 단순 창 포커스 요청)
+    ExternalOpen(Option<String>),
 }
 
 impl App {
@@ -1146,6 +1176,7 @@ impl App {
             mention: None,
             inbox_view: inbox::View::default(),
             tray: None,
+            notifier: None,
             counts: HashMap::new(),
             local,
             home_tab: 0,
@@ -1170,6 +1201,7 @@ impl App {
             context_menu: None,
             dragging: None,
             resizing: None,
+            col_resizing: None,
             fmt_menu: None,
             views: if cfg!(test) || shots::dir().is_some() { HashMap::new() } else { viewopts::load() },
             view_menu: None,
@@ -1232,6 +1264,8 @@ impl App {
             project_overview_errors: HashMap::new(),
             inbox_error: None,
             task_errors: HashMap::new(),
+            pending_deeplink: deeplink::take_initial(),
+            highlighted_comment: None,
         };
         let boot = Task::batch([
             Task::perform(ipc::ensure_daemon(), Message::Booted),
@@ -2030,6 +2064,226 @@ impl App {
         }
     }
 
+    fn focus_window(&self) -> Task<Message> {
+        let iced_focus = window::latest().and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)]));
+        let hypr_focus = if cfg!(test) || shots::dir().is_some() {
+            Task::none()
+        } else {
+            Task::perform(instance::focus_hyprland_window(), |_| Message::Noop)
+        };
+        Task::batch([iced_focus, hypr_focus])
+    }
+
+    /// 새 수신함 알림을 데스크톱 알림으로 발송(D-Bus 우선, 실패·미연결 시 notify-send 폴백).
+    fn notify_desktop(&self, fresh: &[&ipc::Notification]) {
+        if fresh.is_empty() || cfg!(test) || shots::dir().is_some() || std::env::var("ASANA_UI_NOTIFY").is_ok_and(|v| v == "0") {
+            return;
+        }
+        for req in notify::build_requests(fresh, self.lang) {
+            if let Some(h) = &self.notifier {
+                if let Err(unsent) = h.send(req) {
+                    notify::fallback_notify_send(&unsent.title, &unsent.body);
+                }
+            } else {
+                notify::fallback_notify_send(&req.title, &req.body);
+            }
+        }
+    }
+
+    /// 워크스페이스 전환 시 탭·캐시·오류 상태를 초기화하고 선택한 워크스페이스를 저장한다.
+    fn reset_workspace_state(&mut self, ws_gid: &str) {
+        self.clear_transient_ui();
+        self.dialog = None;
+        self.dup = None;
+        self.local.workspace_gid = Some(ws_gid.to_string());
+        self.save_local();
+        self.tabs = vec![Tab::new(Page::MyTasks)];
+        self.active = 0;
+        self.closed_tabs.clear();
+        self.session_completed.clear();
+        self.expanded.clear();
+        self.draft = None;
+        self.highlighted_comment = None;
+        self.last_created = None;
+        self.error = None;
+        self.sidebar = ipc::Sidebar::default();
+        self.my_tasks = None;
+        self.my_tasks_error = None;
+        self.projects.clear();
+        self.project_errors.clear();
+        self.project_overviews.clear();
+        self.project_overview_errors.clear();
+        self.inbox = None;
+        self.inbox_error = None;
+        self.inbox_expanded.clear();
+        self.details.clear();
+        self.details_lru.clear();
+        self.task_errors.clear();
+        self.rich.clear();
+        self.rich_lru.clear();
+        self.counts.clear();
+        self.assigned = None;
+        self.failed_images.clear();
+        self.projects_list = None;
+        self.projects_list_error = None;
+        self.projects_filter.clear();
+        self.portfolios_list = None;
+        self.portfolios_list_error = None;
+        self.portfolio_details.clear();
+        self.portfolio_detail_errors.clear();
+        self.team_details.clear();
+        self.team_detail_errors.clear();
+        self.user_profiles.clear();
+        self.user_profile_lists.clear();
+        self.user_profile_errors.clear();
+        self.search_results = None;
+        self.search_page_tasks = None;
+        self.search_page_error = None;
+    }
+
+    /// 파싱된 Asana 딥링크를 현재 탭에 적용한다.
+    /// `cold_boot == true`이면 워크스페이스 전환 후 사이드바/수신함 로딩은 `Booted`에서 한 번만 수행한다.
+    pub(crate) fn apply_deeplink(&mut self, route: deeplink::Route, cold_boot: bool) -> Task<Message> {
+        let mut tasks = Vec::new();
+        let flush = self.flush_draft();
+        tasks.push(flush);
+
+        // URL에 명시된 워크스페이스가 현재와 다르고 내 계정에 속하면 먼저 전환한다.
+        let mut switched_ws = false;
+        if let Some(ws) = route.workspace.as_deref()
+            && ws != self.workspace()
+            && self.me.as_ref().is_some_and(|me| me.workspaces.iter().any(|w| w.gid == ws))
+        {
+            self.reset_workspace_state(ws);
+            switched_ws = true;
+            if !cold_boot {
+                let ws_s = ws.to_string();
+                tasks.push(Task::perform(ipc::sidebar(ws_s.clone()), Message::SidebarLoaded));
+                tasks.push(Task::perform(ipc::inbox(ws_s), Message::InboxLoaded));
+            }
+        }
+
+        self.clear_transient_ui();
+        self.settings_open = false;
+        self.shortcuts_open = false;
+        self.dialog = None;
+        self.dup = None;
+
+        let target_page = match route.dest {
+            deeplink::RouteDest::Home => Some(Page::Home),
+            deeplink::RouteDest::MyTasks => Some(Page::MyTasks),
+            deeplink::RouteDest::Inbox => Some(Page::Inbox),
+            deeplink::RouteDest::Projects => Some(Page::Projects),
+            deeplink::RouteDest::Portfolios => Some(Page::Portfolios),
+            deeplink::RouteDest::Project(gid) => {
+                if self.my_tasks.as_ref().is_some_and(|m| m.gid == gid) {
+                    Some(Page::MyTasks)
+                } else if route.mode == Some(ListMode::Overview) && self.sidebar.teams.iter().any(|t| t.gid == gid) {
+                    let name = self.sidebar.teams.iter().find(|t| t.gid == gid).map(|t| t.name.clone()).unwrap_or_default();
+                    Some(Page::Team { gid, name })
+                } else {
+                    let name = self
+                        .sidebar
+                        .projects
+                        .iter()
+                        .chain(self.sidebar.favorites.iter())
+                        .find(|p| p.gid == gid)
+                        .map(|p| p.name.clone())
+                        .or_else(|| self.projects.get(&gid).map(|l| l.name.clone()))
+                        .unwrap_or_default();
+                    Some(Page::Project { gid, name })
+                }
+            }
+            deeplink::RouteDest::Portfolio(gid) => {
+                let name = self
+                    .sidebar
+                    .portfolios
+                    .iter()
+                    .find(|p| p.gid == gid)
+                    .map(|p| p.name.clone())
+                    .or_else(|| self.portfolio_details.get(&gid).map(|d| d.name.clone()))
+                    .unwrap_or_default();
+                Some(Page::Portfolio { gid, name })
+            }
+            deeplink::RouteDest::Team(gid) => {
+                let name = self
+                    .sidebar
+                    .teams
+                    .iter()
+                    .find(|t| t.gid == gid)
+                    .map(|t| t.name.clone())
+                    .or_else(|| self.team_details.get(&gid).map(|d| d.name.clone()))
+                    .unwrap_or_default();
+                Some(Page::Team { gid, name })
+            }
+            deeplink::RouteDest::Profile(gid) => {
+                let name = self
+                    .user_profiles
+                    .get(&gid)
+                    .map(|p| p.name.clone())
+                    .or_else(|| self.me.as_ref().filter(|m| m.gid == gid).map(|m| m.name.clone()))
+                    .unwrap_or_default();
+                Some(Page::Profile { gid, name })
+            }
+            deeplink::RouteDest::Search(query) => {
+                self.search_page_tasks = None;
+                self.search_page_error = None;
+                Some(Page::Search { title: query.clone(), query, created_by_me: false })
+            }
+            deeplink::RouteDest::TaskOnly => None,
+        };
+
+        let mut page_changed = false;
+        if let Some(page) = target_page {
+            let tab = self.tab_mut();
+            if tab.page != page {
+                let prev = std::mem::replace(&mut tab.page, page);
+                if !cold_boot && !switched_ws {
+                    tab.back.push(prev);
+                    tab.fwd.clear();
+                }
+                page_changed = true;
+            }
+            if let Some(mode) = route.mode {
+                tab.mode = mode;
+            }
+            if route.task_gid.is_none() {
+                tab.pane = None;
+                self.draft = None;
+                self.highlighted_comment = None;
+            }
+        }
+
+        if let Some(task_gid) = route.task_gid {
+            self.highlighted_comment = route.comment_gid;
+            let same_pane = self.tab().pane.as_deref() == Some(task_gid.as_str());
+            self.tab_mut().pane = Some(task_gid.clone());
+            self.tab_mut().selected = Some(task_gid.clone());
+            self.task_errors.remove(&task_gid);
+            if let Some(d) = self.details.get(&task_gid).cloned() {
+                Self::touch_lru(&mut self.details_lru, &task_gid);
+                if !same_pane {
+                    self.set_draft_from(&d);
+                }
+                if self.highlighted_comment.is_some() {
+                    tasks.push(iced::widget::operation::snap_to(pane::PANE_SCROLL_ID, iced::widget::scrollable::RelativeOffset::END));
+                }
+            } else {
+                self.draft = None;
+            }
+            if cold_boot || switched_ws || page_changed {
+                // `load_page`가 페이지와 함께 현재 `tab.pane`도 로드한다.
+                tasks.push(self.load_page());
+            } else {
+                tasks.push(self.load_task(task_gid));
+            }
+        } else if cold_boot || switched_ws || page_changed || route.mode.is_some() {
+            tasks.push(self.load_page());
+        }
+
+        Task::batch(tasks)
+    }
+
     pub(crate) fn navigate(&mut self, page: Page) -> Task<Message> {
         let flush = self.flush_draft();
         self.clear_transient_ui();
@@ -2045,6 +2299,7 @@ impl App {
         }
         tab.pane = None;
         self.draft = None;
+        self.highlighted_comment = None;
         Task::batch([flush, self.load_page()])
     }
 
@@ -2056,6 +2311,11 @@ impl App {
                 self.token_error = None;
                 let photo = me.photo.clone();
                 self.me = Some(me);
+                let initial_task = if let Some(route) = self.pending_deeplink.take() {
+                    self.apply_deeplink(route, true)
+                } else {
+                    self.load_page()
+                };
                 let ws = self.workspace();
                 let shots = if shots::dir().is_some() {
                     Task::perform(tokio::time::sleep(Duration::from_secs(4)), |_| Message::ShotRun(0))
@@ -2065,7 +2325,7 @@ impl App {
                 Task::batch([
                     Task::perform(ipc::sidebar(ws.clone()), Message::SidebarLoaded),
                     Task::perform(ipc::inbox(ws), Message::InboxLoaded),
-                    self.load_page(),
+                    initial_task,
                     self.want_image(photo.as_deref()),
                     shots,
                 ])
@@ -2140,6 +2400,43 @@ impl App {
                     Ok(s) => {
                         self.sidebar = s;
                         self.error = None;
+                        // 딥링크로 이름 없이 열린 프로젝트·포트폴리오·팀 탭의 제목을 채우고,
+                        // 구형 `/0/<team_gid>/overview`가 프로젝트로 파싱된 경우 팀 페이지로 자동 보정한다.
+                        let mut redirect_team = None;
+                        for (idx, tab) in self.tabs.iter_mut().enumerate() {
+                            match &mut tab.page {
+                                Page::Project { gid, name } => {
+                                    if name.is_empty()
+                                        && let Some(p) = self.sidebar.projects.iter().chain(self.sidebar.favorites.iter()).find(|p| p.gid == *gid)
+                                    {
+                                        *name = p.name.clone();
+                                    }
+                                    if idx == self.active
+                                        && tab.mode == ListMode::Overview
+                                        && !self.projects.contains_key(gid)
+                                        && !self.sidebar.projects.iter().any(|p| p.gid == *gid)
+                                        && let Some(t) = self.sidebar.teams.iter().find(|t| t.gid == *gid)
+                                    {
+                                        redirect_team = Some((t.gid.clone(), t.name.clone()));
+                                    }
+                                }
+                                Page::Portfolio { gid, name } if name.is_empty() => {
+                                    if let Some(p) = self.sidebar.portfolios.iter().find(|p| p.gid == *gid) {
+                                        *name = p.name.clone();
+                                    }
+                                }
+                                Page::Team { gid, name } if name.is_empty() => {
+                                    if let Some(t) = self.sidebar.teams.iter().find(|t| t.gid == *gid) {
+                                        *name = t.name.clone();
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some((gid, name)) = redirect_team {
+                            self.tab_mut().page = Page::Team { gid, name };
+                            return self.load_page();
+                        }
                     }
                     Err(e) => self.error = Some(e),
                 }
@@ -2173,6 +2470,15 @@ impl App {
                     if self.local.update_starred_meta(&gid, Some(&l.name), l.color.as_deref(), l.icon.as_deref()) {
                         self.save_local();
                     }
+                    if !l.name.is_empty() {
+                        for tab in &mut self.tabs {
+                            if let Page::Project { gid: pg, name } = &mut tab.page
+                                && *pg == gid
+                            {
+                                *name = l.name.clone();
+                            }
+                        }
+                    }
                     self.projects.insert(gid.clone(), l);
                     self.project_errors.remove(&gid);
                     self.error = None;
@@ -2201,7 +2507,7 @@ impl App {
                     // 새로 온 안 읽은 알림은 데스크톱 알림(맥 앱의 알림처럼). 처음 받은 목록은 기준으로만 쓴다.
                     if let Some(old) = self.inbox.as_ref() {
                         let fresh: Vec<&ipc::Notification> = n.iter().filter(|x| !x.is_read && !old.iter().any(|o| o.gid == x.gid)).collect();
-                        notify_desktop(&fresh, self.lang);
+                        self.notify_desktop(&fresh);
                     }
                     self.inbox = Some(n);
                     self.inbox_error = None;
@@ -2240,10 +2546,16 @@ impl App {
                             }
                         }
                     }
+                    let should_scroll = self.tab().pane.as_deref() == Some(gid.as_str()) && self.highlighted_comment.is_some();
                     self.task_errors.remove(&gid);
                     self.error = None;
                     self.store_detail(gid, d);
-                    self.want_images(photos.iter().map(|p| p.as_deref()))
+                    let imgs = self.want_images(photos.iter().map(|p| p.as_deref()));
+                    if should_scroll {
+                        Task::batch([imgs, iced::widget::operation::snap_to(pane::PANE_SCROLL_ID, iced::widget::scrollable::RelativeOffset::END)])
+                    } else {
+                        imgs
+                    }
                 }
                 Err(e) => {
                     self.task_errors.insert(gid, e.clone());
@@ -2302,6 +2614,7 @@ impl App {
                 self.subtask_input = None;
                 self.pane_picker = None;
                 self.pane_section_menu = None;
+                self.highlighted_comment = None;
                 self.tab_mut().pane = Some(gid.clone());
                 self.tab_mut().selected = Some(gid.clone());
                 self.task_errors.remove(&gid);
@@ -2320,6 +2633,7 @@ impl App {
                 self.draft = None;
                 self.story_edit = None;
                 self.story_reply = None;
+                self.highlighted_comment = None;
                 flush
             }
             Message::TogglePaneFullscreen => {
@@ -3831,9 +4145,26 @@ impl App {
                 self.tray = Some(h);
                 self.sync_tray()
             }
+            Message::NotifyReady(h) => {
+                self.notifier = Some(h);
+                Task::none()
+            }
+            Message::NotifyActivated(action) => {
+                let focus = self.focus_window();
+                match action {
+                    notify::Action::Inbox => Task::batch([focus, self.navigate(Page::Inbox)]),
+                    notify::Action::Project { gid, name } => Task::batch([focus, self.navigate(Page::Project { gid, name })]),
+                    notify::Action::Task { task_gid, story_gid } => {
+                        let nav = if self.tab().page == Page::Inbox { Task::none() } else { self.navigate(Page::Inbox) };
+                        let open = self.update(Message::OpenNotification(task_gid));
+                        self.highlighted_comment = story_gid;
+                        Task::batch([focus, nav, open])
+                    }
+                }
+            }
             Message::Tray(e) => {
-                // 창을 앞으로(최소화돼 있으면 되살림)
-                let focus = window::latest().and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)]));
+                // 창을 앞으로(최소화돼 있으면 되살림 + Hyprland 포커스)
+                let focus = self.focus_window();
                 match e {
                     tray::Event::Open => focus,
                     tray::Event::Inbox => Task::batch([focus, self.navigate(Page::Inbox)]),
@@ -4076,7 +4407,10 @@ impl App {
                     let name = self.user_profiles.get(&g).map(|p| p.name.clone()).unwrap_or_default();
                     self.navigate(Page::Profile { gid: g, name })
                 }
-                html::Link::Story(_, u) | html::Link::Url(u) => self.update(Message::OpenUrl(u)),
+                html::Link::Story(_, u) | html::Link::Url(u) => match deeplink::parse(&u) {
+                    deeplink::Target::InApp(route) => self.apply_deeplink(route, false),
+                    deeplink::Target::External(ext) => self.update(Message::OpenUrl(ext)),
+                },
             },
             Message::ResizeStart(d) => {
                 self.resizing = Some(d);
@@ -4105,6 +4439,44 @@ impl App {
                     shell::Divider::Pane => self.local.pane_w = None,
                 }
                 self.save_local();
+                Task::none()
+            }
+            Message::ColResizeStart(target, start_w) => {
+                self.col_resizing = Some(list::ColResize {
+                    target,
+                    start_x: None,
+                    start_w,
+                });
+                Task::none()
+            }
+            Message::ColResizeMove(x) => {
+                if let Some(r) = self.col_resizing.as_mut() {
+                    let sx = *r.start_x.get_or_insert(x);
+                    let new_w = list::clamp_col_width(&r.target, r.start_w + (x - sx));
+                    let target = r.target.clone();
+                    let key = self.list_key();
+                    let mut o = self.view_opts();
+                    o.set_width(&target, new_w);
+                    self.views.insert(key, o);
+                }
+                Task::none()
+            }
+            Message::ColResizeEnd => {
+                if self.col_resizing.take().is_some() && !cfg!(test) && shots::dir().is_none() {
+                    viewopts::save(&self.views);
+                }
+                Task::none()
+            }
+            Message::ColResizeReset(target) => {
+                self.col_resizing = None;
+                let key = self.list_key();
+                let mut o = self.view_opts();
+                if o.reset_width(&target) {
+                    self.views.insert(key, o);
+                    if !cfg!(test) && shots::dir().is_none() {
+                        viewopts::save(&self.views);
+                    }
+                }
                 Task::none()
             }
             Message::DragStart(gid) => {
@@ -4990,12 +5362,7 @@ impl App {
                 ])
             }
             Message::OpenUrl(url) => {
-                #[cfg(not(test))]
-                if url.starts_with("https://") || url.starts_with("http://") {
-                    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-                }
-                #[cfg(test)]
-                let _ = url;
+                deeplink::open_in_browser(&url);
                 Task::none()
             }
             Message::SystemTheme(mode) => {
@@ -5011,6 +5378,9 @@ impl App {
             Message::Unfocused => {
                 self.tab_down = false;
                 self.mods = keyboard::Modifiers::empty();
+                if self.col_resizing.take().is_some() && !cfg!(test) && shots::dir().is_none() {
+                    viewopts::save(&self.views);
+                }
                 Task::none()
             }
             Message::Key(key, mods, captured) => self.on_key(key, mods, captured),
@@ -5536,53 +5906,7 @@ impl App {
             }
             Message::SwitchWorkspace(ws_gid) => {
                 let flush = self.flush_draft();
-                self.clear_transient_ui();
-                self.dialog = None;
-                self.dup = None;
-                self.local.workspace_gid = Some(ws_gid.clone());
-                self.save_local();
-                // 모든 탭·닫힌 탭·세션 완료 및 워크스페이스별 캐시·오류를 깔끔히 초기화한다
-                self.tabs = vec![Tab::new(Page::MyTasks)];
-                self.active = 0;
-                self.closed_tabs.clear();
-                self.session_completed.clear();
-                self.expanded.clear();
-                self.draft = None;
-                self.last_created = None;
-                self.error = None;
-                self.sidebar = ipc::Sidebar::default();
-                self.my_tasks = None;
-                self.my_tasks_error = None;
-                self.projects.clear();
-                self.project_errors.clear();
-                self.project_overviews.clear();
-                self.project_overview_errors.clear();
-                self.inbox = None;
-                self.inbox_error = None;
-                self.inbox_expanded.clear();
-                self.details.clear();
-                self.details_lru.clear();
-                self.task_errors.clear();
-                self.rich.clear();
-                self.rich_lru.clear();
-                self.counts.clear();
-                self.assigned = None;
-                self.failed_images.clear();
-                self.projects_list = None;
-                self.projects_list_error = None;
-                self.projects_filter.clear();
-                self.portfolios_list = None;
-                self.portfolios_list_error = None;
-                self.portfolio_details.clear();
-                self.portfolio_detail_errors.clear();
-                self.team_details.clear();
-                self.team_detail_errors.clear();
-                self.user_profiles.clear();
-                self.user_profile_lists.clear();
-                self.user_profile_errors.clear();
-                self.search_results = None;
-                self.search_page_tasks = None;
-                self.search_page_error = None;
+                self.reset_workspace_state(&ws_gid);
                 Task::batch([
                     flush,
                     self.load_page(),
@@ -5590,6 +5914,21 @@ impl App {
                     Task::perform(ipc::inbox(ws_gid), Message::InboxLoaded),
                 ])
             }
+            Message::ExternalOpen(url) => match url {
+                None => self.focus_window(),
+                Some(raw) => match deeplink::parse(&raw) {
+                    deeplink::Target::External(ext) => self.update(Message::OpenUrl(ext)),
+                    deeplink::Target::InApp(route) => {
+                        let focus = self.focus_window();
+                        if self.conn == Conn::Ready {
+                            Task::batch([focus, self.apply_deeplink(route, false)])
+                        } else {
+                            self.pending_deeplink = Some(route);
+                            focus
+                        }
+                    }
+                },
+            },
         }
     }
 
@@ -6105,8 +6444,14 @@ impl App {
     fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
             iced::system::theme_changes().map(Message::SystemTheme),
-            // 트레이(테스트·캡처 실행에서는 띄우지 않음)
+            // 트레이·단일 인스턴스 소켓·데스크톱 알림(테스트·캡처 실행에서는 띄우지 않음)
             if cfg!(test) || shots::dir().is_some() { Subscription::none() } else { tray::subscription(self.lang == i18n::Lang::Ko) },
+            if cfg!(test) || shots::dir().is_some() { Subscription::none() } else { instance::subscription().map(Message::ExternalOpen) },
+            if cfg!(test) || shots::dir().is_some() || std::env::var("ASANA_UI_NOTIFY").is_ok_and(|v| v == "0") {
+                Subscription::none()
+            } else {
+                notify::subscription()
+            },
             event::listen_with(|ev, status, _| match ev {
                 Event::Window(window::Event::Opened { size, .. }) => Some(Message::Resized(size)),
                 Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
@@ -6149,6 +6494,14 @@ impl App {
             subs.push(event::listen_with(|ev, _, _| match ev {
                 Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Message::ResizeMove(position.x)),
                 Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => Some(Message::ResizeEnd),
+                _ => None,
+            }));
+        }
+        // 테이블 열 경계를 끄는 동안에만 커서 이동·놓기를 구독(유휴 이벤트 0)
+        if self.col_resizing.is_some() {
+            subs.push(event::listen_with(|ev, _, _| match ev {
+                Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Message::ColResizeMove(position.x)),
+                Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => Some(Message::ColResizeEnd),
                 _ => None,
             }));
         }

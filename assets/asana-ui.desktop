@@ -2,7 +2,7 @@
 Type=Application
 Name=Asana Unofficial
 Comment=Unofficial Linux client for Asana (not affiliated with Asana, Inc.)
-Exec=asana-ui
+Exec=asana-ui %U
 Icon=asana-ui
 Terminal=false
 Categories=Office;ProjectManagement;

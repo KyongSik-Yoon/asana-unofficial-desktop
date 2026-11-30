@@ -636,7 +636,17 @@ pub fn column_menu(app: &App, col: Option<crate::viewopts::ColId>, my: bool) -> 
         items.push(item(app, Some(Icon::Sort), l(ko, "Sort ascending", "오름차순 정렬"), None, set(Change::SortBy(k, true))));
         items.push(item(app, Some(Icon::Sort), l(ko, "Sort descending", "내림차순 정렬"), None, set(Change::SortBy(k, false))));
     }
-    let Some(c) = col else { return menu(app, items, 220.0) };
+    let width_target = match col {
+        None => crate::viewopts::ColWidthTarget::Name,
+        Some(c) => crate::viewopts::ColWidthTarget::Col(c),
+    };
+    let has_custom_w = app.view_opts().has_custom_width(&width_target);
+    let Some(c) = col else {
+        if has_custom_w {
+            items.push(item(app, Some(Icon::Refresh), l(ko, "Reset column width", "열 너비 초기화"), None, set(Change::ResetColWidth(width_target))));
+        }
+        return menu(app, items, 220.0);
+    };
     items.push(item(app, Some(Icon::Filter), l(ko, "Filter", "필터"), None, Message::ViewMenu(Some(Menu::Filter))));
     if let Some(g) = c.group_key() {
         items.push(item(app, Some(Icon::Group), l(ko, "Group by this column", "이 열로 그룹"), None, set(Change::Group(g))));
@@ -649,6 +659,9 @@ pub fn column_menu(app: &App, col: Option<crate::viewopts::ColId>, my: bool) -> 
     }
     if i + 1 < cols.len() {
         items.push(item(app, Some(Icon::ChevronRight), l(ko, "Move column right", "열을 오른쪽으로"), None, set(Change::MoveCol(c, 1, my))));
+    }
+    if has_custom_w {
+        items.push(item(app, Some(Icon::Refresh), l(ko, "Reset column width", "열 너비 초기화"), None, set(Change::ResetColWidth(width_target))));
     }
     items.push(item(app, Some(Icon::Close), l(ko, "Hide column", "열 숨기기"), None, set(Change::ToggleCol(c, my))));
     menu(app, items, 230.0)

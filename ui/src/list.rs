@@ -15,6 +15,11 @@ pub const SECTION_INPUT_ID: &str = "add-section-input";
 pub const SECTION_RENAME_ID: &str = "rename-section-input";
 pub const CF_EDIT_ID: &str = "cf-edit-input";
 pub const NO_SECTION: &str = "__none__";
+pub const NAME_MIN: f32 = 200.0;
+pub const NAME_MAX: f32 = 1200.0;
+pub const COL_MIN: f32 = 64.0;
+pub const COL_MAX: f32 = 600.0;
+const COL_GRIP_HALF: f32 = 3.0;
 const ROW_H: f32 = 36.0;
 const COL_DUE: f32 = 119.0;
 const COL_COLLAB: f32 = 129.0;
@@ -30,9 +35,24 @@ pub enum Kind {
     Search,
 }
 
+/// 테이블 열 경계 드래그 상태.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColResize {
+    pub target: crate::viewopts::ColWidthTarget,
+    pub start_x: Option<f32>,
+    pub start_w: f32,
+}
+
+pub fn clamp_col_width(target: &crate::viewopts::ColWidthTarget, w: f32) -> f32 {
+    match target {
+        crate::viewopts::ColWidthTarget::Name => w.clamp(NAME_MIN, NAME_MAX).round(),
+        crate::viewopts::ColWidthTarget::Col(_) | crate::viewopts::ColWidthTarget::CustomField(_) => w.clamp(COL_MIN, COL_MAX).round(),
+    }
+}
+
 use crate::viewopts::ColId as Col;
 
-fn col_width(c: Col) -> f32 {
+fn default_col_width(c: Col) -> f32 {
     match c {
         Col::Due | Col::StartDate => COL_DUE,
         Col::Collab => COL_COLLAB,
@@ -44,18 +64,92 @@ fn col_width(c: Col) -> f32 {
     }
 }
 
-/// 보기 설정의 열(Options → Show/hide columns)
-fn columns(app: &App, kind: Kind) -> Vec<(Col, f32)> {
-    app.view_opts().columns(kind == Kind::MyTasks).into_iter().map(|c| (c, col_width(c))).collect()
+fn effective_col_width(opts: &crate::viewopts::ViewOpts, c: Col) -> f32 {
+    opts.col_widths
+        .get(&c)
+        .copied()
+        .map(|w| w.clamp(COL_MIN, COL_MAX))
+        .unwrap_or_else(|| default_col_width(c))
 }
 
-/// 프로젝트 목록에서 보일 커스텀 필드 열(숨기지 않은 것 최대 6개)
-fn visible_cfs<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Vec<&'a CustomField> {
+fn effective_cf_width(opts: &crate::viewopts::ViewOpts, gid: &str) -> f32 {
+    opts.cf_widths.get(gid).copied().map(|w| w.clamp(COL_MIN, COL_MAX)).unwrap_or(COL_CF)
+}
+
+fn chars_for(w: f32, reserved: f32, per_char: f32, min: usize, max: usize) -> usize {
+    (((w - reserved) / per_char).floor().max(min as f32) as usize).min(max)
+}
+
+/// 보기 설정의 열(Options → Show/hide columns)과 실제 적용 너비
+fn columns(app: &App, kind: Kind) -> Vec<(Col, f32)> {
+    let opts = app.view_opts();
+    opts.columns(kind == Kind::MyTasks)
+        .into_iter()
+        .map(|c| (c, effective_col_width(&opts, c)))
+        .collect()
+}
+
+/// 프로젝트 목록에서 보일 커스텀 필드 열(숨기지 않은 것 최대 6개)과 실제 적용 너비
+fn visible_cfs<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Vec<(&'a CustomField, f32)> {
     if kind != Kind::Project {
         return Vec::new();
     }
-    let hidden = app.view_opts().hidden_cf;
-    list.custom_field_settings.iter().filter(|cf| !hidden.contains(&cf.gid)).take(6).collect()
+    let opts = app.view_opts();
+    list.custom_field_settings
+        .iter()
+        .filter(|cf| !opts.hidden_cf.contains(&cf.gid))
+        .take(6)
+        .map(|cf| (cf, effective_cf_width(&opts, &cf.gid)))
+        .collect()
+}
+
+fn avail_table_width(app: &App) -> f32 {
+    let side = if app.sidebar_open { crate::shell::panel_w(app) + 1.0 } else { 0.0 };
+    let pane = if app.tab().pane.is_some() && !app.pane_fullscreen { crate::shell::pane_w(app) + 1.0 } else { 0.0 };
+    (app.width - side - pane - 24.0).max(320.0)
+}
+
+struct TableLayout<'a> {
+    cols: Vec<(Col, f32)>,
+    cfs: Vec<(&'a CustomField, f32)>,
+    name_w: f32,
+    name_len: Length,
+    subtask_name_len: Length,
+    trail: f32,
+    extra_right: f32,
+    scroll_table_w: Option<f32>,
+}
+
+fn table_layout<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> TableLayout<'a> {
+    let opts = app.view_opts();
+    let narrow = app.tab().pane.is_some();
+    let cols = columns(app, kind);
+    let cfs = visible_cfs(app, list, kind);
+    let trail = if !narrow && cfs.is_empty() { TRAIL_COL } else { 0.0 };
+    let fixed_others = GUTTER
+        + cols.iter().map(|(_, w)| w + 1.0).sum::<f32>()
+        + cfs.iter().map(|(_, w)| w + 1.0).sum::<f32>()
+        + 1.0
+        + PLUS_COL
+        + trail;
+    let avail = avail_table_width(app);
+    let auto_name_w = (avail - fixed_others).max(NAME_MIN);
+    let has_custom_w = opts.name_width.is_some() || !opts.col_widths.is_empty() || !opts.cf_widths.is_empty();
+    let use_fixed = opts.name_width.is_some() || (has_custom_w && NAME_MIN + fixed_others > avail);
+    let name_w = opts.name_width.map(|w| w.clamp(NAME_MIN, NAME_MAX)).unwrap_or(auto_name_w);
+    let total_w = name_w + fixed_others;
+    let extra_right = if use_fixed { (avail - total_w).max(0.0) } else { 0.0 };
+    let scroll_table_w = (use_fixed && total_w > avail + 0.5).then_some(total_w);
+    TableLayout {
+        cols,
+        cfs,
+        name_w,
+        name_len: if use_fixed { Length::Fixed(name_w) } else { Length::Fill },
+        subtask_name_len: if use_fixed { Length::Fixed(name_w + GUTTER) } else { Length::Fill },
+        trail,
+        extra_right,
+        scroll_table_w,
+    }
 }
 
 pub fn col_label(app: &App, c: Col) -> &'static str {
@@ -110,7 +204,7 @@ pub fn view<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Mes
     }
 }
 
-fn header_cell<'a>(app: &'a App, label: &'a str, width: Length, pad: f32, key: Option<Col>, my: bool) -> Element<'a, Message> {
+fn header_cell<'a>(app: &'a App, label: &'a str, width: Length, pad_left: f32, pad_right: f32, key: Option<Col>, my: bool) -> Element<'a, Message> {
     let pal = app.pal;
     let open = app.view_menu == Some(crate::viewopts::Menu::Column(key));
     let hovered = app.header_hover == Some(key);
@@ -127,14 +221,47 @@ fn header_cell<'a>(app: &'a App, label: &'a str, width: Length, pad: f32, key: O
         space().width(0).into()
     };
     mouse_area(
-        container(row![t(label, ty::SMALL, pal.text_weak, theme::regular()), space::horizontal(), caret].align_y(Alignment::Center))
-            .width(width)
-            .height(Length::Fill)
-            .padding(Padding { left: pad, right: 6.0, ..Padding::ZERO })
-            .center_y(Length::Fill),
+        container(
+            row![
+                container(t(label, ty::SMALL, pal.text_weak, theme::regular())).width(Length::Fill).clip(true),
+                caret,
+            ]
+            .spacing(2)
+            .align_y(Alignment::Center),
+        )
+        .width(width)
+        .height(Length::Fill)
+        .padding(Padding { left: pad_left, right: pad_right, ..Padding::ZERO })
+        .center_y(Length::Fill),
     )
     .on_enter(Message::HeaderHover(Some(key)))
     .on_exit(Message::HeaderUnhover(key))
+    .into()
+}
+
+/// 열 머리글 오른쪽 경계의 드래그 리사이즈 그립(7px 히트 영역 = 좌 3px + 선 1px + 우 3px).
+/// 인접 헤더 셀에서 좌·우 3px씩 빼므로 중앙 1px 선이 본문 `vline`과 픽셀 단위로 정확히 일치한다.
+fn col_grip<'a>(app: &'a App, target: crate::viewopts::ColWidthTarget, current_w: f32) -> Element<'a, Message> {
+    let pal = app.pal;
+    let active = app.col_resizing.as_ref().is_some_and(|r| r.target == target);
+    let line_color = if active { pal.primary_bg } else { pal.border };
+    let line_w = if active { 2.0 } else { 1.0 };
+    let right_pad = if active { COL_GRIP_HALF - 1.0 } else { COL_GRIP_HALF };
+    let h = ROW_H - 1.0;
+    mouse_area(
+        row![
+            space().width(Length::Fixed(COL_GRIP_HALF)).height(Length::Fixed(h)),
+            container(space()).width(Length::Fixed(line_w)).height(Length::Fixed(h)).style(move |_| container::Style {
+                background: Some(Background::Color(line_color)),
+                ..Default::default()
+            }),
+            space().width(Length::Fixed(right_pad)).height(Length::Fixed(h)),
+        ]
+        .height(Length::Fixed(h)),
+    )
+    .on_press(Message::ColResizeStart(target.clone(), current_w))
+    .on_double_click(Message::ColResizeReset(target))
+    .interaction(iced::mouse::Interaction::ResizingHorizontally)
     .into()
 }
 
@@ -147,31 +274,47 @@ const TRAIL_COL: f32 = 137.0;
 fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message> {
     let pal = app.pal;
     let s = app.s;
-    let narrow = app.tab().pane.is_some();
     let my = kind == Kind::MyTasks;
-    let cols = columns(app, kind);
-    let cfs = visible_cfs(app, list, kind);
-    let mut head = row![space().width(GUTTER), header_cell(app, s.col_name, Length::Fill, 4.0, None, my)];
-    for &(c, w) in &cols {
-        head = head.push(widgets::vline(pal.border, ROW_H));
-        head = head.push(header_cell(app, col_label(app, c), Length::Fixed(w), 8.0, Some(c), my));
+    let layout = table_layout(app, list, kind);
+    let name_head_len = match layout.name_len {
+        Length::Fixed(w) => Length::Fixed((w - COL_GRIP_HALF).max(0.0)),
+        other => other,
+    };
+    let mut head = row![
+        space().width(GUTTER),
+        header_cell(app, s.col_name, name_head_len, 4.0, 3.0, None, my),
+        col_grip(app, crate::viewopts::ColWidthTarget::Name, layout.name_w),
+    ];
+    for &(c, w) in &layout.cols {
+        head = head.push(header_cell(
+            app,
+            col_label(app, c),
+            Length::Fixed((w - COL_GRIP_HALF * 2.0).max(0.0)),
+            5.0,
+            3.0,
+            Some(c),
+            my,
+        ));
+        head = head.push(col_grip(app, crate::viewopts::ColWidthTarget::Col(c), w));
     }
-    for cf in &cfs {
-        head = head.push(widgets::vline(pal.border, ROW_H));
+    for &(cf, w) in &layout.cfs {
         head = head.push(
-            container(t(ellipsize(&cf.name, 14), ty::SMALL, pal.text_weak, theme::regular()))
-                .width(Length::Fixed(COL_CF))
+            container(t(ellipsize(&cf.name, chars_for(w, 16.0, 7.2, 4, 60)), ty::SMALL, pal.text_weak, theme::regular()))
+                .width(Length::Fixed((w - COL_GRIP_HALF * 2.0).max(0.0)))
                 .height(Length::Fill)
-                .padding([0, 8])
+                .padding([0, 5])
                 .center_y(Length::Fill)
                 .clip(true),
         );
+        head = head.push(col_grip(app, crate::viewopts::ColWidthTarget::CustomField(cf.gid.clone()), w));
     }
-    head = head.push(widgets::vline(pal.border, ROW_H));
     // 웹: 머리글 "+" → 열 추가(앱은 보이기/숨기기 목록)
-    head = head.push(crate::toolbar::add_column(app, kind == Kind::MyTasks, PLUS_COL, ROW_H));
-    if !narrow && cfs.is_empty() {
-        head = head.push(space().width(TRAIL_COL));
+    head = head.push(crate::toolbar::add_column(app, kind == Kind::MyTasks, PLUS_COL - COL_GRIP_HALF, ROW_H));
+    if layout.trail > 0.0 {
+        head = head.push(space().width(layout.trail));
+    }
+    if layout.extra_right > 0.0 {
+        head = head.push(space().width(layout.extra_right));
     }
     let head = column![
         row![space().width(GUTTER), widgets::divider(pal.border)],
@@ -214,9 +357,9 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
             body = body.push(add_row(app, &section.gid, true, app.s.add_task_row));
         }
         for task in rows {
-            body = body.push(task_row(app, task, &cols, narrow, &cfs));
+            body = body.push(task_row(app, task, &layout));
             if app.expanded.contains(&task.gid) {
-                body = body.push(subtask_rows(app, task, &cols, narrow, cfs.len()));
+                body = body.push(subtask_rows(app, task, &layout));
             }
             if after.as_deref() == Some(task.gid.as_str()) {
                 body = body.push(add_row(app, &section.gid, true, app.s.write_task_name));
@@ -241,17 +384,25 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
                 .into(),
         });
     }
-    container(
-        column![
-            head,
-            scrollable(body.padding(Padding { bottom: 120.0, ..Padding::ZERO }))
-                .height(Length::Fill)
-                .direction(crate::shell::thin_scrollbar())
-                .style(crate::shell::scroll_style(app.pal)),
-        ],
-    )
-    .padding(Padding { left: 0.0, right: 24.0, ..Padding::ZERO })
-    .into()
+    let table_col = column![
+        head,
+        scrollable(body.padding(Padding { bottom: 120.0, ..Padding::ZERO }))
+            .height(Length::Fill)
+            .direction(crate::shell::thin_scrollbar())
+            .style(crate::shell::scroll_style(app.pal)),
+    ];
+    let inner: Element<Message> = match layout.scroll_table_w {
+        Some(w) => scrollable(table_col.width(Length::Fixed(w)).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(6).scroller_width(6).margin(1)))
+            .style(crate::shell::scroll_style(app.pal))
+            .into(),
+        None => table_col.into(),
+    };
+    container(inner)
+        .padding(Padding { left: 0.0, right: 24.0, ..Padding::ZERO })
+        .into()
 }
 
 /// 새 섹션 이름 입력(Enter 로 만들기, Esc 로 취소)
@@ -467,13 +618,17 @@ fn count<'a>(app: &'a App, n: u32, icon: Icon) -> Element<'a, Message> {
 
 /// 웹 칩: 회색 바탕 r4, 색 사각형(아이콘 포함) 14 r3 + 이름 14px.
 pub fn project_chip_icon<'a>(app: &'a App, name: &str, color: Option<&str>, icon: Option<&str>) -> Element<'a, Message> {
+    project_chip_icon_max(app, name, color, icon, 16)
+}
+
+fn project_chip_icon_max<'a>(app: &'a App, name: &str, color: Option<&str>, icon: Option<&str>, max_chars: usize) -> Element<'a, Message> {
     let pal = app.pal;
     let mark: Element<Message> = match icon.filter(|s| !s.is_empty()) {
         Some(ic) => crate::shell::project_icon(color, Some(ic), 14.0, 9.0, 3.0),
         None => widgets::swatch(color, 12.0, 3.0),
     };
     container(
-        row![mark, t(ellipsize(name, 16), (14.0, 20.0), pal.nav_text, theme::regular())]
+        row![mark, t(ellipsize(name, max_chars), (14.0, 20.0), pal.nav_text, theme::regular())]
             .spacing(6)
             .align_y(Alignment::Center),
     )
@@ -488,8 +643,12 @@ pub fn project_chip_icon<'a>(app: &'a App, name: &str, color: Option<&str>, icon
 
 /// 태그 알약(색상 반영)
 pub fn tag_pill<'a>(pal: crate::theme::Palette, name: &str, color: Option<&str>) -> Element<'a, Message> {
+    tag_pill_max(pal, name, color, 14)
+}
+
+fn tag_pill_max<'a>(pal: crate::theme::Palette, name: &str, color: Option<&str>, max_chars: usize) -> Element<'a, Message> {
     let (bg, fg) = theme::project_chip(color, pal.dark);
-    container(t(ellipsize(name, 14), ty::SMALL, fg, theme::regular()))
+    container(t(ellipsize(name, max_chars), ty::SMALL, fg, theme::regular()))
         .padding([1, 7])
         .style(move |_| container::Style {
             background: Some(Background::Color(bg)),
@@ -501,27 +660,35 @@ pub fn tag_pill<'a>(pal: crate::theme::Palette, name: &str, color: Option<&str>)
 
 /// 프로젝트 커스텀 필드 셀(읽기 + 인라인 편집)
 pub fn cf_cell<'a>(app: &'a App, task_gid: &str, def: &'a CustomField, val: Option<&'a CustomField>) -> Element<'a, Message> {
+    cf_cell_w(app, task_gid, def, val, None)
+}
+
+fn cf_cell_w<'a>(app: &'a App, task_gid: &str, def: &'a CustomField, val: Option<&'a CustomField>, col_w: Option<f32>) -> Element<'a, Message> {
     let pal = app.pal;
     let f = val.unwrap_or(def);
     let kind = if !f.kind.is_empty() { f.kind.as_str() } else { def.kind.as_str() };
     let opts = if !f.enum_options.is_empty() { &f.enum_options } else { &def.enum_options };
     let tg = task_gid.to_string();
     let fg = def.gid.clone();
+    let enum_max = col_w.map(|w| chars_for(w, 34.0, 7.2, 4, 60)).unwrap_or(14);
+    let multi_max = col_w.map(|w| chars_for(w / 2.0, 22.0, 7.2, 4, 30)).unwrap_or(12);
+    let multi_count = col_w.map(|w| if w >= 260.0 { 4 } else if w >= 190.0 { 3 } else { 2 }).unwrap_or(2);
+    let text_max = col_w.map(|w| chars_for(w, 28.0, 7.2, 4, 80)).unwrap_or(16);
 
     match kind {
         "enum" | "multi_enum" => {
             let open = app.cf_menu.as_ref().is_some_and(|(t, c)| t == task_gid && c == &def.gid);
             let display: Element<Message> = if kind == "multi_enum" && !f.multi_enum_values.is_empty() {
                 let mut r = row![].spacing(4).align_y(Alignment::Center);
-                for ev in f.multi_enum_values.iter().take(2) {
-                    r = r.push(widgets::project_chip(pal, &ellipsize(&ev.name, 12), ev.color.as_deref()));
+                for ev in f.multi_enum_values.iter().take(multi_count) {
+                    r = r.push(widgets::project_chip(pal, &ellipsize(&ev.name, multi_max), ev.color.as_deref()));
                 }
-                if f.multi_enum_values.len() > 2 {
-                    r = r.push(t(format!("+{}", f.multi_enum_values.len() - 2), ty::SMALL, pal.text_weak, theme::regular()));
+                if f.multi_enum_values.len() > multi_count {
+                    r = r.push(t(format!("+{}", f.multi_enum_values.len() - multi_count), ty::SMALL, pal.text_weak, theme::regular()));
                 }
                 r.into()
             } else if let Some(dv) = f.display_value.as_deref().filter(|s| !s.is_empty()) {
-                widgets::project_chip(pal, &ellipsize(dv, 14), f.enum_color.as_deref())
+                widgets::project_chip(pal, &ellipsize(dv, enum_max), f.enum_color.as_deref())
             } else {
                 t("—", ty::SMALL, pal.text_disabled, theme::regular()).into()
             };
@@ -593,7 +760,7 @@ pub fn cf_cell<'a>(app: &'a App, task_gid: &str, def: &'a CustomField, val: Opti
             };
             let shown = f.display_value.as_deref().filter(|s| !s.is_empty()).unwrap_or("—");
             let color = if shown == "—" { pal.text_disabled } else { pal.text };
-            button(t(ellipsize(shown, 16), ty::SMALL, color, theme::regular()))
+            button(t(ellipsize(shown, text_max), ty::SMALL, color, theme::regular()))
                 .on_press(Message::CfStartEdit(tg, fg, cur))
                 .padding([2, 4])
                 .style(widgets::ghost_style(pal, 4.0, color))
@@ -601,12 +768,12 @@ pub fn cf_cell<'a>(app: &'a App, task_gid: &str, def: &'a CustomField, val: Opti
         }
         _ => {
             let shown = f.display_value.as_deref().filter(|s| !s.is_empty()).unwrap_or("—");
-            t(ellipsize(shown, 16), ty::SMALL, if shown == "—" { pal.text_disabled } else { pal.text_weak }, theme::regular()).into()
+            t(ellipsize(shown, text_max), ty::SMALL, if shown == "—" { pal.text_disabled } else { pal.text_weak }, theme::regular()).into()
         }
     }
 }
 
-fn task_row<'a>(app: &'a App, task: &'a TaskRow, cols: &[(Col, f32)], narrow: bool, cfs: &[&'a CustomField]) -> Element<'a, Message> {
+fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> Element<'a, Message> {
     let pal = app.pal;
     let selected = app.tab().pane.as_deref() == Some(task.gid.as_str()) || app.tab().selected.as_deref() == Some(task.gid.as_str()) || app.multi.contains(&task.gid);
     let name_color = if task.completed { pal.text_weak } else { pal.text };
@@ -634,6 +801,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, cols: &[(Col, f32)], narrow: bo
     ]
     .align_y(Alignment::Center);
     // 웹: 이름을 누르면 그 자리에서 편집, Enter 저장 + 아래 새 줄
+    let name_max = chars_for(layout.name_w, 120.0, 7.5, 10, 200);
     let name_el: Element<Message> = match renaming {
         Some(value) => text_input("", value)
             .id(RENAME_ID)
@@ -642,7 +810,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, cols: &[(Col, f32)], narrow: bo
             .size(14)
             .padding([1, 4])
             .font(theme::regular())
-            .width(Length::Fixed(if narrow { 300.0 } else { 600.0 }))
+            .width(Length::Fixed((layout.name_w - 90.0).clamp(160.0, 800.0)))
             .style(move |_, _| text_input::Style {
                 background: Background::Color(pal.bg),
                 border: Border { radius: 2.0.into(), width: 1.0, color: pal.border_hover },
@@ -652,7 +820,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, cols: &[(Col, f32)], narrow: bo
                 selection: pal.selected_bg,
             })
             .into(),
-        None => button(t(ellipsize(&task.name, if narrow { 40 } else { 90 }), (14.0, 20.0), name_color, theme::regular()))
+        None => button(t(ellipsize(&task.name, name_max), (14.0, 20.0), name_color, theme::regular()))
             .on_press(Message::StartRename(task.gid.clone()))
             .padding(0)
             .style(row_style(Color::TRANSPARENT, None))
@@ -700,10 +868,10 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, cols: &[(Col, f32)], narrow: bo
     } else {
         space().width(GUTTER).into()
     };
-    let mut r = row![handle, container(name).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).clip(true)];
+    let mut r = row![handle, container(name).width(layout.name_len).height(Length::Fill).center_y(Length::Fill).clip(true)];
     let ws_name = app.me.as_ref().map(|m| m.workspace.name.as_str()).unwrap_or("");
     let dim_text = if task.completed { pal.text_weak } else { pal.text };
-    for &(c, w) in cols {
+    for &(c, w) in &layout.cols {
         let date_cell = |d: Option<&str>| -> Element<Message> {
             match d.and_then(crate::dates::parse) {
                 Some(d) => t(crate::dates::absolute(d, app.lang, crate::dates::today()), ty::SMALL, dim_text, theme::regular()).into(),
@@ -712,7 +880,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, cols: &[(Col, f32)], narrow: bo
         };
         let content: Element<Message> = match c {
             Col::CreatedBy => match &task.created_by {
-                Some(a) => row![app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0), t(ellipsize(&a.name, 14), ty::BODY, dim_text, theme::regular())]
+                Some(a) => row![app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0), t(ellipsize(&a.name, chars_for(w, 48.0, 8.0, 3, 60)), ty::BODY, dim_text, theme::regular())]
                     .spacing(6)
                     .align_y(Alignment::Center)
                     .into(),
@@ -728,11 +896,12 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, cols: &[(Col, f32)], narrow: bo
                 // 웹: 담당자(보통 나)를 뺀 협업자만
                 let skip = task.assignee.as_ref().map(|a| a.gid.as_str()).unwrap_or("");
                 let others: Vec<_> = task.followers.iter().filter(|f| f.gid != skip).collect();
-                for f in others.iter().take(4) {
+                let max_av = (((w - 24.0) / 21.0).floor() as usize).clamp(1, 12);
+                for f in others.iter().take(max_av) {
                     av = av.push(app.avatar(&f.gid, &f.name, f.photo.as_deref(), 24.0));
                 }
-                if others.len() > 4 {
-                    av = av.push(t(format!(" +{}", others.len() - 4), ty::SMALL, pal.text_weak, theme::regular()));
+                if others.len() > max_av {
+                    av = av.push(t(format!(" +{}", others.len() - max_av), ty::SMALL, pal.text_weak, theme::regular()));
                 }
                 av.into()
             }
@@ -741,7 +910,11 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, cols: &[(Col, f32)], narrow: bo
                 let list_p = if !task.projects.is_empty() { &task.projects } else { &task.parent_projects };
                 match list_p.first() {
                     Some(p) => {
-                        let mut pr = row![project_chip_icon(app, &p.name, p.color.as_deref(), p.icon.as_deref())].spacing(4).align_y(Alignment::Center);
+                        let extra = if list_p.len() > 1 { 24.0 } else { 0.0 };
+                        let chip_max = chars_for(w, 54.0 + extra, 8.0, 4, 80);
+                        let mut pr = row![project_chip_icon_max(app, &p.name, p.color.as_deref(), p.icon.as_deref(), chip_max)]
+                            .spacing(4)
+                            .align_y(Alignment::Center);
                         if list_p.len() > 1 {
                             pr = pr.push(t(format!("+{}", list_p.len() - 1), ty::SMALL, pal.text_weak, theme::regular()));
                         }
@@ -751,12 +924,15 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, cols: &[(Col, f32)], narrow: bo
                 }
             }
             Col::Tags => {
+                let max_tags = if w >= 340.0 { 4 } else if w >= 240.0 { 3 } else { 2 };
+                let shown = task.tags.len().min(max_tags).max(1) as f32;
+                let tag_max = chars_for(w / shown, 24.0, 7.5, 4, 60);
                 let mut tr = row![].spacing(4).align_y(Alignment::Center);
-                for g in task.tags.iter().take(2) {
-                    tr = tr.push(tag_pill(pal, &g.name, g.color.as_deref()));
+                for g in task.tags.iter().take(max_tags) {
+                    tr = tr.push(tag_pill_max(pal, &g.name, g.color.as_deref(), tag_max));
                 }
-                if task.tags.len() > 2 {
-                    tr = tr.push(t(format!("+{}", task.tags.len() - 2), ty::SMALL, pal.text_weak, theme::regular()));
+                if task.tags.len() > max_tags {
+                    tr = tr.push(t(format!("+{}", task.tags.len() - max_tags), ty::SMALL, pal.text_weak, theme::regular()));
                 }
                 tr.into()
             }
@@ -783,7 +959,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, cols: &[(Col, f32)], narrow: bo
             }
             Col::Assignee => {
                 let inner: Element<Message> = match &task.assignee {
-                    Some(a) => row![app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0), t(ellipsize(&a.name, 14), ty::BODY, dim_text, theme::regular())]
+                    Some(a) => row![app.avatar(&a.gid, &a.name, a.photo.as_deref(), 24.0), t(ellipsize(&a.name, chars_for(w, 48.0, 8.0, 3, 60)), ty::BODY, dim_text, theme::regular())]
                         .spacing(6)
                         .align_y(Alignment::Center)
                         .into(),
@@ -800,15 +976,18 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, cols: &[(Col, f32)], narrow: bo
         r = r.push(widgets::vline(pal.border, ROW_H));
         r = r.push(cell(content, w));
     }
-    for cf in cfs {
+    for &(cf, w) in &layout.cfs {
         let val = task.custom_fields.iter().find(|x| x.gid == cf.gid);
         r = r.push(widgets::vline(pal.border, ROW_H));
-        r = r.push(cell(cf_cell(app, &task.gid, cf, val), COL_CF));
+        r = r.push(cell(cf_cell_w(app, &task.gid, cf, val, Some(w)), w));
     }
     r = r.push(widgets::vline(pal.border, ROW_H));
     r = r.push(space().width(PLUS_COL));
-    if !narrow && cfs.is_empty() {
-        r = r.push(space().width(TRAIL_COL));
+    if layout.trail > 0.0 {
+        r = r.push(space().width(layout.trail));
+    }
+    if layout.extra_right > 0.0 {
+        r = r.push(space().width(layout.extra_right));
     }
     let gid = task.gid.clone();
     let dragged = app.dragging.as_deref() == Some(task.gid.as_str());
@@ -842,12 +1021,13 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, cols: &[(Col, f32)], narrow: bo
 }
 
 /// 펼친 하위 작업(웹: 30px 들여쓰기, 이름 칸 끝에 담당자 아바타·클릭 편집, 마감일 피커, 마지막에 "Add subtask")
-fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, cols: &[(Col, f32)], narrow: bool, cf_count: usize) -> Element<'a, Message> {
+fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, layout: &TableLayout<'a>) -> Element<'a, Message> {
     let pal = app.pal;
     let mut col = column![];
     let Some(d) = app.details.get(&parent.gid) else {
         return container(t(app.s.loading, ty::SMALL, pal.text_weak, theme::regular())).padding(Padding { left: 102.0, top: 8.0, bottom: 8.0, ..Padding::ZERO }).into();
     };
+    let sub_name_max = chars_for(layout.name_w, 150.0, 7.5, 10, 180);
     // 웹(내 작업 기본 필터: 미완료)처럼 완료된 하위 작업은 숨긴다(이번 세션에 완료한 것은 남김)
     for st in d.subtasks.iter().filter(|s| !s.completed || app.session_completed.contains(&s.gid)) {
         let selected = app.tab().pane.as_deref() == Some(st.gid.as_str()) || app.tab().selected.as_deref() == Some(st.gid.as_str());
@@ -855,7 +1035,7 @@ fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, cols: &[(Col, f32)], narr
             space().width(78 + GUTTER as u32),
             status_mark(app, st, 16.0),
             space().width(8),
-            t(ellipsize(&st.name, if narrow { 36 } else { 80 }), (14.0, 20.0), if st.completed { pal.text_weak } else { pal.text }, theme::regular()),
+            t(ellipsize(&st.name, sub_name_max), (14.0, 20.0), if st.completed { pal.text_weak } else { pal.text }, theme::regular()),
             space::horizontal(),
         ]
         .align_y(Alignment::Center);
@@ -865,8 +1045,8 @@ fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, cols: &[(Col, f32)], narr
         };
         name = name.push(button(who).on_press(Message::OpenAssigneePicker(st.gid.clone())).padding(0).style(row_style(Color::TRANSPARENT, None)));
         name = name.push(space().width(12));
-        let mut r = row![container(name).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).clip(true)];
-        for &(c, w) in cols {
+        let mut r = row![container(name).width(layout.subtask_name_len).height(Length::Fill).center_y(Length::Fill).clip(true)];
+        for &(c, w) in &layout.cols {
             let content: Element<Message> = match c {
                 Col::Due => due_cell(app, st, crate::picker::Anchor::Row),
                 _ => space().into(),
@@ -874,14 +1054,17 @@ fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, cols: &[(Col, f32)], narr
             r = r.push(widgets::vline(pal.border, ROW_H));
             r = r.push(cell(content, w));
         }
-        for _ in 0..cf_count {
+        for &(_, w) in &layout.cfs {
             r = r.push(widgets::vline(pal.border, ROW_H));
-            r = r.push(cell(space().into(), COL_CF));
+            r = r.push(cell(space().into(), w));
         }
         r = r.push(widgets::vline(pal.border, ROW_H));
         r = r.push(space().width(PLUS_COL));
-        if !narrow && cf_count == 0 {
-            r = r.push(space().width(TRAIL_COL));
+        if layout.trail > 0.0 {
+            r = r.push(space().width(layout.trail));
+        }
+        if layout.extra_right > 0.0 {
+            r = r.push(space().width(layout.extra_right));
         }
         col = col.push(column![
             button(r.height(Length::Fixed(ROW_H - 1.0)).align_y(Alignment::Center))

@@ -3249,6 +3249,154 @@ fn onboarding_no_token_flow_and_non_token_error_separation() {
     assert_eq!(app.conn, Conn::Failed(sock_err.into()));
 }
 
+#[test]
+fn deeplink_cold_boot_and_running_external_open() {
+    let (mut app, _) = App::new();
+    let me = crate::ipc::Me {
+        gid: "10".into(),
+        name: "Sam".into(),
+        email: "sam@example.com".into(),
+        photo: None,
+        workspaces: vec![
+            Ref { gid: "100".into(), name: "Main WS".into() },
+            Ref { gid: "200".into(), name: "Other WS".into() },
+        ],
+        workspace: Ref { gid: "100".into(), name: "Main WS".into() },
+    };
+
+    // 1. 연결 전 들어온 딥링크는 pending_deeplink 에 보관됐다가 Booted 직후 적용된다
+    let _ = app.update(Message::ExternalOpen(Some(
+        "https://app.asana.com/1/100/project/500/board/999/task/600/comment/700".into(),
+    )));
+    assert!(app.pending_deeplink.is_some());
+
+    let _ = app.update(Message::Booted(Ok(me)));
+    assert!(app.pending_deeplink.is_none());
+    assert_eq!(app.tab().page, Page::Project { gid: "500".into(), name: String::new() });
+    assert_eq!(app.tab().mode, crate::ListMode::Board);
+    assert_eq!(app.tab().pane.as_deref(), Some("600"));
+    assert_eq!(app.highlighted_comment.as_deref(), Some("700"));
+
+    // 2. 프로젝트 로드 완료 시 빈 탭 이름이 서버 이름으로 채워진다
+    let _ = app.update(Message::ProjectLoaded(
+        "500".into(),
+        Ok(TaskList { gid: "500".into(), name: "Backend Roadmap".into(), ..Default::default() }),
+    ));
+    assert_eq!(app.tab().page, Page::Project { gid: "500".into(), name: "Backend Roadmap".into() });
+
+    // 3. 실행 중 다른 워크스페이스 링크 수신 시 워크스페이스 전환 후 해당 페이지·태스크로 이동
+    let _ = app.update(Message::ExternalOpen(Some("https://app.asana.com/1/200/inbox/800/item/900/story/901".into())));
+    assert_eq!(app.workspace(), "200");
+    assert_eq!(app.tab().page, Page::Inbox);
+    assert_eq!(app.tab().pane.as_deref(), Some("900"));
+    assert_eq!(app.highlighted_comment.as_deref(), Some("901"));
+
+    // 4. 구형 프로필·포트폴리오·작업 전용 링크 이동
+    let _ = app.update(Message::ExternalOpen(Some("https://app.asana.com/0/portfolio/777/list".into())));
+    assert_eq!(app.tab().page, Page::Portfolio { gid: "777".into(), name: String::new() });
+    assert_eq!(app.tab().pane, None);
+    assert_eq!(app.highlighted_comment, None);
+
+    let _ = app.update(Message::ExternalOpen(Some("https://app.asana.com/0/0/444/555".into())));
+    assert_eq!(app.tab().page, Page::Portfolio { gid: "777".into(), name: String::new() });
+    assert_eq!(app.tab().pane.as_deref(), Some("444"));
+    assert_eq!(app.highlighted_comment.as_deref(), Some("555"));
+
+    // 5. 앱 미지원 웹 전용 링크(messages, rules 등)는 현재 화면 상태를 깨뜨리지 않고 브라우저 폴백
+    let _ = app.update(Message::ExternalOpen(Some("https://app.asana.com/1/200/project/500/messages".into())));
+    assert_eq!(app.tab().page, Page::Portfolio { gid: "777".into(), name: String::new() });
+    assert_eq!(app.tab().pane.as_deref(), Some("444"));
+}
+
+#[test]
+fn desktop_notification_activation_opens_task_project_or_inbox() {
+    let mut app = fixture();
+    app.inbox = Some(vec![crate::ipc::Notification {
+        gid: "n1".into(),
+        is_read: false,
+        story_gid: Some("s1".into()),
+        work_objects: vec![crate::ipc::WorkObject {
+            gid: "t1".into(),
+            name: "테스트 작업".into(),
+            resource_type: "task".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }]);
+
+    // 1. 작업 알림 클릭 → 수신함 이동 + 읽음 처리 + 작업 패널 열기 + 댓글 강조
+    let _ = app.update(Message::NotifyActivated(crate::notify::Action::Task {
+        task_gid: "t1".into(),
+        story_gid: Some("s1".into()),
+    }));
+    assert_eq!(app.tab().page, Page::Inbox);
+    assert_eq!(app.tab().pane.as_deref(), Some("t1"));
+    assert_eq!(app.highlighted_comment.as_deref(), Some("s1"));
+    assert!(app.inbox.as_ref().unwrap()[0].is_read);
+
+    // 2. 프로젝트 알림 클릭 → 해당 프로젝트 페이지로 이동
+    let _ = app.update(Message::NotifyActivated(crate::notify::Action::Project {
+        gid: "p1".into(),
+        name: "Website relaunch".into(),
+    }));
+    assert_eq!(app.tab().page, Page::Project { gid: "p1".into(), name: "Website relaunch".into() });
+
+    // 3. 묶음 알림 클릭 → 수신함으로 이동
+    let _ = app.update(Message::NotifyActivated(crate::notify::Action::Inbox));
+    assert_eq!(app.tab().page, Page::Inbox);
+}
+
+#[test]
+fn table_column_resize_drag_clamp_reset_and_renders() {
+    use crate::viewopts::{ColId, ColWidthTarget};
+
+    let mut app = fixture();
+    // 1. Projects 열 드래그 리사이즈(+120px)
+    let _ = app.update(Message::ColResizeStart(ColWidthTarget::Col(ColId::Projects), 199.0));
+    assert!(app.col_resizing.is_some());
+    let _ = app.update(Message::ColResizeMove(400.0));
+    let _ = app.update(Message::ColResizeMove(520.0));
+    let _ = app.update(Message::ColResizeEnd);
+    assert!(app.col_resizing.is_none());
+    assert_eq!(app.view_opts().col_widths.get(&ColId::Projects).copied(), Some(319.0));
+
+    // 열 머리글 메뉴에 "Reset column width" 항목이 노출되고 클릭 시 초기화된다
+    let _ = app.update(Message::ViewMenu(Some(crate::viewopts::Menu::Column(Some(ColId::Projects)))));
+    let msgs = clicks(&app, "Reset column width");
+    assert!(
+        msgs.iter().any(|m| matches!(
+            m,
+            Message::ViewSet(crate::viewopts::Change::ResetColWidth(ColWidthTarget::Col(ColId::Projects)))
+        )),
+        "got {msgs:?}"
+    );
+    let _ = app.update(Message::ViewMenu(None));
+
+    // 2. 극단값 클램프 및 더블클릭 초기화
+    let _ = app.update(Message::ColResizeStart(ColWidthTarget::Col(ColId::Due), 119.0));
+    let _ = app.update(Message::ColResizeMove(300.0));
+    let _ = app.update(Message::ColResizeMove(50.0)); // -250 → COL_MIN(64)
+    assert_eq!(app.view_opts().col_widths.get(&ColId::Due).copied(), Some(crate::list::COL_MIN));
+    let _ = app.update(Message::ColResizeReset(ColWidthTarget::Col(ColId::Due)));
+    assert!(!app.view_opts().col_widths.contains_key(&ColId::Due));
+
+    // 3. 이름 열 + 여러 열을 크게 넓혀 가로 스크롤 상태에서도 레이아웃·렌더링이 깨지지 않는다
+    let _ = app.update(Message::ColResizeStart(ColWidthTarget::Name, 500.0));
+    let _ = app.update(Message::ColResizeMove(100.0));
+    let _ = app.update(Message::ColResizeMove(700.0)); // +600 → 1100
+    let _ = app.update(Message::ColResizeEnd);
+    assert_eq!(app.view_opts().name_width, Some(1100.0));
+
+    let _ = app.update(Message::ColResizeStart(ColWidthTarget::Col(ColId::Visibility), 170.0));
+    let _ = app.update(Message::ColResizeMove(100.0));
+    let _ = app.update(Message::ColResizeMove(900.0)); // clamp COL_MAX(600)
+    let _ = app.update(Message::ColResizeEnd);
+    assert_eq!(app.view_opts().col_widths.get(&ColId::Visibility).copied(), Some(crate::list::COL_MAX));
+
+    let _ = sim(&app);
+}
+
+
 
 
 

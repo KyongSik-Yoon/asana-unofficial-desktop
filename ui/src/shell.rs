@@ -119,7 +119,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if let Some(msg) = app.toast.as_deref().or(app.error.as_deref()) {
         layers.push(toast(app, msg, app.error.is_some() && app.toast.is_none()));
     }
-    if app.resizing.is_some() {
+    if app.resizing.is_some() || app.col_resizing.is_some() {
         layers.push(
             mouse_area(space().width(Length::Fill).height(Length::Fill))
                 .interaction(iced::mouse::Interaction::ResizingHorizontally)
