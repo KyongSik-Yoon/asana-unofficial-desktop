@@ -625,6 +625,12 @@ pub struct App {
     /// 보드 카드 좋아요 수 호버 시 지연 조회한 사용자 목록(task_gid -> users)
     pub task_likes: HashMap<String, Vec<ipc::UserRef>>,
     task_likes_loading: HashSet<String>,
+    /// 태스크 패널에서 펼친 답글 스레드(부모 comment_gid 또는 story gid)
+    pub expanded_threads: HashSet<String>,
+    /// 태스크 패널 프로젝트 아래 커스텀 필드 접힘 여부
+    pub pane_proj_collapsed: bool,
+    /// 태스크 패널 하위작업 정렬(true: 미완료 우선)
+    pub subtask_sort_incomplete: bool,
     /// 마우스가 올라간 태스크 패널 프로젝트 행(× 제거 버튼 표시)
     pub pane_proj_hover: Option<String>,
     /// 마우스가 올라간 리사이즈 경계선
@@ -769,6 +775,9 @@ pub enum Message {
     ReactionUsersLoaded(String, String, Result<Vec<ipc::UserRef>, String>),
     TaskLikesHover(String),
     TaskLikesLoaded(String, Result<Vec<ipc::UserRef>, String>),
+    ToggleThread(String),
+    TogglePaneProjFields,
+    ToggleSubtaskSort,
     PaneProjHover(Option<String>),
     PaneProjUnhover(String),
     GripHover(Option<shell::Divider>),
@@ -1223,6 +1232,9 @@ impl App {
             reaction_loading: HashSet::new(),
             task_likes: HashMap::new(),
             task_likes_loading: HashSet::new(),
+            expanded_threads: HashSet::new(),
+            pane_proj_collapsed: false,
+            subtask_sort_incomplete: false,
             pane_proj_hover: None,
             grip_hover: None,
             tab_down: false,
@@ -3882,6 +3894,7 @@ impl App {
                     return self.update(Message::OpenUrl(url));
                 };
                 let parent_story_gid = target.gid.clone();
+                self.expanded_threads.insert(comment_gid.clone());
                 self.story_edit = None;
                 if !self.story_reply.as_ref().is_some_and(|r| r.task == task && r.parent_story_gid == parent_story_gid) {
                     self.story_reply = Some(StoryReply {
@@ -4476,6 +4489,20 @@ impl App {
                 if let Ok(users) = res {
                     self.task_likes.insert(gid, users);
                 }
+                Task::none()
+            }
+            Message::ToggleThread(key) => {
+                if !self.expanded_threads.remove(&key) {
+                    self.expanded_threads.insert(key);
+                }
+                Task::none()
+            }
+            Message::TogglePaneProjFields => {
+                self.pane_proj_collapsed = !self.pane_proj_collapsed;
+                Task::none()
+            }
+            Message::ToggleSubtaskSort => {
+                self.subtask_sort_incomplete = !self.subtask_sort_incomplete;
                 Task::none()
             }
             Message::PaneProjHover(k) => {

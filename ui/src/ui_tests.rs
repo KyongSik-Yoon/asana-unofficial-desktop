@@ -1688,8 +1688,10 @@ fn comment_threads_and_reply() {
     let detail = TaskDetail { row: row("t1", "Write spec"), stories: vec![p1, r1, p2], ..Default::default() };
     let _ = app.update(Message::TaskLoaded("t1".into(), Ok(detail)));
 
-    // 스레드: 대댓글이 있는 부모 아래에 'Reply...' 트리거가 보이고, 본문도 함께 보인다
+    // 스레드: 기본은 접혀 "1 reply · ..." 요약이 보이고, 누르면 대댓글 본문과 'Reply...' 가 펼쳐진다
     assert!(tall(&app).find("Parent comment").is_ok());
+    assert!(tall(&app).find("First reply").is_err(), "replies should be collapsed by default");
+    let _ = app.update(Message::ToggleThread("cm1".into()));
     assert!(tall(&app).find("First reply").is_ok());
     assert!(tall(&app).find("Reply...").is_ok());
 

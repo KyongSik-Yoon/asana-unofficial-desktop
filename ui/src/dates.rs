@@ -121,16 +121,19 @@ pub fn relative_time(ts: &str, lang: Lang) -> String {
     if t.date_naive() == now.date_naive() {
         return if ko { format!("{hours}시간 전") } else if hours == 1 { "1 hour ago".into() } else { format!("{hours} hours ago") };
     }
+    let days = (now.date_naive() - t.date_naive()).num_days();
     let clock = if ko {
         t.format("%p %-I:%M").to_string().replace("AM", "오전").replace("PM", "오후")
     } else {
         t.format("%-I:%M%P").to_string()
     };
-    if (now.date_naive() - t.date_naive()).num_days() == 1 {
+    if days == 1 {
         return if ko { format!("어제 {clock}") } else { format!("Yesterday at {clock}") };
     }
-    let day = absolute(t.date_naive(), lang, now.date_naive());
-    if ko { format!("{day} {clock}") } else { format!("{day} at {clock}") }
+    if (2..=6).contains(&days) {
+        return if ko { format!("{days}일 전") } else { format!("{days} days ago") };
+    }
+    absolute(t.date_naive(), lang, now.date_naive())
 }
 
 /// 댓글 시각 호버용 절대 시각("Nov 27, 2026 at 5:18pm" / "2026년 11월 27일 오후 5:18").
