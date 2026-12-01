@@ -2,7 +2,7 @@
 
 use iced::widget::svg;
 use iced::{Color, Length};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
@@ -229,15 +229,31 @@ impl Icon {
             .clone()
     }
 
+    /// 그릴 크기에 맞는 핸들. `+` 는 크기마다 픽셀 격자에 맞춘 도형을 따로 만든다(`plus_svg`).
+    fn handle_for(self, size: f32) -> svg::Handle {
+        if self != Icon::Plus {
+            return self.handle();
+        }
+        static PLUS: Mutex<Vec<(u32, svg::Handle)>> = Mutex::new(Vec::new());
+        let key = size.to_bits();
+        let mut cache = PLUS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, h)) = cache.iter().find(|(k, _)| *k == key) {
+            return h.clone();
+        }
+        let h = svg::Handle::from_memory(plus_svg(size).into_bytes());
+        cache.push((key, h.clone()));
+        h
+    }
+
     pub fn view<'a>(self, size: f32, color: Color) -> svg::Svg<'a> {
-        svg(self.handle())
+        svg(self.handle_for(size))
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
             .style(move |_, _| svg::Style { color: Some(color) })
     }
 
     pub fn view_hover<'a>(self, size: f32, color: Color, hover: Color) -> svg::Svg<'a> {
-        svg(self.handle())
+        svg(self.handle_for(size))
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
             .style(move |_, st| svg::Style {
@@ -246,9 +262,44 @@ impl Icon {
     }
 }
 
+/// 픽셀 격자에 맞춘 `+`. 24 viewBox 의 선(굵기 2, 중심 12)을 12~16px 로 줄이면 굵기 1~1.3px 선이
+/// 픽셀 경계에 걸쳐 두 픽셀로 반씩 번져 흐린 회색 줄이 된다(이슈 #1). viewBox 를 그릴 크기와 같게 두고
+/// 정수 좌표의 사각형 두 개로 그려 배율 1·2 에서 선이 한 픽셀 열에 꽉 차게 한다.
+fn plus_svg(size: f32) -> String {
+    let s = size.max(1.0);
+    let (start, sw, lo, hi) = plus_geom(s);
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {s} {s}" fill="currentColor"><rect x="{start}" y="{lo}" width="{sw}" height="{len}"/><rect x="{lo}" y="{start}" width="{len}" height="{sw}"/></svg>"#,
+        len = hi - lo
+    )
+}
+
+/// (선 시작 좌표, 선 굵기, 팔 시작, 팔 끝) — 모두 정수. 굵기·팔 길이는 기존 아이콘 비율(굵기 2/24, 팔 5..19)을 따른다.
+fn plus_geom(s: f32) -> (f32, f32, f32, f32) {
+    let sw = (s / 12.0).round().max(1.0);
+    let start = ((s - sw) / 2.0).floor();
+    let arm = (s * 7.0 / 24.0 - sw / 2.0).round().max(1.0);
+    (start, sw, (start - arm).max(0.0), (start + sw + arm).min(s))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plus_is_pixel_aligned_and_symmetric() {
+        for s in [10.0f32, 12.0, 14.0, 16.0, 20.0] {
+            let (start, sw, lo, hi) = plus_geom(s);
+            for v in [start, sw, lo, hi] {
+                assert_eq!(v.fract(), 0.0, "size {s}: {v} 가 정수가 아님");
+            }
+            assert!(sw >= 1.0 && lo >= 0.0 && hi <= s);
+            // 가로 팔이 세로 선 기준 좌우 대칭
+            assert_eq!(start - lo, hi - (start + sw), "size {s}");
+            // 세로 선이 가운데에서 반 픽셀 넘게 벗어나지 않음
+            assert!(((start + sw / 2.0) - s / 2.0).abs() <= 0.5, "size {s}");
+        }
+    }
     #[test]
     fn cache_index_matches_discriminant() {
         for (i, icon) in Icon::ALL.iter().enumerate() {
