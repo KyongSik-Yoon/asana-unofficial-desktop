@@ -32,3 +32,9 @@ Go 데몬(`asanad`: `cmd/`, `internal/`) + Rust iced UI(`asana-ui`: `ui/`). 계�
   `ASANA_DESKTOP_SOCKET`(짧은 경로 — Unix 소켓은 108바이트 제한)과 `ASANA_UI_NO_SPAWN=1` 로 띄우고 시나리오를 돌린다. 직접 써 보기는 `sh scripts/demo.sh`.
 - 쓰기 검증: `ASANA_UI_SCENARIO=write`(생성→제목→설명→댓글→완료), `ASANA_UI_SCENARIO=watch ASANA_UI_WATCH_TASK=<gid>`(웹 변경의 실시간 반영).
   실제 계정에 쓰므로 이름이 `[asana-desktop 테스트]` 로 시작하는 작업만 만들고 끝나면 지운다.
+
+## 릴리즈
+
+- Actions → Release → Run workflow 에 버전(예: `0.4.1`)을 넣는다(`gh workflow run release.yml -f version=0.4.1`).
+  버전 올리기·테스트·커밋·태그·빌드·게시를 워크플로가 한 번에 한다. 에이전트는 버전을 직접 올리거나 태그를 만들지 않는다.
+- 로컬에서는 `sh scripts/bump-version.sh 0.4.1` → 커밋 → `git tag v0.4.1 && git push origin main v0.4.1`.
