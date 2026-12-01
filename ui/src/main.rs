@@ -631,6 +631,8 @@ pub struct App {
     pub comments_expanded: HashSet<String>,
     /// 태스크 패널 프로젝트 아래 커스텀 필드 접힘 여부
     pub pane_proj_collapsed: bool,
+    /// 태스크 패널 "Inherited projects"(부모 작업의 프로젝트) 접힘 여부
+    pub pane_inherited_collapsed: bool,
     /// 웹 "Search fields": Some 이면 프로젝트 머리글에 검색 칸을 열고 필드 줄을 이름·값으로 거른다
     pub pane_field_query: Option<String>,
     /// 태스크 패널 하위작업 정렬(true: 미완료 우선)
@@ -782,6 +784,7 @@ pub enum Message {
     ToggleThread(String),
     ExpandComments(String),
     TogglePaneProjFields,
+    TogglePaneInherited,
     PaneFieldSearch(Option<String>),
     ToggleSubtaskSort,
     PaneProjHover(Option<String>),
@@ -1241,6 +1244,7 @@ impl App {
             expanded_threads: HashSet::new(),
             comments_expanded: HashSet::new(),
             pane_proj_collapsed: false,
+            pane_inherited_collapsed: false,
             pane_field_query: None,
             subtask_sort_incomplete: false,
             pane_proj_hover: None,
@@ -4520,6 +4524,10 @@ impl App {
             }
             Message::TogglePaneProjFields => {
                 self.pane_proj_collapsed = !self.pane_proj_collapsed;
+                Task::none()
+            }
+            Message::TogglePaneInherited => {
+                self.pane_inherited_collapsed = !self.pane_inherited_collapsed;
                 Task::none()
             }
             Message::ToggleSubtaskSort => {

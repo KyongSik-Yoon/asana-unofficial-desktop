@@ -95,6 +95,7 @@ pub enum Icon {
     H2,
     H3,
     EmojiAdd,
+    Info,
 }
 
 impl Icon {
@@ -113,7 +114,7 @@ impl Icon {
         }
     }
 
-    pub const ALL: [Icon; 88] = [Icon::Menu, Icon::Plus, Icon::Search, Icon::Help, Icon::Home, Icon::CheckCircle, Icon::CheckCircleFilled, Icon::Bell, Icon::Chart, Icon::Portfolio, Icon::Goal, Icon::ChevronDown, Icon::ChevronRight, Icon::Close, Icon::More, Icon::Like, Icon::Attach, Icon::Subtask, Icon::Link, Icon::Expand, Icon::ClosePane, Icon::Calendar, Icon::Person, Icon::Filter, Icon::Sort, Icon::Group, Icon::Options, Icon::Lock, Icon::List, Icon::Board, Icon::Users, Icon::Milestone, Icon::Comment, Icon::Open, Icon::Square, Icon::Refresh, Icon::ModeWork, Icon::ModeAgents, Icon::ModeStrategy, Icon::ModeKnowledge, Icon::ModePeople, Icon::Folder, Icon::Clipboard, Icon::Triangle, Icon::TriangleRight, Icon::UserPlus, Icon::Question, Icon::PRocket, Icon::PList, Icon::PMountain, Icon::PBoard, Icon::PTimeline, Icon::PCalendar, Icon::PPeople, Icon::PMegaphone, Icon::PStar, Icon::Appreciate, Icon::Pencil, Icon::LikeFilled, Icon::Approval, Icon::DueEmpty, Icon::Building, Icon::Share, Icon::Customize, Icon::Comment2, Icon::Emoji, Icon::At, Icon::ArrowUp, Icon::Check, Icon::ChevronLeft, Icon::Clock, Icon::Trash, Icon::Copy, Icon::Grip, Icon::TextStyle, Icon::Bold, Icon::Italic, Icon::Strike, Icon::Underline, Icon::Highlight, Icon::Code, Icon::Quote, Icon::NumList, Icon::CodeBlock, Icon::H1, Icon::H2, Icon::H3, Icon::EmojiAdd];
+    pub const ALL: [Icon; 89] = [Icon::Menu, Icon::Plus, Icon::Search, Icon::Help, Icon::Home, Icon::CheckCircle, Icon::CheckCircleFilled, Icon::Bell, Icon::Chart, Icon::Portfolio, Icon::Goal, Icon::ChevronDown, Icon::ChevronRight, Icon::Close, Icon::More, Icon::Like, Icon::Attach, Icon::Subtask, Icon::Link, Icon::Expand, Icon::ClosePane, Icon::Calendar, Icon::Person, Icon::Filter, Icon::Sort, Icon::Group, Icon::Options, Icon::Lock, Icon::List, Icon::Board, Icon::Users, Icon::Milestone, Icon::Comment, Icon::Open, Icon::Square, Icon::Refresh, Icon::ModeWork, Icon::ModeAgents, Icon::ModeStrategy, Icon::ModeKnowledge, Icon::ModePeople, Icon::Folder, Icon::Clipboard, Icon::Triangle, Icon::TriangleRight, Icon::UserPlus, Icon::Question, Icon::PRocket, Icon::PList, Icon::PMountain, Icon::PBoard, Icon::PTimeline, Icon::PCalendar, Icon::PPeople, Icon::PMegaphone, Icon::PStar, Icon::Appreciate, Icon::Pencil, Icon::LikeFilled, Icon::Approval, Icon::DueEmpty, Icon::Building, Icon::Share, Icon::Customize, Icon::Comment2, Icon::Emoji, Icon::At, Icon::ArrowUp, Icon::Check, Icon::ChevronLeft, Icon::Clock, Icon::Trash, Icon::Copy, Icon::Grip, Icon::TextStyle, Icon::Bold, Icon::Italic, Icon::Strike, Icon::Underline, Icon::Highlight, Icon::Code, Icon::Quote, Icon::NumList, Icon::CodeBlock, Icon::H1, Icon::H2, Icon::H3, Icon::EmojiAdd, Icon::Info];
 
     fn body(self) -> &'static str {
         match self {
@@ -208,6 +209,7 @@ impl Icon {
             Icon::H2 => r##"<path d="M4 5v14M13 5v14M4 12h9M16.5 12.5c.4-1 1.3-1.5 2.2-1.3 1.2.2 1.7 1.3 1.3 2.3-.5 1.1-3.5 4.5-3.5 4.5H21" stroke-width="1.5"/>"##,
             Icon::H3 => r##"<path d="M4 5v14M13 5v14M4 12h9M16.5 11.5h4l-2.2 2.6c1.5 0 2.5.8 2.5 2s-1 2-2.3 2c-1 0-1.8-.4-2.2-1.1" stroke-width="1.5"/>"##,
             Icon::EmojiAdd => r##"<path d="M19.5 12.5a8 8 0 1 1-8-8" stroke-width="1.7"/><circle cx="8.8" cy="10.8" r="1.1" fill="currentColor" stroke="none"/><circle cx="14.2" cy="10.8" r="1.1" fill="currentColor" stroke="none"/><path d="M8.3 14.3a3.6 3.6 0 0 0 6.4 0" stroke-width="1.6"/><path d="M18.5 2.8v5.4M15.8 5.5h5.4" stroke-width="1.7"/>"##,
+            Icon::Info => r##"<circle cx="12" cy="12" r="8.5" stroke-width="1.8"/><path d="M12 11v5.5" stroke-width="2"/><circle cx="12" cy="7.8" r="1.2" fill="currentColor" stroke="none"/>"##,
         }
     }
 

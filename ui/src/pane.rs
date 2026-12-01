@@ -1098,9 +1098,13 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     let picking = |k: PickKind| app.pane_picker.as_ref().is_some_and(|p| p.kind == k);
     let mut projects = column![].spacing(4);
     let has_fields = !d.custom_fields.is_empty();
-    for m in &d.memberships {
-        // 웹 실측: 프로젝트 줄 왼쪽 ▾(필드 접기/펼치기), 필드가 없으면 같은 폭만 비운다
-        let caret: Element<Message> = if has_fields {
+    // 부모 작업의 프로젝트 중 이 작업에 직접 붙지 않은 것 = 웹 "Inherited projects"
+    let inherited: Vec<&crate::ipc::ProjectRef> = d.row.parent_projects.iter().filter(|p| !d.memberships.iter().any(|m| m.project.gid == p.gid)).collect();
+    // 필드 표가 상속 프로젝트 아래에 붙는 경우(직접 프로젝트 없음) — 웹은 필드를 그 프로젝트 밑에 들여 보인다
+    let fields_under_inherited = d.memberships.is_empty() && !inherited.is_empty();
+    // 웹 실측: 프로젝트 줄 왼쪽 ▾(필드 접기/펼치기), 필드가 없으면 같은 폭만 비운다
+    let caret = |show: bool| -> Element<Message> {
+        if show {
             widgets::tip_top(
                 pal,
                 icon_button(pal, if app.pane_proj_collapsed { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, 20.0, Message::TogglePaneProjFields),
@@ -1114,9 +1118,11 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
             )
         } else {
             space().width(20).into()
-        };
+        }
+    };
+    for m in &d.memberships {
         let mut r = row![
-            caret,
+            caret(has_fields),
             widgets::swatch(m.project.color.as_deref(), 12.0, 3.0),
             button(t(ellipsize(&m.project.name, 36), ty::BODY, pal.text, theme::regular()))
                 .on_press(Message::Navigate(crate::Page::Project { gid: m.project.gid.clone(), name: m.project.name.clone() }))
@@ -1146,15 +1152,67 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
             .on_exit(Message::PaneProjUnhover(m.project.gid.clone()));
         projects = projects.push(proj_row);
     }
+    if !inherited.is_empty() {
+        if d.memberships.is_empty() {
+            projects = projects.push(
+                container(t(if ko { "직접 추가된 프로젝트 없음" } else { "No direct projects" }, ty::BODY, pal.text_weak, theme::regular())).padding(Padding { top: 2.0, bottom: 4.0, ..Padding::ZERO }),
+            );
+        }
+        // 웹 실측: 회색 둥근 머리글 "▾ Inherited projects ⓘ"(누르면 접기), ⓘ 툴팁 "Projects that have a relationship to this task through the parent task"
+        let collapsed = app.pane_inherited_collapsed;
+        let info = widgets::tip_top(
+            pal,
+            container(Icon::Info.view(14.0, pal.icon)).padding(2),
+            if ko { "부모 작업을 통해 이 작업과 연결된 프로젝트" } else { "Projects that have a relationship to this task through the parent task" },
+        );
+        let head = button(
+            row![
+                (if collapsed { Icon::TriangleRight } else { Icon::Triangle }).view(12.0, pal.text_weak),
+                t(if ko { "상속된 프로젝트" } else { "Inherited projects" }, ty::BODY, pal.text, theme::regular()),
+                info,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::TogglePaneInherited)
+        .width(Length::Fill)
+        .padding([6, 8])
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(if matches!(status, button::Status::Hovered) { pal.bg_hover } else { pal.bg_medium })),
+            border: Border { radius: 8.0.into(), ..Border::default() },
+            text_color: pal.text,
+            ..Default::default()
+        });
+        projects = projects.push(head);
+        if !collapsed {
+            for p in &inherited {
+                projects = projects.push(
+                    row![
+                        caret(has_fields && fields_under_inherited),
+                        widgets::swatch(p.color.as_deref(), 12.0, 3.0),
+                        button(t(ellipsize(&p.name, 36), ty::BODY, pal.text, theme::regular()))
+                            .on_press(Message::Navigate(crate::Page::Project { gid: p.gid.clone(), name: p.name.clone() }))
+                            .padding(0)
+                            .style(row_style(Color::TRANSPARENT, None)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .padding(Padding { left: 20.0, top: 4.0, bottom: 4.0, ..Padding::ZERO }),
+                );
+            }
+        }
+    }
     let add_project = crate::popover::popover(
         widgets::tip_top(pal, icon_button(pal, Icon::Plus, 14.0, 24.0, Message::OpenPanePicker(PickKind::Projects)), if ko { "프로젝트 추가" } else { "Add project" }),
         if picking(PickKind::Projects) { picker_popup(app, d) } else { None },
         Message::ClosePanePicker,
     );
     let mut projects_label = row![t(s.col_projects, ty::BODY, pal.text, theme::regular())].spacing(4).align_y(Alignment::Center);
-    if !d.memberships.is_empty() {
+    // 웹 실측: 개수 배지는 상속 프로젝트까지 센다(직접 0 + 상속 1 → "Projects 1")
+    let proj_count = d.memberships.len() + inherited.len();
+    if proj_count > 0 {
         projects_label = projects_label.push(
-            container(t(d.memberships.len().to_string(), ty::SMALL, pal.text_weak, theme::regular()))
+            container(t(proj_count.to_string(), ty::SMALL, pal.text_weak, theme::regular()))
                 .padding([0, 5])
                 .style(move |_| container::Style { background: Some(Background::Color(pal.bg_medium)), border: Border { radius: 4.0.into(), ..Border::default() }, ..Default::default() }),
         );
@@ -1278,7 +1336,9 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
     if query.is_none() {
         proj_block = proj_block.push(projects.padding(Padding { bottom: 4.0, ..Padding::ZERO }));
     }
-    if has_fields && (!app.pane_proj_collapsed || query.is_some()) {
+    // 필드가 상속 프로젝트 밑에 있을 때는 "Inherited projects" 를 접으면 함께 숨는다(검색 중엔 보임)
+    let inherited_hidden = fields_under_inherited && app.pane_inherited_collapsed && query.is_none();
+    if has_fields && (!app.pane_proj_collapsed || query.is_some()) && !inherited_hidden {
         let mut table = column![widgets::divider(pal.border)];
         let matches = |f: &&crate::ipc::CustomField| match &query {
             Some(q) => f.name.to_lowercase().contains(q.as_str()) || f.display_value.as_deref().is_some_and(|v| v.to_lowercase().contains(q.as_str())),
@@ -1302,7 +1362,8 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
             );
             table = table.push(widgets::divider(pal.border));
         }
-        proj_block = proj_block.push(table);
+        let indent = if fields_under_inherited && query.is_none() { 20.0 } else { 0.0 };
+        proj_block = proj_block.push(container(table).padding(Padding { left: indent, ..Padding::ZERO }));
     }
     fields = fields.push(container(proj_block).padding(Padding { top: 6.0, ..Padding::ZERO }));
     if let Some(tg) = tags {
