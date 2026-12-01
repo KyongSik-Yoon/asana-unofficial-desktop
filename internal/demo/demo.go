@@ -489,6 +489,29 @@ func (s *Server) list(filter func(obj) bool) []obj {
 	return out
 }
 
+// withParentProjects returns a shallow copy of t whose parent carries the parent's current projects,
+// like the real API's parent.projects opt_field (UI "Inherited projects"). Stored objects stay untouched.
+func (s *Server) withParentProjects(t obj) obj {
+	pg := gidOf(t["parent"])
+	if pg == "" {
+		return t
+	}
+	p, ok := s.tasks[pg]
+	if !ok {
+		return t
+	}
+	out := make(obj, len(t))
+	for k, v := range t {
+		out[k] = v
+	}
+	pr := obj{"gid": pg, "name": p["name"], "projects": []obj{}}
+	if ps, ok := p["projects"].([]obj); ok {
+		pr["projects"] = ps
+	}
+	out["parent"] = pr
+	return out
+}
+
 // gidOf reads {"gid": …} from a decoded or built object; nil-safe (PUT may set assignee to null).
 func gidOf(v any) string {
 	switch o := v.(type) {
@@ -1076,12 +1099,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data(w, s.projectObj(seg[1]))
 	case get && len(seg) == 2 && seg[0] == "tasks":
 		if t, ok := s.tasks[seg[1]]; ok {
-			data(w, t)
+			data(w, s.withParentProjects(t))
 			return
 		}
 		http.Error(w, `{"errors":[{"message":"Not found"}]}`, 404)
 	case get && len(seg) == 3 && seg[0] == "tasks" && seg[2] == "subtasks":
-		data(w, s.list(func(t obj) bool { return gidOf(t["parent"]) == seg[1] }))
+		subs := s.list(func(t obj) bool { return gidOf(t["parent"]) == seg[1] })
+		for i, t := range subs {
+			subs[i] = s.withParentProjects(t)
+		}
+		data(w, subs)
 	case get && len(seg) == 3 && seg[0] == "tasks" && seg[2] == "stories":
 		data(w, append([]obj{}, s.stories[seg[1]]...))
 	case get && len(seg) == 2 && seg[0] == "stories":

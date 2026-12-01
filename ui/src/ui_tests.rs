@@ -794,6 +794,46 @@ fn pane_subtask_input_and_approval_buttons() {
 }
 
 #[test]
+fn pane_inherited_projects_from_parent() {
+    use crate::ipc::{CustomField, Membership, ProjectRef};
+    let mut app = with_pane("default_task");
+    if let Some(d) = app.details.get_mut("t1") {
+        d.row.parent = Some(Ref { gid: "t0".into(), name: "Parent".into() });
+        d.row.parent_projects = vec![ProjectRef { gid: "p1".into(), name: "Alpha".into(), ..Default::default() }];
+        d.custom_fields = vec![CustomField { gid: "cf1".into(), name: "Priority".into(), kind: "enum".into(), enabled: true, ..Default::default() }];
+    }
+    // 이슈 #2: 직접 프로젝트가 없어도 부모 작업의 프로젝트가 "Inherited projects" 아래 보이고, 필드 표도 그 밑에 보인다
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("No direct projects").is_ok());
+        assert!(ui.find("Inherited projects").is_ok());
+        assert!(ui.find("Alpha").is_ok());
+        assert!(ui.find("Priority").is_ok());
+    }
+    let msgs = press(&app, "Alpha");
+    assert!(msgs.iter().any(|m| matches!(m, Message::Navigate(Page::Project { gid, .. }) if gid == "p1")), "{msgs:?}");
+    // 머리글을 누르면 상속 프로젝트와 그 밑의 필드 표가 함께 접힌다
+    click(&mut app, "Inherited projects");
+    assert!(app.pane_inherited_collapsed);
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Inherited projects").is_ok());
+        assert!(ui.find("Alpha").is_err());
+        assert!(ui.find("Priority").is_err());
+    }
+    click(&mut app, "Inherited projects");
+    assert!(!app.pane_inherited_collapsed);
+    // 부모의 프로젝트에 직접도 붙어 있으면 상속 섹션 없이 직접 프로젝트로만 보인다
+    if let Some(d) = app.details.get_mut("t1") {
+        d.memberships = vec![Membership { project: ProjectRef { gid: "p1".into(), name: "Alpha".into(), ..Default::default() }, section: None }];
+    }
+    let mut ui = sim(&app);
+    assert!(ui.find("Inherited projects").is_err());
+    assert!(ui.find("No direct projects").is_err());
+    assert!(ui.find("Alpha").is_ok());
+}
+
+#[test]
 fn pane_pickers_projects_tags_deps_followers() {
     use crate::ipc::{Membership, ProjectRef, Typeahead, TypeaheadTask};
     let mut app = with_pane("default_task");

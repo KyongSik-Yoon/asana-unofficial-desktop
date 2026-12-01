@@ -144,7 +144,7 @@ UI 버튼을 눌러 보는 클릭 검증은 아직 하지 않았다(캡처 순�
 - **시각**(수신함·패널 공통): 오늘 "Today at 4:01pm", 2~29일 "N days ago"(3·21·27일 확인), 30일 이상 "Oct 30"(31·81일 확인). 1시간 미만("N minutes ago")과 어제("Yesterday at …")는 이번에 못 쟀다.
 - **공개 범위 띠** "This custom task is visible to <ws>.": My tasks 에서 연 패널에만. 프로젝트·수신함에서 연 같은 작업엔 없다.
 - **패널 머리글**: 좋아요가 있으면 "1 👍". 협업자 아바타 3개 + 전체 수(예: 6).
-- **Projects**: "Projects 1 +" 머리글, 오른쪽 돋보기는 **Search fields**(이름·값으로 필드 줄을 거르고, 검색 중엔 프로젝트 줄을 숨김). 프로젝트 줄 왼쪽 ▾ 로 필드 접기. 필드는 2:3 칸 나뉜 표.
+- **Projects**: "Projects 1 +" 머리글, 오른쪽 돋보기는 **Search fields**(이름·값으로 필드 줄을 거르고, 검색 중엔 프로젝트 줄을 숨김). 프로젝트 줄 왼쪽 ▾ 로 필드 접기. 필드는 2:3 칸 나뉜 표. 하위 작업은 부모의 프로젝트(`parent_projects`) 중 직접 붙지 않은 것을 회색 머리글 "▾ Inherited projects ⓘ"(툴팁 "Projects that have a relationship to this task through the parent task", 누르면 접기) 아래 보이고, 직접 프로젝트가 없으면 그 위에 "No direct projects" + 필드 표를 상속 프로젝트 밑으로 들여 보인다. 개수 배지는 상속 포함(이슈 #2, 로컬 시각 검증 필요 — "No direct…" 문구 끝은 웹 캡처에서 가려져 추정).
 - **댓글**: Comments 탭은 최신 3개 + "N more comments". "created this task" 줄은 Comments 탭에도 있다.
 - **하위 작업**: 빈 마감일·담당자 원과 ">" 는 줄에 올렸을 때만 보인다. "Add subtask" 는 작은 회색 글씨.
 - **수신함**: 묶음 수 배지 없음. 아바타 배지는 반응=이모지, 단독 댓글=말풍선, 완료=초록 ✓. 스레드 카드 아바타는 첫 댓글 작성자. 머리글은 나도 실명으로 맨 뒤에 넣고 "david, Ryan, and 1 other".

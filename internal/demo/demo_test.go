@@ -31,6 +31,16 @@ func TestDemoReadsAndWrites(t *testing.T) {
 	if _, out := call(t, s, "GET", "/tasks/t1/subtasks", ""); len(out["data"].([]any)) != 3 {
 		t.Errorf("subtasks: %v", out)
 	}
+	// 하위 작업은 실제 API 처럼 parent.projects(상속 프로젝트)를 함께 준다
+	if _, out := call(t, s, "GET", "/tasks/t1s1", ""); !strings.Contains(asJSON(out["data"].(map[string]any)["parent"]), `"projects":[{`) {
+		t.Errorf("subtask parent.projects: %v", out)
+	}
+	if _, out := call(t, s, "GET", "/tasks/t1/subtasks", ""); !strings.Contains(asJSON(out["data"]), `"parent":{"gid":"t1","name":`) || !strings.Contains(asJSON(out["data"]), `"projects":[{`) {
+		t.Errorf("subtasks parent.projects: %v", out)
+	}
+	if _, ok := s.tasks["t1s1"]["parent"].(obj)["projects"]; ok {
+		t.Errorf("stored subtask mutated")
+	}
 	// 담당자 지우기(null) 뒤에도 목록이 깨지지 않는다
 	call(t, s, "PUT", "/tasks/t2", `{"data":{"assignee":null,"completed":true}}`)
 	if code, out := call(t, s, "GET", "/user_task_lists/L1/tasks", ""); code != 200 || strings.Contains(asJSON(out), `"t2"`) {
