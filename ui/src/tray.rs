@@ -37,38 +37,84 @@ impl AsanaTray {
     }
 }
 
-/// 32×32 ARGB(네트워크 바이트 순서): 파란 원 + 흰 체크, dot 이면 오른쪽 위 빨간 점
-pub fn icon(dot: bool) -> ksni::Icon {
-    const N: i32 = 32;
-    let mut data = Vec::with_capacity((N * N * 4) as usize);
-    let check = |x: f32, y: f32| -> bool {
-        // 체크 표시: (9,17)→(14,22)→(23,11) 두 선분, 두께 2.2
-        let seg = |ax: f32, ay: f32, bx: f32, by: f32| {
-            let (dx, dy) = (bx - ax, by - ay);
-            let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-            let (px, py) = (ax + t * dx - x, ay + t * dy - y);
-            (px * px + py * py).sqrt() < 1.6
-        };
-        seg(9.0, 17.0, 14.0, 22.0) || seg(14.0, 22.0, 23.0, 11.0)
+/// 128×128 가상 좌표계 기준 코랄 레드(`#FF584A`, assets/asana-ui.svg 통일) 둥근 사각형 + 흰 원형 체크.
+/// dot 이 true 이면 우상단에 흰 테두리를 두른 알림 점을 얹는다.
+fn icon_sized(n: i32, dot: bool) -> ksni::Icon {
+    debug_assert!(n > 0);
+    let mut data = Vec::with_capacity((n * n * 4) as usize);
+    let px_scale = 128.0 / n as f32;
+    let cov = |sd: f32| (0.5 - sd / px_scale).clamp(0.0, 1.0);
+
+    // 직선 알파(straight ARGB) Porter-Duff source-over 합성
+    let over = |dst: [f32; 4], src: [f32; 4]| -> [f32; 4] {
+        let (sa, da) = (src[0], dst[0]);
+        let out_a = sa + da * (1.0 - sa);
+        if out_a <= 1e-6 {
+            return [0.0; 4];
+        }
+        let mix = |sc: f32, dc: f32| (sc * sa + dc * da * (1.0 - sa)) / out_a;
+        [out_a, mix(src[1], dst[1]), mix(src[2], dst[2]), mix(src[3], dst[3])]
     };
-    for y in 0..N {
-        for x in 0..N {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let d = ((fx - 16.0).powi(2) + (fy - 16.0).powi(2)).sqrt();
-            let dot_d = ((fx - 26.0).powi(2) + (fy - 6.0).powi(2)).sqrt();
-            let (a, r, g, b) = if dot && dot_d < 5.5 {
-                (255, 0xE8, 0x38, 0x4F)
-            } else if d < 14.5 {
-                if check(fx, fy) { (255, 255, 255, 255) } else { (255, 0x45, 0x73, 0xD2) }
-            } else if d < 15.5 {
-                (((15.5 - d) * 255.0) as u8, 0x45, 0x73, 0xD2)
-            } else {
-                (0, 0, 0, 0)
-            };
-            data.extend_from_slice(&[a, r, g, b]);
+
+    let sd_rbox = |px: f32, py: f32, bx: f32, by: f32, r: f32| -> f32 {
+        let qx = px.abs() - bx + r;
+        let qy = py.abs() - by + r;
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+    };
+
+    let sd_seg = |px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32| -> f32 {
+        let (dx, dy) = (bx - ax, by - ay);
+        let t = (((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        (px - (ax + t * dx)).hypot(py - (ay + t * dy))
+    };
+
+    // assets/asana-ui.svg 기반 코랄 레드(#FF584A) 및 대비용 크림슨 배지(#D91E36)
+    const CORAL: [f32; 3] = [1.0, 0x58 as f32 / 255.0, 0x4A as f32 / 255.0];
+    const WHITE: [f32; 3] = [1.0, 1.0, 1.0];
+    const BADGE: [f32; 3] = [0xD9 as f32 / 255.0, 0x1E as f32 / 255.0, 0x36 as f32 / 255.0];
+
+    for y in 0..n {
+        let fy = (y as f32 + 0.5) * px_scale;
+        for x in 0..n {
+            let fx = (x as f32 + 0.5) * px_scale;
+
+            // 1) 코랄 레드 둥근 사각형 (112×112, 여백 8, 라운드 26)
+            let bg_a = cov(sd_rbox(fx - 64.0, fy - 64.0, 56.0, 56.0, 26.0));
+            let mut px = [bg_a, CORAL[0], CORAL[1], CORAL[2]];
+
+            // 2) 흰 원형 링(r=35, 두께 10) + 체크 마크(두께 10.5)
+            let ring_sd = ((fx - 64.0).hypot(fy - 64.0) - 35.0).abs() - 5.0;
+            let check_sd = sd_seg(fx, fy, 47.0, 65.0, 59.0, 77.0)
+                .min(sd_seg(fx, fy, 59.0, 77.0, 82.0, 52.0))
+                - 5.25;
+            let glyph_a = cov(ring_sd.min(check_sd));
+            if glyph_a > 0.0 {
+                px = over(px, [glyph_a, WHITE[0], WHITE[1], WHITE[2]]);
+            }
+
+            // 3) 안 읽은 알림 배지: 흰 테두리(r=21) + 크림슨 점(r=14.5)
+            if dot {
+                let d = (fx - 104.0).hypot(fy - 24.0);
+                let halo_a = cov(d - 21.0);
+                if halo_a > 0.0 {
+                    px = over(px, [halo_a, WHITE[0], WHITE[1], WHITE[2]]);
+                }
+                let dot_a = cov(d - 14.5);
+                if dot_a > 0.0 {
+                    px = over(px, [dot_a, BADGE[0], BADGE[1], BADGE[2]]);
+                }
+            }
+
+            let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            data.extend_from_slice(&[to_u8(px[0]), to_u8(px[1]), to_u8(px[2]), to_u8(px[3])]);
         }
     }
-    ksni::Icon { width: N, height: N, data }
+    ksni::Icon { width: n, height: n, data }
+}
+
+/// 64×64 ARGB(네트워크 바이트 순서): 코랄 레드 둥근 사각형 + 흰 원형 체크, dot 이면 우상단 알림 점
+pub fn icon(dot: bool) -> ksni::Icon {
+    icon_sized(64, dot)
 }
 
 impl ksni::Tray for AsanaTray {
@@ -81,7 +127,8 @@ impl ksni::Tray for AsanaTray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        vec![icon(self.unread > 0)]
+        let dot = self.unread > 0;
+        vec![icon_sized(32, dot), icon(dot)]
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
@@ -147,13 +194,25 @@ fn run(ko: &bool) -> impl iced::futures::Stream<Item = Message> + use<> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn icon_is_32x32_argb_with_optional_dot() {
+    fn icon_is_coral_argb_with_optional_badge() {
         let plain = super::icon(false);
         let dot = super::icon(true);
-        assert_eq!(plain.data.len(), 32 * 32 * 4);
-        let px = |i: &ksni::Icon, x: usize, y: usize| i.data[(y * 32 + x) * 4..(y * 32 + x) * 4 + 4].to_vec();
-        assert_eq!(px(&dot, 26, 6), vec![255, 0xE8, 0x38, 0x4F], "red dot");
-        assert_ne!(px(&plain, 26, 6), px(&dot, 26, 6));
+        assert_eq!((plain.width, plain.height), (64, 64));
+        assert_eq!(plain.data.len(), 64 * 64 * 4);
+        let px = |i: &ksni::Icon, x: usize, y: usize| {
+            let w = i.width as usize;
+            i.data[(y * w + x) * 4..(y * w + x) * 4 + 4].to_vec()
+        };
+        // 코랄 배경 내부 픽셀(좌상단 내부: 가상 좌표 (24,24) → 64px 에서 (12,12))
+        assert_eq!(px(&plain, 12, 12), vec![255, 0xFF, 0x58, 0x4A], "coral background");
+        // 우상단 알림 배지 중심(가상 좌표 (104,24) → 64px 에서 (52,12))
+        assert_eq!(px(&dot, 52, 12), vec![255, 0xD9, 0x1E, 0x36], "badge dot");
+        assert_ne!(px(&plain, 52, 12), px(&dot, 52, 12));
+        // 바깥 여백은 투명
         assert_eq!(px(&plain, 0, 0)[0], 0, "transparent corner");
+        // 32px 변형도 동일 비율로 생성된다
+        let small = super::icon_sized(32, false);
+        assert_eq!(small.data.len(), 32 * 32 * 4);
+        assert_eq!(px(&small, 6, 6), vec![255, 0xFF, 0x58, 0x4A]);
     }
 }
