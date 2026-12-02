@@ -8,6 +8,9 @@ use std::sync::Mutex;
 /// `asana-ui` 내부에서 브라우저로 열 때 `link-router` 재진입 루프를 차단하는 우회 환경변수.
 pub const BROWSER_BYPASS_ENV: &str = "ASANA_OPEN_IN_BROWSER";
 
+/// 브라우저 확장이 `asana-ui`의 폴백 요청을 다시 가로채지 않도록 붙이는 마커.
+const WEB_BYPASS_MARKER: &str = "asana_web=1";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteDest {
     Home,
@@ -54,7 +57,8 @@ pub fn take_initial() -> Option<Route> {
 }
 
 /// 외부 URL을 기본 브라우저로 연다.
-/// `ASANA_OPEN_IN_BROWSER=1`을 부여해 `link-router`가 다시 `asana-ui`로 되돌리지 않도록 차단한다.
+/// `ASANA_OPEN_IN_BROWSER=1`을 부여해 `link-router`가 다시 `asana-ui`로 되돌리지 않도록 차단하고,
+/// `app.asana.com` URL에는 `asana_web=1` 마커를 붙여 브라우저 확장의 재진입 루프를 방지한다.
 // 테스트 빌드에선 아래 cfg(not(test)) 블록이 빠져 early return 이 마지막 문장이 된다.
 #[cfg_attr(test, allow(clippy::needless_return))]
 pub fn open_in_browser(url: &str) {
@@ -64,14 +68,60 @@ pub fn open_in_browser(url: &str) {
     }
     #[cfg(not(test))]
     {
+        let final_url = append_web_bypass_marker(trimmed);
         let _ = std::process::Command::new("xdg-open")
-            .arg(trimmed)
+            .arg(&final_url)
             .env(BROWSER_BYPASS_ENV, "1")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn();
     }
+}
+
+fn append_web_bypass_marker(url: &str) -> String {
+    if !url.contains("app.asana.com") || url.contains(WEB_BYPASS_MARKER) {
+        return url.to_string();
+    }
+    if url.contains('#') {
+        format!("{url}&{WEB_BYPASS_MARKER}")
+    } else {
+        format!("{url}#{WEB_BYPASS_MARKER}")
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((h << 4) | l);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `asana://open?url=...` 또는 `asana://app.asana.com/...` 스킴을 `https://...`로 정규화한다.
+fn unwrap_asana_scheme(raw: &str) -> std::borrow::Cow<'_, str> {
+    let Some(rest) = raw.strip_prefix("asana://") else {
+        return std::borrow::Cow::Borrowed(raw);
+    };
+    if let Some(query) = rest.strip_prefix("open?").or_else(|| rest.strip_prefix("open/?")) {
+        for pair in query.split('&') {
+            if let Some(val) = pair.strip_prefix("url=") {
+                return std::borrow::Cow::Owned(percent_decode(val));
+            }
+        }
+    }
+    std::borrow::Cow::Owned(format!("https://{rest}"))
 }
 
 fn is_gid(s: &str) -> bool {
@@ -382,7 +432,8 @@ fn parse_v0(rest: &[&str], query: Option<&str>) -> Option<Route> {
 
 /// URL을 파싱해 앱 내부 이동 경로(`Target::InApp`) 또는 브라우저 폴백(`Target::External`)으로 분류한다.
 pub fn parse(raw: &str) -> Target {
-    let trimmed = raw.trim();
+    let unwrapped = unwrap_asana_scheme(raw.trim());
+    let trimmed = unwrapped.trim();
     let Some((path, query, frag)) = split_asana_url(trimmed) else {
         return Target::External(trimmed.to_string());
     };
@@ -590,5 +641,37 @@ mod tests {
         external("https://app.asana.com/1/100/comment/400");
         external("https://app.asana.com/0/111/messages");
         external("https://app.asana.com/0/111/files");
+    }
+
+    #[test]
+    fn asana_scheme_unwrapping_and_bypass_marker() {
+        assert_eq!(
+            in_app("asana://open?url=https%3A%2F%2Fapp.asana.com%2F0%2Fhome"),
+            route(None, RouteDest::Home, None, None, None)
+        );
+        assert_eq!(
+            in_app("asana://app.asana.com/1/100/project/200/list"),
+            route(Some("100".into()), RouteDest::Project("200".into()), Some(ListMode::List), None, None)
+        );
+        assert_eq!(
+            parse("asana://open?url=https%3A%2F%2Fapp.asana.com%2F1%2F100%2Fmessages"),
+            Target::External("https://app.asana.com/1/100/messages".to_string())
+        );
+        assert_eq!(
+            append_web_bypass_marker("https://app.asana.com/1/100/messages"),
+            "https://app.asana.com/1/100/messages#asana_web=1"
+        );
+        assert_eq!(
+            append_web_bypass_marker("https://app.asana.com/1/100/messages#sec"),
+            "https://app.asana.com/1/100/messages#sec&asana_web=1"
+        );
+        assert_eq!(
+            append_web_bypass_marker("https://app.asana.com/1/100/messages#asana_web=1"),
+            "https://app.asana.com/1/100/messages#asana_web=1"
+        );
+        assert_eq!(
+            append_web_bypass_marker("https://google.com/search?q=asana"),
+            "https://google.com/search?q=asana"
+        );
     }
 }

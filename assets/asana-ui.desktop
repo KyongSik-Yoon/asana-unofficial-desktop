@@ -6,4 +6,5 @@ Exec=asana-ui %U
 Icon=asana-ui
 Terminal=false
 Categories=Office;ProjectManagement;
+MimeType=x-scheme-handler/asana;
 StartupWMClass=asana-ui

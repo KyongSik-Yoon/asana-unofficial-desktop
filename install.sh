@@ -23,7 +23,10 @@ install -Dm755 "$ROOT_DIR/ui/target/release/asana-ui" "$BIN_DIR/asana-ui"
 sed "s|^Exec=.*|Exec=$BIN_DIR/asana-ui %U|" "$ROOT_DIR/assets/asana-ui.desktop" > "$TMP_DIR/asana-ui.desktop"
 install -Dm644 "$TMP_DIR/asana-ui.desktop" "$DATA_DIR/applications/asana-ui.desktop"
 install -Dm644 "$ROOT_DIR/assets/asana-ui.svg" "$DATA_DIR/icons/hicolor/scalable/apps/asana-ui.svg"
+install -Dm644 "$ROOT_DIR/extensions/chromium/manifest.json" "$DATA_DIR/asana-unofficial/chromium-extension/manifest.json"
+install -Dm644 "$ROOT_DIR/extensions/chromium/background.js" "$DATA_DIR/asana-unofficial/chromium-extension/background.js"
 command -v update-desktop-database >/dev/null && update-desktop-database "$DATA_DIR/applications" || true
+command -v xdg-mime >/dev/null && xdg-mime default asana-ui.desktop x-scheme-handler/asana || true
 
 if [[ $WITH_SERVICE -eq 1 ]]; then
   "$BIN_DIR/asanad" service install
