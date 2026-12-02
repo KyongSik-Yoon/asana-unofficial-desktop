@@ -4250,6 +4250,25 @@ func imageURLAllowed(raw string) (*url.URL, bool) {
 
 const maxImageBytes = 8 << 20
 
+// imageCacheKey strips ephemeral signature/expiration query parameters so re-signed Asana CDN/S3/CloudFront
+// URLs for the same asset hit the daemon cache while preserving identifying params such as asset_id.
+func imageCacheKey(u *url.URL) string {
+	cp := *u
+	cp.Fragment = ""
+	if cp.RawQuery != "" {
+		q := cp.Query()
+		for k := range q {
+			kl := strings.ToLower(k)
+			if strings.HasPrefix(kl, "x-amz-") || kl == "e" || kl == "t" || kl == "expires" ||
+				kl == "signature" || kl == "key-pair-id" || kl == "policy" || kl == "awsaccesskeyid" {
+				q.Del(k)
+			}
+		}
+		cp.RawQuery = q.Encode()
+	}
+	return cp.String()
+}
+
 func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 	raw := r.URL.Query().Get("url")
 	u, ok := imageURLAllowed(raw)
@@ -4257,11 +4276,12 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "url host not allowed")
 		return
 	}
-	key := u.String()
+	fetchURL := u.String()
+	key := imageCacheKey(u)
 	img, ct, hit := s.images.Get(key)
 	if !hit {
 		ci, err := s.imgSF.Do(r.Context(), key, func(ctx context.Context) (cachedImage, error) {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, key, nil) // no Authorization header
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil) // no Authorization header
 			if err != nil {
 				return cachedImage{}, err
 			}

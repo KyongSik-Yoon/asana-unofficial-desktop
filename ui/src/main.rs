@@ -16,6 +16,7 @@ mod localstore;
 mod notify;
 mod pages;
 mod pane;
+mod paste;
 mod picker;
 mod popover;
 mod bulk;
@@ -213,6 +214,8 @@ pub struct StoryEdit {
     pub plain_only: bool,
     /// 고정된 맨 위 사본에서 편집을 시작했는지
     pub pinned_copy: bool,
+    /// 전송 전 서식 미리보기 블록(`Some` 이면 편집기 대신 렌더링 뷰 표시)
+    pub preview: Option<Vec<html::Block>>,
 }
 
 /// 대댓글 작성 중(웹 "Reply"): 부모 댓글의 comment_gid 를 parent_comment 로 보낸다
@@ -225,11 +228,21 @@ pub struct StoryReply {
     pub parent_comment_gid: String,
     pub content: text_editor::Content,
     pub mentions: Vec<(String, String)>,
+    /// 전송 전 서식 미리보기 블록(`Some` 이면 편집기 대신 렌더링 뷰 표시)
+    pub preview: Option<Vec<html::Block>>,
 }
 
 fn story_is_rich(html_text: &str) -> bool {
     let inner = html_text.trim().trim_start_matches("<body>").trim_end_matches("</body>");
     inner.contains('<')
+}
+
+/// 댓글·답글·수정 입력창의 표시 문법을 전송 전 미리보기용 `html::Block` 으로 변환한다.
+fn preview_blocks(text: &str, mentions: &[(String, String)], plain_only: bool) -> Vec<html::Block> {
+    if plain_only {
+        return Vec::new();
+    }
+    fmt::to_html_with(text, mentions).map(|h| html::parse(&h)).unwrap_or_default()
 }
 
 /// 웹처럼 삭제는 되돌리기 토스트가 떠 있는 동안 미뤘다가 보낸다(Asana 는 지운 댓글을 되살리는 API 가 없다)
@@ -328,6 +341,8 @@ pub struct Draft {
     pub comment: text_editor::Content,
     /// 댓글에 넣은 멘션(이름, 사용자 gid) — 보낼 때 멘션 링크로 바꾼다
     pub mentions: Vec<(String, String)>,
+    /// 전송 전 댓글 서식 미리보기 블록(`Some` 이면 입력창 대신 렌더링 뷰 표시)
+    pub comment_preview: Option<Vec<html::Block>>,
 }
 
 /// 댓글 칸의 "@검색어" 사람 찾기
@@ -1118,6 +1133,10 @@ pub enum Message {
     NotesFormat(Fmt),
     StoryEditFormat(Fmt),
     StoryReplyFormat(Fmt),
+    ToggleCommentPreview(MentionTarget),
+    EditorPaste(MentionTarget),
+    EditorPasteRead(MentionTarget, Option<paste::ClipContent>),
+    EditorPasteApply(MentionTarget, String, Vec<(String, String)>),
     ComposerPopup(Option<u8>),
     InsertTextInComment(String),
     ProjectOverviewLoaded(String, Result<ipc::ProjectOverview, String>),
@@ -1600,15 +1619,24 @@ impl App {
         Task::perform(ipc::task_opt(gid, refresh), move |r| Message::TaskLoaded(g.clone(), r))
     }
 
+    pub(crate) fn cached_image(&self, url: &str) -> Option<&image::Handle> {
+        if url.is_empty() {
+            return None;
+        }
+        let key = image_cache_key(url);
+        self.images.get(&key)
+    }
+
     fn want_image(&mut self, url: Option<&str>) -> Task<Message> {
         let Some(url) = url.filter(|u| !u.is_empty()) else {
             return Task::none();
         };
-        if self.images.contains_key(url) {
-            Self::touch_lru(&mut self.images_lru, url);
+        let key = image_cache_key(url);
+        if self.images.contains_key(&key) {
+            Self::touch_lru(&mut self.images_lru, &key);
             return Task::none();
         }
-        if self.failed_images.contains(url) || !self.pending_images.insert(url.to_string()) {
+        if self.failed_images.contains(url) || !self.pending_images.insert(key) {
             return Task::none();
         }
         let u = url.to_string();
@@ -1651,6 +1679,7 @@ impl App {
             saving_notes: None,
             comment: keep_comment,
             mentions: keep_mentions,
+            comment_preview: None,
         });
     }
 
@@ -2620,13 +2649,14 @@ impl App {
                 }
             },
             Message::ImageLoaded(url, r) => {
-                self.pending_images.remove(&url);
+                let key = image_cache_key(&url);
+                self.pending_images.remove(&key);
                 match r {
                     Ok(bytes) => {
                         const MAX_UI_IMAGES: usize = 256;
                         self.failed_images.remove(&url);
-                        Self::touch_lru(&mut self.images_lru, &url);
-                        self.images.insert(url, image::Handle::from_bytes(bytes));
+                        Self::touch_lru(&mut self.images_lru, &key);
+                        self.images.insert(key, image::Handle::from_bytes(bytes));
                         while self.images.len() > MAX_UI_IMAGES {
                             let Some(evict) = self.images_lru.pop_front() else { break };
                             self.images.remove(&evict);
@@ -2728,6 +2758,10 @@ impl App {
             }
             Message::Patched(gid, r) => match r {
                 Ok(d) => {
+                    let mut photos: Vec<Option<String>> = d.row.followers.iter().map(|u| u.photo.clone()).collect();
+                    photos.extend(d.stories.iter().map(|s| s.created_by.as_ref().and_then(|u| u.photo.clone())));
+                    photos.extend(d.subtasks.iter().map(|s| s.assignee.as_ref().and_then(|a| a.photo.clone())));
+                    photos.push(d.row.assignee.as_ref().and_then(|a| a.photo.clone()));
                     self.counts.remove(&gid);
                     self.set_completed_everywhere(&gid, d.row.completed);
                     self.cache_rich(&d);
@@ -2740,7 +2774,7 @@ impl App {
                         }
                     }
                     self.store_detail(gid, d);
-                    Task::none()
+                    self.want_images(photos.iter().map(|p| p.as_deref()))
                 }
                 Err(e) => {
                     // 편집 저장이 실패했으면 dirty·이전 원본을 복구하되 save_failed=true 로 2초 무한 재시도 폭주를 막는다
@@ -2911,6 +2945,7 @@ impl App {
                 self.comment_focused = true;
                 let lang = self.lang;
                 let Some(d) = self.draft.as_mut() else { return Task::none() };
+                d.comment_preview = None;
                 Self::apply_format(&mut d.comment, f, lang);
                 iced::widget::operation::focus(pane::COMMENT_ID)
             }
@@ -2928,6 +2963,7 @@ impl App {
                 use iced::widget::text_editor::{Action, Edit};
                 self.comment_focused = true;
                 if let Some(d) = self.draft.as_mut() {
+                    d.comment_preview = None;
                     d.comment.perform(Action::Edit(Edit::Insert('@')));
                 }
                 Task::batch([iced::widget::operation::focus(pane::COMMENT_ID), self.refresh_mention_for(MentionTarget::Comment)])
@@ -3033,6 +3069,7 @@ impl App {
                     return Task::none();
                 }
                 d.comment = text_editor::Content::new();
+                d.comment_preview = None;
                 let g = d.gid.clone();
                 let mentions = std::mem::take(&mut d.mentions);
                 let html = fmt::to_html_with(&text, &mentions);
@@ -3041,12 +3078,19 @@ impl App {
                 Task::perform(ipc::add_comment(g.clone(), text, html, None), move |r| Message::CommentAdded(g.clone(), r))
             }
             Message::CommentAdded(gid, r) => match r {
-                Ok(story) => {
+                Ok(mut story) => {
                     if self.pending_reply.as_ref().is_some_and(|p| p.task == gid && story.anchor_gid.as_deref() == Some(p.parent_comment_gid.as_str())) {
                         self.pending_reply = None;
                     } else if self.pending_comment.as_ref().is_some_and(|p| p.task == gid) {
                         self.pending_comment = None;
                     }
+                    if let Some(u) = story.created_by.as_mut()
+                        && u.photo.is_none()
+                        && let Some(me) = self.me.as_ref().filter(|m| m.gid == u.gid)
+                    {
+                        u.photo = me.photo.clone();
+                    }
+                    let photo = story.created_by.as_ref().and_then(|u| u.photo.clone());
                     if story_is_rich(&story.html_text) {
                         self.insert_rich(format!("story:{}", story.gid), html::parse(&story.html_text));
                     }
@@ -3055,7 +3099,7 @@ impl App {
                     {
                         d.stories.push(story);
                     }
-                    Task::none()
+                    self.want_image(photo.as_deref())
                 }
                 Err(e) => {
                     // 전송 실패 시 작성하던 답글·댓글 본문을 입력창에 복원한다
@@ -3067,6 +3111,7 @@ impl App {
                                 parent_comment_gid: p.parent_comment_gid,
                                 content: text_editor::Content::with_text(&p.text),
                                 mentions: p.mentions,
+                                preview: None,
                             });
                         }
                     } else if let Some(p) = self.pending_comment.take().filter(|p| p.task == gid)
@@ -3768,10 +3813,11 @@ impl App {
             Message::Uploaded(gid, r) => match r {
                 Ok(a) => {
                     self.clear_toast();
+                    let thumb = (a.is_image() && !a.download_url.is_empty()).then(|| a.download_url.clone());
                     if let Some(d) = self.details.get_mut(&gid) {
                         d.attachments.push(a);
                     }
-                    Task::none()
+                    self.want_image(thumb.as_deref())
                 }
                 Err(e) => self.set_toast(e, 4),
             },
@@ -3832,6 +3878,7 @@ impl App {
                     mentions: ed.mentions,
                     plain_only: ed.plain_only,
                     pinned_copy,
+                    preview: None,
                 });
                 iced::widget::operation::focus(pane::STORY_EDIT_ID)
             }
@@ -3916,6 +3963,7 @@ impl App {
                         parent_comment_gid: comment_gid,
                         content: text_editor::Content::new(),
                         mentions: Vec::new(),
+                        preview: None,
                     });
                 }
                 iced::widget::operation::focus(pane::STORY_REPLY_ID)
@@ -3997,7 +4045,7 @@ impl App {
                 Task::perform(ipc::delete_story(sg, p.task), move |r| Message::StoryDeleted(t.clone(), r))
             }
             Message::StoryUpdated(task, r) => match r {
-                Ok(st) => {
+                Ok(mut st) => {
                     if self.pending_story_edit.as_ref().is_some_and(|p| p.task == task && p.gid == st.gid) {
                         self.pending_story_edit = None;
                     }
@@ -4006,10 +4054,25 @@ impl App {
                     } else {
                         self.rich.remove(&format!("story:{}", st.gid));
                     }
+                    let me_photo = self.me.as_ref().map(|m| (m.gid.clone(), m.photo.clone()));
                     if let Some(old) = self.story_mut(&task, &st.gid) {
+                        if let Some(u) = st.created_by.as_mut()
+                            && u.photo.is_none()
+                        {
+                            if let Some(prev) = old.created_by.as_ref().filter(|p| p.gid == u.gid)
+                                && prev.photo.is_some()
+                            {
+                                u.photo = prev.photo.clone();
+                            } else if let Some((_, p)) = me_photo.as_ref().filter(|(g, _)| g == &u.gid) {
+                                u.photo = p.clone();
+                            }
+                        }
+                        let photo = st.created_by.as_ref().and_then(|u| u.photo.clone());
                         *old = st;
+                        self.want_image(photo.as_deref())
+                    } else {
+                        Task::none()
                     }
-                    Task::none()
                 }
                 Err(e) => {
                     if let Some(p) = self.pending_story_edit.take().filter(|p| p.task == task)
@@ -4023,6 +4086,7 @@ impl App {
                             mentions: p.mentions,
                             plain_only: p.plain_only,
                             pinned_copy: p.pinned_copy,
+                            preview: None,
                         });
                     }
                     let toast_t = self.set_toast(e, 4);
@@ -5323,6 +5387,7 @@ impl App {
             }
             Message::Created(r) => match r {
                 Ok(row) => {
+                    let photo = row.assignee.as_ref().and_then(|a| a.photo.clone());
                     self.last_created = Some(row.gid.clone());
                     let project = match &self.tab().page {
                         Page::Project { gid, .. } => Some(gid.clone()),
@@ -5345,7 +5410,8 @@ impl App {
                     if after.is_some() {
                         self.adding_after = Some(new_gid);
                     }
-                    self.set_toast(self.s.created_task, 4)
+                    let toast_t = self.set_toast(self.s.created_task, 4);
+                    Task::batch([toast_t, self.want_image(photo.as_deref())])
                 }
                 Err(e) => {
                     self.error = Some(e);
@@ -5941,14 +6007,148 @@ impl App {
                 let lang = self.lang;
                 let Some(e) = self.story_edit.as_mut() else { return Task::none() };
                 e.plain_only = false;
+                e.preview = None;
                 Self::apply_format(&mut e.content, f, lang);
                 iced::widget::operation::focus(pane::STORY_EDIT_ID)
             }
             Message::StoryReplyFormat(f) => {
                 let lang = self.lang;
                 let Some(r) = self.story_reply.as_mut() else { return Task::none() };
+                r.preview = None;
                 Self::apply_format(&mut r.content, f, lang);
                 iced::widget::operation::focus(pane::STORY_REPLY_ID)
+            }
+            Message::ToggleCommentPreview(target) => match target {
+                MentionTarget::Comment => {
+                    let Some(d) = self.draft.as_mut() else { return Task::none() };
+                    if d.comment_preview.is_some() {
+                        d.comment_preview = None;
+                        self.comment_focused = true;
+                        iced::widget::operation::focus(pane::COMMENT_ID)
+                    } else {
+                        let txt = d.comment.text();
+                        if txt.trim().is_empty() {
+                            return Task::none();
+                        }
+                        if self.mention.as_ref().is_some_and(|m| m.target == MentionTarget::Comment) {
+                            self.mention = None;
+                        }
+                        self.fmt_menu = None;
+                        self.composer_popup = None;
+                        d.comment_preview = Some(preview_blocks(&txt, &d.mentions, false));
+                        Task::none()
+                    }
+                }
+                MentionTarget::StoryEdit => {
+                    let Some(e) = self.story_edit.as_mut() else { return Task::none() };
+                    if e.preview.is_some() {
+                        e.preview = None;
+                        iced::widget::operation::focus(pane::STORY_EDIT_ID)
+                    } else {
+                        let txt = e.content.text();
+                        if txt.trim().is_empty() {
+                            return Task::none();
+                        }
+                        if self.mention.as_ref().is_some_and(|m| m.target == MentionTarget::StoryEdit) {
+                            self.mention = None;
+                        }
+                        e.preview = Some(preview_blocks(&txt, &e.mentions, e.plain_only));
+                        Task::none()
+                    }
+                }
+                MentionTarget::StoryReply => {
+                    let Some(r) = self.story_reply.as_mut() else { return Task::none() };
+                    if r.preview.is_some() {
+                        r.preview = None;
+                        iced::widget::operation::focus(pane::STORY_REPLY_ID)
+                    } else {
+                        let txt = r.content.text();
+                        if txt.trim().is_empty() {
+                            return Task::none();
+                        }
+                        if self.mention.as_ref().is_some_and(|m| m.target == MentionTarget::StoryReply) {
+                            self.mention = None;
+                        }
+                        r.preview = Some(preview_blocks(&txt, &r.mentions, false));
+                        Task::none()
+                    }
+                }
+                MentionTarget::Notes => Task::none(),
+            },
+            Message::EditorPaste(target) => {
+                Task::perform(paste::read_clipboard(), move |c| Message::EditorPasteRead(target, c))
+            }
+            Message::EditorPasteRead(target, content) => match content {
+                Some(paste::ClipContent::Html(raw)) => {
+                    let (md, mentions) = paste::html_to_markup(&raw, target != MentionTarget::Notes);
+                    Task::done(Message::EditorPasteApply(target, md, mentions))
+                }
+                Some(paste::ClipContent::Plain(plain)) => {
+                    Task::done(Message::EditorPasteApply(target, plain, Vec::new()))
+                }
+                None => iced::clipboard::read().map(move |s| {
+                    Message::EditorPasteApply(target, s.unwrap_or_default(), Vec::new())
+                }),
+            },
+            Message::EditorPasteApply(target, text, mentions) => {
+                use iced::widget::text_editor::{Action, Edit};
+                if text.is_empty() {
+                    return Task::none();
+                }
+                let pasted = std::sync::Arc::new(text);
+                let merge_mentions = |dst: &mut Vec<(String, String)>| {
+                    for (name, gid) in mentions {
+                        if !dst.iter().any(|(_, g)| *g == gid) {
+                            dst.push((name, gid));
+                        }
+                    }
+                };
+                match target {
+                    MentionTarget::Comment => {
+                        self.comment_focused = true;
+                        let Some(d) = self.draft.as_mut() else { return Task::none() };
+                        d.comment.perform(Action::Edit(Edit::Paste(pasted)));
+                        merge_mentions(&mut d.mentions);
+                        Task::batch([
+                            iced::widget::operation::focus(pane::COMMENT_ID),
+                            self.refresh_mention_for(MentionTarget::Comment),
+                        ])
+                    }
+                    MentionTarget::Notes => {
+                        let Some(d) = self.draft.as_mut() else { return Task::none() };
+                        if d.notes_locked {
+                            return Task::none();
+                        }
+                        d.notes.perform(Action::Edit(Edit::Paste(pasted)));
+                        merge_mentions(&mut d.notes_mentions);
+                        d.notes_dirty = true;
+                        d.notes_editing = true;
+                        d.save_failed = false;
+                        Task::batch([
+                            iced::widget::operation::focus(pane::NOTES_ID),
+                            self.refresh_mention_for(MentionTarget::Notes),
+                        ])
+                    }
+                    MentionTarget::StoryEdit => {
+                        let Some(e) = self.story_edit.as_mut() else { return Task::none() };
+                        e.content.perform(Action::Edit(Edit::Paste(pasted)));
+                        merge_mentions(&mut e.mentions);
+                        e.plain_only = false;
+                        Task::batch([
+                            iced::widget::operation::focus(pane::STORY_EDIT_ID),
+                            self.refresh_mention_for(MentionTarget::StoryEdit),
+                        ])
+                    }
+                    MentionTarget::StoryReply => {
+                        let Some(r) = self.story_reply.as_mut() else { return Task::none() };
+                        r.content.perform(Action::Edit(Edit::Paste(pasted)));
+                        merge_mentions(&mut r.mentions);
+                        Task::batch([
+                            iced::widget::operation::focus(pane::STORY_REPLY_ID),
+                            self.refresh_mention_for(MentionTarget::StoryReply),
+                        ])
+                    }
+                }
             }
             Message::ComposerPopup(p) => {
                 self.composer_popup = p;
@@ -5959,6 +6159,7 @@ impl App {
                 self.composer_popup = None;
                 self.comment_focused = true;
                 if let Some(d) = self.draft.as_mut() {
+                    d.comment_preview = None;
                     d.comment.perform(Action::Edit(Edit::Paste(std::sync::Arc::new(txt))));
                 }
                 iced::widget::operation::focus(pane::COMMENT_ID)
@@ -6697,5 +6898,30 @@ impl App {
 
     fn view(&self) -> Element<'_, Message> {
         shell::view(self)
+    }
+}
+
+/// 서명·만료 쿼리 파라미터가 바뀌어도 같은 이미지로 취급하기 위한 캐시 키.
+/// (Asana CDN `e`/`t`, AWS S3/CloudFront `X-Amz-*`/`Expires`/`Signature`/`Key-Pair-Id`/`Policy`/`AWSAccessKeyId` 제거)
+pub(crate) fn image_cache_key(url: &str) -> String {
+    let no_frag = url.split_once('#').map(|(s, _)| s).unwrap_or(url);
+    let Some((base, query)) = no_frag.split_once('?') else {
+        return no_frag.to_string();
+    };
+    let mut kept: Vec<&str> = query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .filter(|p| {
+            let k = p.split_once('=').map(|(k, _)| k).unwrap_or(p);
+            let lower = k.to_ascii_lowercase();
+            !(lower.starts_with("x-amz-")
+                || matches!(lower.as_str(), "e" | "t" | "expires" | "signature" | "key-pair-id" | "policy" | "awsaccesskeyid"))
+        })
+        .collect();
+    if kept.is_empty() {
+        base.to_string()
+    } else {
+        kept.sort_unstable();
+        format!("{base}?{}", kept.join("&"))
     }
 }

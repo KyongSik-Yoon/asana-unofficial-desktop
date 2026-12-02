@@ -3523,3 +3523,135 @@ fn hover_pane_project_remove_grip_and_absolute_time() {
     assert!(!app.task_likes_loading.contains("t1"));
 }
 
+#[test]
+fn comment_reply_and_edit_preview_toggle() {
+    use crate::{Fmt, MentionTarget};
+    let mut app = comments_app();
+
+    // 1. 댓글 입력창: 비어 있을 때는 미리보기가 켜지지 않는다
+    apply(&mut app, vec![Message::ToggleCommentPreview(MentionTarget::Comment)]);
+    assert!(app.draft.as_ref().unwrap().comment_preview.is_none());
+
+    // 리치 마크다운 입력 후 Preview 버튼 클릭 → HTML 렌더링 뷰 + Edit 버튼 표시
+    let sample = "**굵게** [문서](https://example.com)\n- 항목 1";
+    app.draft.as_mut().unwrap().comment = iced::widget::text_editor::Content::with_text(sample);
+    let msgs = clicks(&app, "Preview");
+    assert!(msgs.iter().any(|m| matches!(m, Message::ToggleCommentPreview(MentionTarget::Comment))), "got {msgs:?}");
+    apply(&mut app, msgs);
+    let blocks = app.draft.as_ref().unwrap().comment_preview.as_ref().expect("comment preview enabled");
+    assert_eq!(blocks.len(), 2);
+    assert!(matches!(&blocks[0], crate::html::Block::Para(inlines) if inlines.iter().any(|i| i.bold && i.text == "굵게") && inlines.iter().any(|i| matches!(&i.link, Some(crate::html::Link::Url(u)) if u == "https://example.com"))));
+    assert!(matches!(&blocks[1], crate::html::Block::Item { ordered: false, content, .. } if content.iter().any(|i| i.text == "항목 1")));
+    {
+        let mut ui = tall(&app);
+        assert!(ui.find("Edit").is_ok());
+        assert!(ui.find("•").is_ok());
+    }
+
+    // Edit 클릭 → 편집 복귀(작성 원문 유지)
+    let msgs = clicks(&app, "Edit");
+    assert!(msgs.iter().any(|m| matches!(m, Message::ToggleCommentPreview(MentionTarget::Comment))), "got {msgs:?}");
+    apply(&mut app, msgs);
+    assert!(app.draft.as_ref().unwrap().comment_preview.is_none());
+    assert_eq!(app.draft.as_ref().unwrap().comment.text().trim(), sample);
+
+    // 미리보기 상태에서 전송해도 comment_preview 가 깔끔히 해제된다
+    apply(&mut app, vec![Message::ToggleCommentPreview(MentionTarget::Comment), Message::CommentSubmit]);
+    assert!(app.draft.as_ref().unwrap().comment_preview.is_none());
+
+    // 2. 답글 입력창 미리보기 토글
+    app.details.get_mut("t1").unwrap().stories[0].comment_gid = Some("cm1".into());
+    apply(&mut app, vec![Message::StoryReplyStart("t1".into(), "s1".into())]);
+    app.story_reply.as_mut().unwrap().content = iced::widget::text_editor::Content::with_text("`code` [링크](https://a.io)");
+    apply(&mut app, vec![Message::ToggleCommentPreview(MentionTarget::StoryReply)]);
+    assert!(app.story_reply.as_ref().unwrap().preview.as_ref().is_some_and(|b| !b.is_empty()));
+    assert!(tall(&app).find("Edit").is_ok());
+    apply(&mut app, vec![Message::ToggleCommentPreview(MentionTarget::StoryReply)]);
+    assert!(app.story_reply.as_ref().unwrap().preview.is_none());
+    apply(&mut app, vec![Message::StoryReplyCancel]);
+
+    // 3. 댓글 수정 입력창 미리보기 토글 및 서식 버튼 클릭 시 편집 자동 복귀
+    apply(&mut app, vec![Message::StoryEditStart("t1".into(), "s1".into())]);
+    app.story_edit.as_mut().unwrap().content = iced::widget::text_editor::Content::with_text("**수정된 댓글**");
+    apply(&mut app, vec![Message::ToggleCommentPreview(MentionTarget::StoryEdit)]);
+    assert!(app.story_edit.as_ref().unwrap().preview.as_ref().is_some_and(|b| !b.is_empty()));
+    apply(&mut app, vec![Message::StoryEditFormat(Fmt::Bold)]);
+    assert!(app.story_edit.as_ref().unwrap().preview.is_none());
+}
+
+#[test]
+fn signed_avatar_url_reuses_cache_across_comment_add_and_edit() {
+    use crate::ipc::{Story, UserRef};
+
+    // 1. 서명·만료 쿼리만 다른 URL 은 같은 캐시 키로 정규화되고, 식별 쿼리(asset_id, v)는 보존된다
+    let photo_v1 = "https://asanausercontent.com/us1/1/profile_photos/2/abc_60x60.png?e=1700000100&v=0&t=AAA";
+    let photo_v2 = "https://asanausercontent.com/us1/1/profile_photos/2/abc_60x60.png?e=1700000999&v=0&t=BBB";
+    assert_eq!(crate::image_cache_key(photo_v1), crate::image_cache_key(photo_v2));
+    assert_eq!(
+        crate::image_cache_key("https://bucket.s3.amazonaws.com/a/b.png?X-Amz-Date=1&X-Amz-Signature=x"),
+        "https://bucket.s3.amazonaws.com/a/b.png"
+    );
+    assert_ne!(
+        crate::image_cache_key("https://app.asana.com/app/asana/-/get_asset?asset_id=1"),
+        crate::image_cache_key("https://app.asana.com/app/asana/-/get_asset?asset_id=2")
+    );
+
+    let mut app = comments_app();
+    app.me.as_mut().unwrap().photo = Some(photo_v1.into());
+    let _ = app.update(Message::ImageLoaded(photo_v1.into(), Ok(vec![1, 2, 3, 4])));
+    assert!(app.cached_image(photo_v1).is_some());
+    assert!(app.cached_image(photo_v2).is_some(), "서명 쿼리가 바뀐 URL 도 캐시 히트해야 한다");
+
+    // 2. 댓글 등록 응답에 새로 서명된 URL 이 와도 캐시 히트되어 중복 로드하지 않는다
+    let added = Story {
+        gid: "s_new".into(),
+        kind: "comment".into(),
+        text: "hello".into(),
+        created_by: Some(UserRef { gid: "me".into(), name: "Sam".into(), photo: Some(photo_v2.into()) }),
+        ..Default::default()
+    };
+    let _ = app.update(Message::CommentAdded("t1".into(), Ok(added)));
+    assert!(app.pending_images.is_empty(), "이미 캐시된 아바타는 다시 요청하지 않는다");
+
+    // 3. 캐시에 없는 작성자의 댓글 등록 응답이면 이미지 로드를 즉시 트리거한다
+    let other_url = "https://asanausercontent.com/us1/1/profile_photos/9/other_60x60.png?e=1&v=0&t=X";
+    let other_added = Story {
+        gid: "s_other".into(),
+        kind: "comment".into(),
+        text: "from other".into(),
+        created_by: Some(UserRef { gid: "u9".into(), name: "Other".into(), photo: Some(other_url.into()) }),
+        ..Default::default()
+    };
+    let _ = app.update(Message::CommentAdded("t1".into(), Ok(other_added)));
+    assert!(app.pending_images.contains(&crate::image_cache_key(other_url)));
+
+    // 4. 댓글 수정 응답에 새 서명 URL 이나 photo=None 이 와도 아바타가 유지된다
+    app.details.get_mut("t1").unwrap().stories[0].created_by =
+        Some(UserRef { gid: "me".into(), name: "Sam".into(), photo: Some(photo_v1.into()) });
+    let edited_resigned = Story {
+        gid: "s1".into(),
+        kind: "comment".into(),
+        text: "edited 1".into(),
+        is_edited: true,
+        created_by: Some(UserRef { gid: "me".into(), name: "Sam".into(), photo: Some(photo_v2.into()) }),
+        ..Default::default()
+    };
+    let _ = app.update(Message::StoryUpdated("t1".into(), Ok(edited_resigned)));
+    let after1 = app.details.get("t1").unwrap().stories[0].created_by.as_ref().unwrap().photo.as_deref().unwrap();
+    assert!(app.cached_image(after1).is_some());
+
+    let edited_null_photo = Story {
+        gid: "s1".into(),
+        kind: "comment".into(),
+        text: "edited 2".into(),
+        is_edited: true,
+        created_by: Some(UserRef { gid: "me".into(), name: "Sam".into(), photo: None }),
+        ..Default::default()
+    };
+    let _ = app.update(Message::StoryUpdated("t1".into(), Ok(edited_null_photo)));
+    let after2 = app.details.get("t1").unwrap().stories[0].created_by.as_ref().unwrap().photo.as_deref();
+    assert_eq!(after2, Some(photo_v2), "응답에 photo 가 비어도 기존 아바타 URL 을 유지한다");
+}
+
+
+

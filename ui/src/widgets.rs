@@ -155,7 +155,7 @@ impl App {
     /// 원형 아바타: 사진이 캐시에 있으면 사진, 없으면 이니셜.
     pub fn avatar<'a>(&self, gid: &str, name: &str, photo: Option<&str>, size: f32) -> Element<'a, Message> {
         if let Some(url) = photo
-            && let Some(h) = self.images.get(url)
+            && let Some(h) = self.cached_image(url)
         {
             return image(h.clone())
                 .width(Length::Fixed(size))

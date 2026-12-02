@@ -572,7 +572,7 @@ pub fn view_with_images<'a>(app: &'a App, blocks: &'a [Block], inline_map: Optio
             Block::Image { gid, src, alt } => {
                 let url = gid.as_ref().and_then(|g| inline_map.and_then(|m| m.get(g))).map(String::as_str).unwrap_or(src.as_str());
                 let open_url = if !url.is_empty() { url.to_string() } else { src.clone() };
-                match app.images.get(url).or_else(|| app.images.get(src.as_str())) {
+                match app.cached_image(url).or_else(|| app.cached_image(src.as_str())) {
                     Some(h) => button(
                         container(iced::widget::image(h.clone()).content_fit(iced::ContentFit::ScaleDown))
                             .max_width(560.0)

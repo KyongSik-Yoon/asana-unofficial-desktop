@@ -1461,7 +1461,7 @@ fn card<'a>(app: &'a App, task: &'a TaskRow) -> Element<'a, Message> {
     let mut body = column![].spacing(10);
     // 커버 이미지(웹 보드 카드 상단 썸네일)
     if let Some(cover) = known.map(|c| c.cover_image.as_str()).filter(|s| !s.is_empty())
-        && let Some(h) = app.images.get(cover)
+        && let Some(h) = app.cached_image(cover)
     {
         body = body.push(
             container(iced::widget::image(h.clone()).width(Length::Fill).height(Length::Fixed(132.0)).content_fit(iced::ContentFit::Cover))

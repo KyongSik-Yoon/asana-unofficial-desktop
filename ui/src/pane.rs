@@ -242,7 +242,7 @@ fn attachments_section<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Messa
             (_, true) => "파일",
         };
         // 이미지면 받아 둔 미리보기(웹: 썸네일), 아니면 파일 아이콘
-        let thumb: Element<Message> = match app.images.get(&a.download_url).filter(|_| a.is_image()) {
+        let thumb: Element<Message> = match app.cached_image(&a.download_url).filter(|_| a.is_image()) {
             Some(h) => container(iced::widget::image(h.clone()).width(Length::Fixed(36.0)).height(Length::Fixed(36.0)).content_fit(iced::ContentFit::Cover)).clip(true).into(),
             None => container(Icon::Attach.view(16.0, pal.icon)).center(Length::Fixed(36.0)).style(move |_| container::Style { background: Some(Background::Color(pal.bg_medium)), border: Border { radius: 6.0.into(), ..Border::default() }, ..Default::default() }).into(),
         };
@@ -1429,6 +1429,9 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
                     if let Some(f) = fmt_shortcut(&kp) {
                         return Some(text_editor::Binding::Custom(Message::NotesFormat(f)));
                     }
+                    if let Some(b) = paste_binding(&kp, crate::MentionTarget::Notes) {
+                        return Some(b);
+                    }
                     text_editor::Binding::from_key_press(kp)
                 })
                 .size(14)
@@ -1925,6 +1928,9 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
                     if let Some(f) = fmt_shortcut(&kp) {
                         return Some(text_editor::Binding::Custom(Message::StoryEditFormat(f)));
                     }
+                    if let Some(b) = paste_binding(&kp, crate::MentionTarget::StoryEdit) {
+                        return Some(b);
+                    }
                     text_editor::Binding::from_key_press(kp)
                 })
                 .size(14)
@@ -1933,12 +1939,19 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
                 .height(Length::Shrink)
                 .min_height(36)
                 .style(move |_, _| text_editor::Style { background: Background::Color(pal.card_bg), border: Border { radius: 6.0.into(), width: 1.0, color: pal.primary_bg }, placeholder: pal.text_weak, value: pal.text, selection: pal.selected_bg });
-            let editor: Element<'a, Message> = if e.plain_only {
-                base.into()
-            } else {
-                base.highlight_with::<crate::livefmt::Live>(crate::livefmt::Settings::new(&pal, e.mentions.iter().map(|m| m.0.clone()).collect(), &e.content), crate::livefmt::to_format).into()
+            let editor: Element<'a, Message> = match e.preview.as_deref() {
+                Some(blocks) => preview_box(app, blocks, e.content.text(), true),
+                None => {
+                    let ed: Element<'a, Message> = if e.plain_only {
+                        base.into()
+                    } else {
+                        base.highlight_with::<crate::livefmt::Live>(crate::livefmt::Settings::new(&pal, e.mentions.iter().map(|m| m.0.clone()).collect(), &e.content), crate::livefmt::to_format).into()
+                    };
+                    crate::popover::popover(ed, mention_popup(app, crate::MentionTarget::StoryEdit), Message::CloseMention).keep_open_on_anchor().into()
+                }
             };
-            let editor: Element<'a, Message> = crate::popover::popover(editor, mention_popup(app, crate::MentionTarget::StoryEdit), Message::CloseMention).keep_open_on_anchor().into();
+            let in_preview = e.preview.is_some();
+            let toggle = preview_toggle_btn(pal, ko, in_preview, crate::MentionTarget::StoryEdit);
             let cancel = button(t(if ko { "취소" } else { "Cancel" }, ty::SMALL, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::None)).on_press(Message::StoryEditCancel).padding([4, 10]).style(widgets::ghost_style(pal, 6.0, pal.text));
             let save = button(t(if ko { "변경 사항 저장" } else { "Save changes" }, ty::SMALL, Color::WHITE, theme::medium()).wrapping(iced::widget::text::Wrapping::None)).on_press(Message::StoryEditSave).padding([4, 10]).style(move |_, st| button::Style {
                 background: Some(Background::Color(if matches!(st, button::Status::Hovered) { pal.primary_bg_hover } else { pal.primary_bg })),
@@ -1946,10 +1959,12 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
                 border: Border { radius: 6.0.into(), ..Border::default() },
                 ..Default::default()
             });
-            if crate::shell::pane_w(app) < 520.0 {
-                column![editor, mini_fmt_bar(app, Message::StoryEditFormat), row![space::horizontal(), cancel, save].spacing(8).align_y(Alignment::Center)].spacing(6).into()
+            if in_preview {
+                column![editor, row![toggle, space::horizontal(), cancel, save].spacing(8).align_y(Alignment::Center)].spacing(6).into()
+            } else if crate::shell::pane_w(app) < 520.0 {
+                column![editor, mini_fmt_bar(app, Message::StoryEditFormat), row![toggle, space::horizontal(), cancel, save].spacing(8).align_y(Alignment::Center)].spacing(6).into()
             } else {
-                column![editor, row![mini_fmt_bar(app, Message::StoryEditFormat), space::horizontal(), cancel, save].spacing(8).align_y(Alignment::Center)].spacing(6).into()
+                column![editor, row![mini_fmt_bar(app, Message::StoryEditFormat), space::horizontal(), toggle, cancel, save].spacing(8).align_y(Alignment::Center)].spacing(6).into()
             }
         }
         None => match app.rich.get(&format!("story:{}", st.gid)) {
@@ -2073,6 +2088,9 @@ fn reply_editor<'a>(app: &'a App, r: &'a crate::StoryReply) -> Element<'a, Messa
             if let Some(f) = fmt_shortcut(&kp) {
                 return Some(text_editor::Binding::Custom(Message::StoryReplyFormat(f)));
             }
+            if let Some(b) = paste_binding(&kp, crate::MentionTarget::StoryReply) {
+                return Some(b);
+            }
             text_editor::Binding::from_key_press(kp)
         })
         .highlight_with::<crate::livefmt::Live>(crate::livefmt::Settings::new(&pal, r.mentions.iter().map(|m| m.0.clone()).collect(), &r.content), crate::livefmt::to_format)
@@ -2089,7 +2107,16 @@ fn reply_editor<'a>(app: &'a App, r: &'a crate::StoryReply) -> Element<'a, Messa
             selection: pal.selected_bg,
         })
         .into();
-    let editor: Element<'a, Message> = crate::popover::popover(editor, mention_popup(app, crate::MentionTarget::StoryReply), Message::CloseMention).keep_open_on_anchor().into();
+    let in_preview = r.preview.is_some();
+    let editor: Element<'a, Message> = match r.preview.as_deref() {
+        Some(blocks) => preview_box(app, blocks, r.content.text(), true),
+        None => crate::popover::popover(editor, mention_popup(app, crate::MentionTarget::StoryReply), Message::CloseMention).keep_open_on_anchor().into(),
+    };
+    let toggle: Element<'a, Message> = if can_send || in_preview {
+        preview_toggle_btn(pal, ko, in_preview, crate::MentionTarget::StoryReply)
+    } else {
+        space().width(0).into()
+    };
     let cancel = button(t(if ko { "취소" } else { "Cancel" }, ty::SMALL, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::None))
         .on_press(Message::StoryReplyCancel)
         .padding([4, 10])
@@ -2109,10 +2136,12 @@ fn reply_editor<'a>(app: &'a App, r: &'a crate::StoryReply) -> Element<'a, Messa
             border: Border { radius: 6.0.into(), ..Border::default() },
             ..Default::default()
         });
-    let box_col: Element<'a, Message> = if crate::shell::pane_w(app) < 520.0 {
-        column![editor, mini_fmt_bar(app, Message::StoryReplyFormat), row![space::horizontal(), cancel, send].spacing(8).align_y(Alignment::Center)].spacing(6).into()
+    let box_col: Element<'a, Message> = if in_preview {
+        column![editor, row![toggle, space::horizontal(), cancel, send].spacing(8).align_y(Alignment::Center)].spacing(6).into()
+    } else if crate::shell::pane_w(app) < 520.0 {
+        column![editor, mini_fmt_bar(app, Message::StoryReplyFormat), row![toggle, space::horizontal(), cancel, send].spacing(8).align_y(Alignment::Center)].spacing(6).into()
     } else {
-        column![editor, row![mini_fmt_bar(app, Message::StoryReplyFormat), space::horizontal(), cancel, send].spacing(8).align_y(Alignment::Center)].spacing(6).into()
+        column![editor, row![mini_fmt_bar(app, Message::StoryReplyFormat), space::horizontal(), toggle, cancel, send].spacing(8).align_y(Alignment::Center)].spacing(6).into()
     };
     let me_av = match app.me.as_ref() {
         Some(m) => app.avatar(&m.gid, &m.name, m.photo.as_deref(), 24.0),
@@ -2267,6 +2296,9 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
                 if let Some(f) = fmt_shortcut(&kp) {
                     return Some(text_editor::Binding::Custom(Message::CommentFormat(f)));
                 }
+                if let Some(b) = paste_binding(&kp, crate::MentionTarget::Comment) {
+                    return Some(b);
+                }
                 text_editor::Binding::from_key_press(kp)
             })
             .size(14)
@@ -2361,50 +2393,69 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
     .padding(Padding { left: 16.0, right: 12.0, bottom: 10.0, top: 4.0 });
     // 웹: 입력 중이면 위에 서식 도구 줄이 펼쳐진다
     let ib = |icon: Icon, f: crate::Fmt| -> Element<'a, Message> { widgets::icon_button(pal, icon, 16.0, 28.0, Message::CommentFormat(f)) };
+    let in_preview = draft.and_then(|d| d.comment_preview.as_ref()).is_some();
     let toolbar: Element<Message> = if active {
-        let cur = draft.map(|d| crate::line_style(&comment_text, d.comment.cursor().position.line)).unwrap_or(crate::Fmt::Normal);
-        let (cur_icon, cur_label) = style_label(cur, ko);
-        let style_btn = button(
-            row![cur_icon.view(16.0, pal.icon), t(cur_label, ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronDown.view(12.0, pal.icon)]
-                .spacing(6)
-                .align_y(Alignment::Center),
-        )
-        .on_press(Message::FmtMenu(if app.fmt_menu == Some(0) { None } else { Some(0) }))
-        .padding([4, 8])
-        .height(Length::Fixed(28.0))
-        .style(widgets::ghost_style(pal, 4.0, pal.icon));
-        let style_menu = (app.fmt_menu == Some(0)).then(|| fmt_style_menu(app, cur));
-        let more_btn = widgets::icon_button(pal, Icon::More, 16.0, 28.0, Message::FmtMenu(if app.fmt_menu == Some(1) { None } else { Some(1) }));
-        let more_menu = (app.fmt_menu == Some(1)).then(|| -> Element<'a, Message> {
-            container(widgets::icon_button(pal, Icon::Copy, 14.0, 28.0, Message::CopyCommentMarkdown))
-                .padding(6)
-                .style(widgets::menu_style(pal))
-                .into()
-        });
-        row![
-            crate::popover::popover(style_btn, style_menu, Message::FmtMenu(None)),
-            space().width(4),
-            widgets::vline(pal.border_strong, 20.0),
-            space().width(4),
-            ib(Icon::Bold, crate::Fmt::Bold),
-            ib(Icon::Italic, crate::Fmt::Italic),
-            ib(Icon::Strike, crate::Fmt::Strike),
-            ib(Icon::Underline, crate::Fmt::Underline),
-            ib(Icon::Link, crate::Fmt::Link),
-            ib(Icon::Highlight, crate::Fmt::Highlight),
-            ib(Icon::Code, crate::Fmt::Code),
-            ib(Icon::Quote, crate::Fmt::Quote),
-            crate::popover::popover(more_btn, more_menu, Message::FmtMenu(None)),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center)
-        .padding(Padding { left: 12.0, right: 12.0, top: 8.0, bottom: 0.0 })
-        .into()
+        let toggle_btn = preview_toggle_btn(pal, ko, in_preview, crate::MentionTarget::Comment);
+        if in_preview {
+            row![
+                t(if ko { "미리보기" } else { "Preview" }, ty::SMALL, pal.text_weak, theme::medium()),
+                space::horizontal(),
+                toggle_btn,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .padding(Padding { left: 16.0, right: 12.0, top: 8.0, bottom: 0.0 })
+            .into()
+        } else {
+            let cur = draft.map(|d| crate::line_style(&comment_text, d.comment.cursor().position.line)).unwrap_or(crate::Fmt::Normal);
+            let (cur_icon, cur_label) = style_label(cur, ko);
+            let style_btn = button(
+                row![cur_icon.view(16.0, pal.icon), t(cur_label, ty::SMALL, pal.text_weak, theme::regular()), Icon::ChevronDown.view(12.0, pal.icon)]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+            )
+            .on_press(Message::FmtMenu(if app.fmt_menu == Some(0) { None } else { Some(0) }))
+            .padding([4, 8])
+            .height(Length::Fixed(28.0))
+            .style(widgets::ghost_style(pal, 4.0, pal.icon));
+            let style_menu = (app.fmt_menu == Some(0)).then(|| fmt_style_menu(app, cur));
+            let more_btn = widgets::icon_button(pal, Icon::More, 16.0, 28.0, Message::FmtMenu(if app.fmt_menu == Some(1) { None } else { Some(1) }));
+            let more_menu = (app.fmt_menu == Some(1)).then(|| -> Element<'a, Message> {
+                container(widgets::icon_button(pal, Icon::Copy, 14.0, 28.0, Message::CopyCommentMarkdown))
+                    .padding(6)
+                    .style(widgets::menu_style(pal))
+                    .into()
+            });
+            row![
+                crate::popover::popover(style_btn, style_menu, Message::FmtMenu(None)),
+                space().width(4),
+                widgets::vline(pal.border_strong, 20.0),
+                space().width(4),
+                ib(Icon::Bold, crate::Fmt::Bold),
+                ib(Icon::Italic, crate::Fmt::Italic),
+                ib(Icon::Strike, crate::Fmt::Strike),
+                ib(Icon::Underline, crate::Fmt::Underline),
+                ib(Icon::Link, crate::Fmt::Link),
+                ib(Icon::Highlight, crate::Fmt::Highlight),
+                ib(Icon::Code, crate::Fmt::Code),
+                ib(Icon::Quote, crate::Fmt::Quote),
+                crate::popover::popover(more_btn, more_menu, Message::FmtMenu(None)),
+                space::horizontal(),
+                toggle_btn,
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .padding(Padding { left: 12.0, right: 12.0, top: 8.0, bottom: 0.0 })
+            .into()
+        }
     } else {
         // space().height(0) 은 Size::is_void() 로 column! 에서 빠져 active 전환마다 input 인덱스가 0↔1 로 밀리며 포커스가 풀린다
         row![].into()
     };
-    let input: Element<Message> = crate::popover::popover(input, mention_popup(app, crate::MentionTarget::Comment), Message::CloseMention).keep_open_on_anchor().into();
+    let input: Element<Message> = match draft.and_then(|d| d.comment_preview.as_deref()) {
+        Some(blocks) => preview_box(app, blocks, comment_text.clone(), false),
+        None => crate::popover::popover(input, mention_popup(app, crate::MentionTarget::Comment), Message::CloseMention).keep_open_on_anchor().into(),
+    };
     let focused_or_active = active || app.comment_focused;
     let boxed = container(column![toolbar, input, space().height(if active { 8 } else { 4 }), tools])
         .width(Length::Fill)
@@ -2418,6 +2469,52 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
             ..Default::default()
         });
     container(boxed).padding(Padding { top: 12.0, bottom: 16.0, left: 24.0, right: 24.0 }).width(Length::Fill).into()
+}
+
+/// 댓글·답글·수정 전송 전 서식 미리보기/편집 전환 버튼
+fn preview_toggle_btn<'a>(pal: theme::Palette, ko: bool, active: bool, target: crate::MentionTarget) -> Element<'a, Message> {
+    let label = match (active, ko) {
+        (true, true) => "편집",
+        (true, false) => "Edit",
+        (false, true) => "미리보기",
+        (false, false) => "Preview",
+    };
+    let fg = if active { pal.primary_text } else { pal.text_weak };
+    button(t(label, ty::SMALL, fg, if active { theme::medium() } else { theme::regular() }).wrapping(iced::widget::text::Wrapping::None))
+        .on_press(Message::ToggleCommentPreview(target))
+        .padding([4, 8])
+        .style(move |_, st| button::Style {
+            background: if active {
+                Some(Background::Color(pal.selected_bg))
+            } else if matches!(st, button::Status::Hovered) {
+                Some(Background::Color(pal.bg_hover))
+            } else {
+                None
+            },
+            text_color: fg,
+            border: Border { radius: 6.0.into(), ..Border::default() },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// 댓글·답글·수정 전송 전 HTML 렌더링 미리보기 영역(링크 클릭 검증 가능)
+fn preview_box<'a>(app: &'a App, blocks: &'a [crate::html::Block], raw_text: String, bordered: bool) -> Element<'a, Message> {
+    let pal = app.pal;
+    let content: Element<'a, Message> = if !blocks.is_empty() {
+        crate::html::view(app, blocks)
+    } else {
+        t(raw_text, ty::BODY_LOOSE, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word).into()
+    };
+    container(content)
+        .width(Length::Fill)
+        .padding(if bordered { [8, 12] } else { [8, 16] })
+        .style(move |_| container::Style {
+            background: if bordered { Some(Background::Color(pal.card_bg)) } else { None },
+            border: if bordered { Border { radius: 6.0.into(), width: 1.0, color: pal.border_strong } } else { Border::default() },
+            ..Default::default()
+        })
+        .into()
 }
 
 /// 웹 서식 단축키: Ctrl+B/I/U/K, Ctrl+Alt+0~3(글 스타일), Ctrl+Shift+8/7/C/X/M/H(글머리표·번호·코드 블록·취소선·인라인 코드·강조)
@@ -2443,6 +2540,20 @@ pub fn fmt_shortcut(kp: &text_editor::KeyPress) -> Option<crate::Fmt> {
         (true, false, Some('x')) => Some(Fmt::Strike),
         (true, false, Some('m')) => Some(Fmt::Code),
         (true, false, Some('h')) => Some(Fmt::Highlight),
+        _ => None,
+    }
+}
+
+/// Ctrl+V 는 리치 붙여넣기(text/html 우선), Ctrl+Shift+V 는 순수 평문 붙여넣기
+fn paste_binding(kp: &text_editor::KeyPress, target: crate::MentionTarget) -> Option<text_editor::Binding<Message>> {
+    let m = kp.modifiers;
+    if !m.control() || m.alt() {
+        return None;
+    }
+    let latin = kp.key.to_latin(kp.physical_key).map(|c| c.to_ascii_lowercase());
+    match (m.shift(), latin) {
+        (false, Some('v')) => Some(text_editor::Binding::Custom(Message::EditorPaste(target))),
+        (true, Some('v')) => Some(text_editor::Binding::Paste),
         _ => None,
     }
 }

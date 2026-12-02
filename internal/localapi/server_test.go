@@ -3816,6 +3816,61 @@ func TestTaskLikesCacheAndInvalidation(t *testing.T) {
 	}
 }
 
+func TestImageCacheKeyIgnoresEphemeralSignature(t *testing.T) {
+	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	var hits atomic.Int32
+	srv := New(asana.NewWithBase("tok", "http://127.0.0.1:1"), "ws1")
+	srv.imgClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		hits.Add(1)
+		// 업스트림 요청에는 원본 서명 쿼리가 그대로 전달되어야 한다
+		if r.URL.Host == "asanausercontent.com" && (r.URL.Query().Get("e") == "" || r.URL.Query().Get("t") == "") {
+			t.Errorf("upstream fetch lost signature params: %s", r.URL.String())
+		}
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": {"application/octet-stream"}},
+			Body:       io.NopCloser(strings.NewReader(string(png))),
+		}, nil
+	})}
+	api := httptest.NewServer(srv.Handler())
+	defer api.Close()
+
+	// 1. e/t 서명 쿼리만 달라진 동일 Asana CDN 아바타 URL 은 캐시 히트(업스트림 1회)
+	u1 := "https://asanausercontent.com/us1/1/profile_photos/2/abc_60x60.png?e=1700000100&v=0&t=AAA"
+	u2 := "https://asanausercontent.com/us1/1/profile_photos/2/abc_60x60.png?e=1700000999&v=0&t=BBB"
+	for _, raw := range []string{u1, u2} {
+		resp, err := http.Get(api.URL + "/v1/image?url=" + url.QueryEscape(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("status=%d for %s", resp.StatusCode, raw)
+		}
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 upstream hit for re-signed avatar, got %d", hits.Load())
+	}
+
+	// 2. asset_id 처럼 식별 쿼리가 다르면 별도로 캐시한다
+	a1 := "https://app.asana.com/app/asana/-/get_asset?asset_id=1"
+	a2 := "https://app.asana.com/app/asana/-/get_asset?asset_id=2"
+	for _, raw := range []string{a1, a2} {
+		resp, err := http.Get(api.URL + "/v1/image?url=" + url.QueryEscape(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("status=%d for %s", resp.StatusCode, raw)
+		}
+	}
+	if hits.Load() != 3 {
+		t.Fatalf("expected 3 total upstream hits (distinct asset_id), got %d", hits.Load())
+	}
+}
+
+
 
 
 
