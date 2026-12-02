@@ -794,7 +794,7 @@ pub enum Message {
     ViewSet(viewopts::Change),
     CopyCommentMarkdown,
     CommentSubmit,
-    CommentAdded(String, Result<ipc::Story, String>),
+    CommentAdded(String, Option<String>, Result<ipc::Story, String>),
     StartAdd(String),
     Select(String),
     Hover(Option<String>),
@@ -3161,12 +3161,20 @@ impl App {
                 let html = fmt::to_html_with(&text, &mentions);
                 self.pending_comment = Some(PendingComment { task: g.clone(), text: text.clone(), mentions });
                 self.mention = None;
-                Task::perform(ipc::add_comment(g.clone(), text, html, None), move |r| Message::CommentAdded(g.clone(), r))
+                Task::perform(ipc::add_comment(g.clone(), text, html, None), move |r| Message::CommentAdded(g.clone(), None, r))
             }
-            Message::CommentAdded(gid, r) => match r {
+            Message::CommentAdded(gid, parent_comment, r) => match r {
                 Ok(mut story) => {
-                    if self.pending_reply.as_ref().is_some_and(|p| p.task == gid && story.anchor_gid.as_deref() == Some(p.parent_comment_gid.as_str())) {
-                        self.pending_reply = None;
+                    if let Some(pc) = parent_comment {
+                        // 대댓글 등록 응답의 anchor_gid 가 누락되거나 작업 gid 로 내려와도
+                        // 즉시 부모 댓글 스레드 아래에 표시되도록 보정한다
+                        if story.anchor_gid.as_deref().is_none_or(|a| a.trim().is_empty() || a == gid.as_str()) {
+                            story.anchor_gid = Some(pc.clone());
+                        }
+                        self.expanded_threads.insert(pc.clone());
+                        if self.pending_reply.as_ref().is_some_and(|p| p.task == gid && p.parent_comment_gid == pc) {
+                            self.pending_reply = None;
+                        }
                     } else if self.pending_comment.as_ref().is_some_and(|p| p.task == gid) {
                         self.pending_comment = None;
                     }
@@ -3189,8 +3197,10 @@ impl App {
                 }
                 Err(e) => {
                     // 전송 실패 시 작성하던 답글·댓글 본문을 입력창에 복원한다
-                    if let Some(p) = self.pending_reply.take().filter(|p| p.task == gid) {
-                        if self.story_reply.is_none() {
+                    if let Some(pc) = parent_comment {
+                        if let Some(p) = self.pending_reply.take_if(|p| p.task == gid && p.parent_comment_gid == pc)
+                            && self.story_reply.is_none()
+                        {
                             self.story_reply = Some(StoryReply {
                                 task: p.task,
                                 parent_story_gid: p.parent_story_gid,
@@ -3200,7 +3210,7 @@ impl App {
                                 preview: None,
                             });
                         }
-                    } else if let Some(p) = self.pending_comment.take().filter(|p| p.task == gid)
+                    } else if let Some(p) = self.pending_comment.take_if(|p| p.task == gid)
                         && let Some(d) = self.draft.as_mut().filter(|d| d.gid == gid && d.comment.text().trim().is_empty())
                     {
                         d.comment = text_editor::Content::with_text(&p.text);
@@ -4080,6 +4090,7 @@ impl App {
                 let html = fmt::to_html_with(&text, &r.mentions);
                 let g = r.task.clone();
                 let parent_comment = r.parent_comment_gid.clone();
+                let pc_msg = parent_comment.clone();
                 self.pending_reply = Some(PendingReply {
                     task: g.clone(),
                     parent_story_gid: r.parent_story_gid,
@@ -4087,7 +4098,7 @@ impl App {
                     text: text.clone(),
                     mentions: r.mentions,
                 });
-                Task::perform(ipc::add_comment(g.clone(), text, html, Some(parent_comment)), move |res| Message::CommentAdded(g.clone(), res))
+                Task::perform(ipc::add_comment(g.clone(), text, html, Some(parent_comment)), move |res| Message::CommentAdded(g.clone(), Some(pc_msg), res))
             }
             Message::StoryDelete(task, sg) => {
                 self.story_menu = None;
@@ -4142,6 +4153,13 @@ impl App {
                     }
                     let me_photo = self.me.as_ref().map(|m| (m.gid.clone(), m.photo.clone()));
                     if let Some(old) = self.story_mut(&task, &st.gid) {
+                        // PUT /stories 응답에 스레드 메타가 비어 와도 기존 소속을 유지한다
+                        if st.anchor_gid.as_deref().is_none_or(|a| a.trim().is_empty()) {
+                            st.anchor_gid = old.anchor_gid.clone();
+                        }
+                        if st.comment_gid.as_deref().is_none_or(|c| c.trim().is_empty()) {
+                            st.comment_gid = old.comment_gid.clone();
+                        }
                         if let Some(u) = st.created_by.as_mut()
                             && u.photo.is_none()
                         {

@@ -1828,8 +1828,49 @@ fn comment_threads_and_reply() {
     let mut r2 = story("s4", "Sam", "Second reply", true);
     r2.comment_gid = Some("cm4".into());
     r2.anchor_gid = Some("cm1".into());
-    apply(&mut app, vec![Message::CommentAdded("t1".into(), Ok(r2))]);
+    apply(&mut app, vec![Message::CommentAdded("t1".into(), Some("cm1".into()), Ok(r2))]);
     assert!(tall(&app).find("Second reply").is_ok());
+
+    // Newest 정렬에서 대댓글 응답에 anchor_gid 가 누락(None)되거나 작업 gid("t1")로 와도
+    // 맨 위 최상위 댓글로 튀지 않고 부모 댓글(s1) 아래 스레드 자식으로 즉시 배치된다
+    app.activity_oldest = false;
+    apply(&mut app, vec![Message::StoryReplyStart("t1".into(), "s1".into())]);
+    app.story_reply.as_mut().unwrap().content = iced::widget::text_editor::Content::with_text("Reply without anchor");
+    apply(&mut app, vec![Message::StoryReplySubmit]);
+    let mut r3 = story("s5", "Sam", "Reply without anchor", true);
+    r3.comment_gid = Some("cm5".into());
+    r3.anchor_gid = None;
+    apply(&mut app, vec![Message::CommentAdded("t1".into(), Some("cm1".into()), Ok(r3))]);
+    assert_eq!(app.details["t1"].stories.last().unwrap().anchor_gid.as_deref(), Some("cm1"));
+
+    apply(&mut app, vec![Message::StoryReplyStart("t1".into(), "s1".into())]);
+    app.story_reply.as_mut().unwrap().content = iced::widget::text_editor::Content::with_text("Reply with task anchor");
+    apply(&mut app, vec![Message::StoryReplySubmit]);
+    let mut r4 = story("s6", "Sam", "Reply with task anchor", true);
+    r4.comment_gid = Some("cm6".into());
+    r4.anchor_gid = Some("t1".into());
+    apply(&mut app, vec![Message::CommentAdded("t1".into(), Some("cm1".into()), Ok(r4))]);
+    assert_eq!(app.details["t1"].stories.last().unwrap().anchor_gid.as_deref(), Some("cm1"));
+
+    {
+        let mut ui = tall(&app);
+        let later_b = ui.find("Later comment").expect("later top comment").bounds();
+        let parent_b = ui.find("Parent comment").expect("parent comment").bounds();
+        let r3_b = ui.find("Reply without anchor").expect("reply without anchor").bounds();
+        let r4_b = ui.find("Reply with task anchor").expect("reply with task anchor").bounds();
+        assert!(parent_b.y > later_b.y, "Newest 정렬에서 최신 최상위 댓글(Later comment)이 부모 댓글(Parent comment) 위여야 함");
+        assert!(r3_b.y > parent_b.y && r3_b.x > parent_b.x, "대댓글이 부모 아래 들여쓰기 위치여야 함: parent={parent_b:?}, r3={r3_b:?}");
+        assert!(r4_b.y > r3_b.y && r4_b.x > parent_b.x, "작업 gid anchor 응답도 부모 아래 들여쓰기 위치여야 함: r3={r3_b:?}, r4={r4_b:?}");
+    }
+
+    // 대댓글 수정/좋아요 응답(StoryUpdated)에 anchor_gid 가 누락돼도 기존 스레드 소속을 유지한다
+    let mut patched = story("s6", "Sam", "Reply edited", true);
+    patched.anchor_gid = None;
+    patched.comment_gid = None;
+    apply(&mut app, vec![Message::StoryUpdated("t1".into(), Ok(patched))]);
+    let s6 = app.details["t1"].stories.iter().find(|s| s.gid == "s6").unwrap();
+    assert_eq!(s6.anchor_gid.as_deref(), Some("cm1"));
+    assert_eq!(s6.comment_gid.as_deref(), Some("cm6"));
 }
 
 #[test]
@@ -1841,7 +1882,7 @@ fn comment_edit_guards() {
     // 방금 앱에서 작성한 평문 댓글(html_text 가 <body>…</body> 로 감싸져 옴)도 인앱에서 바로 수정된다
     let mut added = story("s3", "Sam", "매트릭 만으로는\n우선 엎그레이드를", true);
     added.html_text = "<body>매트릭 만으로는\n우선 엎그레이드를</body>".into();
-    apply(&mut app, vec![Message::CommentAdded("t1".into(), Ok(added))]);
+    apply(&mut app, vec![Message::CommentAdded("t1".into(), None, Ok(added))]);
     assert!(!app.rich.contains_key("story:s3"));
     let _ = app.update(Message::StoryEditStart("t1".into(), "s3".into()));
     assert_eq!(app.story_edit.as_ref().expect("newly added plain comment editable").gid, "s3");
@@ -1856,7 +1897,7 @@ fn comment_edit_guards() {
     // 표·이미지처럼 표시 문법으로 되돌릴 수 없는 리치 댓글만 웹으로 열고 토스트로 알린다
     let mut img = story("s4", "Sam", "img", true);
     img.html_text = "<body><img src=\"https://x/a.png\"/></body>".into();
-    apply(&mut app, vec![Message::CommentAdded("t1".into(), Ok(img))]);
+    apply(&mut app, vec![Message::CommentAdded("t1".into(), None, Ok(img))]);
     let _ = app.update(Message::StoryEditStart("t1".into(), "s4".into()));
     assert!(app.story_edit.is_none() && app.toast.is_some());
 }
@@ -2900,7 +2941,7 @@ fn comment_reply_and_story_edit_failure_restores_input() {
     app.draft.as_mut().unwrap().comment = iced::widget::text_editor::Content::with_text("Important note");
     let _ = app.update(Message::CommentSubmit);
     assert!(app.draft.as_ref().unwrap().comment.text().trim().is_empty());
-    let _ = app.update(Message::CommentAdded("t1".into(), Err("500 comment fail".into())));
+    let _ = app.update(Message::CommentAdded("t1".into(), None, Err("500 comment fail".into())));
     assert_eq!(app.draft.as_ref().unwrap().comment.text().trim(), "Important note");
     assert!(app.toast.as_deref().is_some_and(|s| s.contains("500 comment fail")));
 
@@ -2912,7 +2953,7 @@ fn comment_reply_and_story_edit_failure_restores_input() {
     app.story_reply.as_mut().unwrap().content = iced::widget::text_editor::Content::with_text("Reply draft");
     let _ = app.update(Message::StoryReplySubmit);
     assert!(app.story_reply.is_none());
-    let _ = app.update(Message::CommentAdded("t1".into(), Err("502 reply fail".into())));
+    let _ = app.update(Message::CommentAdded("t1".into(), Some("cm1".into()), Err("502 reply fail".into())));
     let rep = app.story_reply.as_ref().expect("reply editor restored");
     assert_eq!(rep.content.text().trim(), "Reply draft");
     assert!(app.toast.as_deref().is_some_and(|s| s.contains("502 reply fail")));
@@ -3678,7 +3719,7 @@ fn signed_avatar_url_reuses_cache_across_comment_add_and_edit() {
         created_by: Some(UserRef { gid: "me".into(), name: "Sam".into(), photo: Some(photo_v2.into()) }),
         ..Default::default()
     };
-    let _ = app.update(Message::CommentAdded("t1".into(), Ok(added)));
+    let _ = app.update(Message::CommentAdded("t1".into(), None, Ok(added)));
     assert!(app.pending_images.is_empty(), "이미 캐시된 아바타는 다시 요청하지 않는다");
 
     // 3. 캐시에 없는 작성자의 댓글 등록 응답이면 이미지 로드를 즉시 트리거한다
@@ -3690,7 +3731,7 @@ fn signed_avatar_url_reuses_cache_across_comment_add_and_edit() {
         created_by: Some(UserRef { gid: "u9".into(), name: "Other".into(), photo: Some(other_url.into()) }),
         ..Default::default()
     };
-    let _ = app.update(Message::CommentAdded("t1".into(), Ok(other_added)));
+    let _ = app.update(Message::CommentAdded("t1".into(), None, Ok(other_added)));
     assert!(app.pending_images.contains(&crate::image_cache_key(other_url)));
 
     // 4. 댓글 수정 응답에 새 서명 URL 이나 photo=None 이 와도 아바타가 유지된다

@@ -3983,6 +3983,60 @@ func TestInboxPaginationThreadReactionAndParentMeta(t *testing.T) {
 	}
 }
 
+func TestCommentReplyBackfillsMissingOrTaskAnchorGID(t *testing.T) {
+	var respAnchor any
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/tasks/t1/stories" {
+			dataObj := map[string]any{
+				"gid":              "st_reply",
+				"type":             "comment",
+				"resource_subtype": "comment_added",
+				"text":             "reply",
+				"comment_gid":      "cm_reply",
+				"created_at":       "2026-12-02T08:00:00Z",
+			}
+			if respAnchor != nil {
+				dataObj["anchor_gid"] = respAnchor
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": dataObj})
+			return
+		}
+		http.Error(w, "not found", 404)
+	}))
+	defer up.Close()
+
+	srv := New(asana.NewWithBase("test-tok", up.URL), "ws1")
+	api := httptest.NewServer(srv.Handler())
+	defer api.Close()
+
+	cases := []struct {
+		name       string
+		respAnchor any
+		wantAnchor string
+	}{
+		{name: "null anchor_gid", respAnchor: nil, wantAnchor: "cm_parent"},
+		{name: "empty anchor_gid", respAnchor: "", wantAnchor: "cm_parent"},
+		{name: "task gid anchor_gid", respAnchor: "t1", wantAnchor: "cm_parent"},
+		{name: "normalized root anchor_gid preserved", respAnchor: "cm_root", wantAnchor: "cm_root"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			respAnchor = tc.respAnchor
+			code, b := doReq(t, http.MethodPost, api.URL+"/v1/tasks/t1/comments", `{"text":"reply","parent_comment":"cm_parent"}`)
+			if code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", code, b)
+			}
+			var st Story
+			if err := json.Unmarshal([]byte(b), &st); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if st.AnchorGID == nil || *st.AnchorGID != tc.wantAnchor {
+				t.Fatalf("anchor_gid = %v, want %q", st.AnchorGID, tc.wantAnchor)
+			}
+		})
+	}
+}
+
 
 
 

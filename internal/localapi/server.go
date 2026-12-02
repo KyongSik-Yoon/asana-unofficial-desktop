@@ -4095,7 +4095,8 @@ func (s *Server) handleComment(w http.ResponseWriter, r *http.Request) {
 		}
 		payload = map[string]string{"html_text": h}
 	}
-	if pc := strings.TrimSpace(body.ParentComment); pc != "" {
+	pc := strings.TrimSpace(body.ParentComment)
+	if pc != "" {
 		payload["parent_comment"] = pc
 	}
 	var st aStory
@@ -4104,6 +4105,12 @@ func (s *Server) handleComment(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, err)
 		return
+	}
+	// Asana POST /tasks/{gid}/stories 응답은 대댓글에서도 anchor_gid 를 비우거나 작업 gid 로 돌려줄 수 있다.
+	// 이 경우 직후 UI 가 최상위 댓글로 오분류했다가 SSE 재조회 시 스레드로 튀므로 요청한 parent_comment 로 보정한다.
+	if pc != "" && (st.AnchorGID == nil || strings.TrimSpace(*st.AnchorGID) == "" || *st.AnchorGID == gid) {
+		anchor := pc
+		st.AnchorGID = &anchor
 	}
 	writeJSON(w, 200, toStory(st))
 }
