@@ -59,11 +59,13 @@ TaskDetail = TaskRow + { notes, html_notes, approval_status,       // approval_s
              tags: [TagRef], custom_fields: [CustomField],
              dependencies: [TaskLink], dependents: [TaskLink], subtasks: [TaskRow], stories: [Story] }
 Notification { gid, created_at, is_read, created_by: UserRef|null, story_resource_subtype, story_gid|null,
-               story_comment_gid|null, story_anchor_gid|null,
-               story_target_gid|null, story_target_text?: string, story_target_html_text?: string,
+               story_comment_gid|null, story_anchor_gid|null, story_is_edited?: bool,
+               story_target_gid|null, story_target_anchor_gid?: string|null, story_target_comment_gid?: string|null,
+               story_target_text?: string, story_target_html_text?: string,
                thread_parent?: {gid, created_at, created_by: UserRef|null, text, html_text?},
                story_text: string, story_html_text: string, story_num_likes, story_liked, story_reactions: [Reaction],
-               project: ProjectRef|null,   // 작업별 메타(10분) + 반응 대상 댓글(storyMeta 10분, 빈 결과 미캐시) + 스레드 부모 댓글(inboxTaskStories 2분) 보강
+               project: ProjectRef|null,   // 작업별 메타(10분, 직접 프로젝트 없으면 부모 작업 프로젝트 상속) + 반응 대상 댓글(storyMeta 10분, 빈 결과 미캐시) + 스레드 부모 댓글(inboxTaskStories 2분) 보강
+               parent_task?: WorkObject,   // 서브태스크의 부모 작업(브레드크럼 표시용)
                work_objects: [{gid, name, resource_type, completed, resource_subtype, custom_status, num_likes}] }
 ```
 
@@ -127,7 +129,7 @@ Notification { gid, created_at, is_read, created_by: UserRef|null, story_resourc
 | PATCH /v1/stories/{gid}?task= | body 에 아무거나: `{text?\|html_text?, is_pinned?, liked?}`(html_text 는 비지 않은 `<body>…</body>`, text 는 비지 않게, 하나도 없으면 400) → Story. 업스트림 `PUT /stories/{gid}`(수정은 내 댓글만 — is_editable). task 의 상세·숫자 캐시 및 `liked` 변경 시 `storyReactions(gid\|👍)` 캐시 무효화(task 미지정 시 전체 무효화) |
 | DELETE /v1/stories/{gid}?task= | → `{ok}`. 업스트림 `DELETE /stories/{gid}`. task 의 상세·숫자 캐시 무효화(task 미지정 시 전체 무효화) |
 | GET /v1/typeahead?workspace=&type=&query=&count= | type = `user`\|`task`\|`project`\|`tag`\|`all`(기본 all, 그 외 400; tag 는 all 에 들지 않음); query 비어 있어도 됨(관련도/최근 순); count 기본 10, 1..20 으로 clamp(정수 아님 → 400). → `{users:[UserRef + email?], projects:[ProjectRef], tasks:[{gid,name,completed,projects:[ProjectRef],assignee:UserRef\|null,custom_status?:CustomStatus,custom_id?:string}], tags:[TagRef]}` — 네 키 항상 존재, 요청하지 않은 type 은 `[]`. email 은 Asana 가 주지 않으면 생략. 업스트림 `GET /workspaces/{ws}/typeahead?resource_type=` (all 은 3개 병렬). 20초 캐시 + singleflight, `?refresh=1` 우회, 백그라운드 작업 없음 |
-| GET /v1/inbox?workspace= | `{notifications:[Notification]}` (최대 50) |
+| GET /v1/inbox?workspace=&offset= | `{notifications:[Notification], next_offset: string|null}` (페이지당 최대 50; `offset`으로 다음 페이지 조회, `?refresh=1`은 수신함 캐시 무효화) |
 | POST /v1/inbox/read | body `{gids:[...], unread?: bool, workspace?}`(1..50개, 아니면 400) → `{ok, failed_gids:[...]}`. 업스트림 `POST /users/me/notifications/markRead`(unread 면 `markUnread`, 보관된 알림은 수신함 맨 위로 돌아옴) `{"data":{workspace, notification_gids}}`. 수신함 캐시 무효화 |
 | GET /v1/image?url= | 원격 이미지 바이트 프록시(LRU 캐시). 허용 호스트: `*.asana.com`, `*.asanausercontent.com`, `*.s3.amazonaws.com` 및 리전별 S3(`*.s3.<region>.amazonaws.com`), `*.cloudfront.net` |
 | GET /v1/events | SSE. `event: changed` `data: {"resource":"task"|"project"|"my-tasks"|"inbox","gid":"..."}` — 데몬이 Asana Events API/경량 폴링으로 감지한 변경(마지막 클라이언트 종료 후 짧은 1초 유예 뒤 폴러 중단으로 빠른 `watch` 재연결 시 중복 폴링 방지, 유휴 작업 0 유지) |

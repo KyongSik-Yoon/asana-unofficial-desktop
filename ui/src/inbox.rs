@@ -40,15 +40,21 @@ pub struct View {
     pub menu: Option<Menu>,
 }
 
-/// 화면 카드 한 장: 스레드(대댓글 묶음)·개별 댓글·반응 알림·같은 프로젝트 added_to_project 번들을 표현한다.
+/// 화면 카드 한 장: 대댓글 스레드(CommentEnvelope)·프로젝트 작업 추가 번들(TaskAddedToPot)·일반 작업 카드(TaskInboxThread)를 표현한다.
 pub struct InboxCard<'a> {
     pub head: &'a Notification,
     pub count: usize,
     pub unread_count: usize,
-    /// 같은 프로젝트에 여러 작업이 연속 추가된 경우("added_to_project") 묶인 알림들
+    /// 카드에 묶인 읽지 않은 댓글 수(웹 "N new comments" 배지용)
+    pub unread_comment_count: usize,
+    /// 같은 프로젝트에 추가된 작업들("added_to_project", 중복 작업 제외)
     pub bundle: Vec<&'a Notification>,
-    /// 같은 댓글 스레드(anchor_gid == 부모 comment_gid)에 속한 알림들(최신순)
+    /// 같은 댓글 스레드(대댓글 + 스레드 내 반응 + 루트 댓글)에 속한 알림들(최신순)
     pub thread: Vec<&'a Notification>,
+}
+
+fn is_reaction(n: &Notification) -> bool {
+    n.story_resource_subtype == "story_reaction_added" || n.story_resource_subtype == "comment_liked"
 }
 
 pub fn is_mention(n: &Notification, me: &str) -> bool {
@@ -89,11 +95,11 @@ pub fn visible_local<'a>(v: &View, items: &'a [Notification], me: &str, local: &
     visible_cards(v, items, me, local).into_iter().map(|c| c.head).collect()
 }
 
-/// 웹과 같은 카드 그룹화:
-/// 1) 댓글(`comment_added`)은 스레드(anchor_gid/comment_gid) 또는 개별 댓글(story_gid) 단위로 별도 카드
-/// 2) 반응 알림(`story_reaction_added`)은 개별 카드
-/// 3) 같은 날짜·같은 프로젝트의 `added_to_project` 연속 알림은 멀티 태스크 번들 카드로 묶음
-/// 4) 그 외 알림(또는 story/comment 식별자가 없는 레거시 알림)은 작업 단위로 묶음
+/// 웹과 같은 3종 카드 그룹화(실측 기준):
+/// 1) 대댓글이 실제로 존재하는 스레드(`CommentEnvelopeInboxThread`): 대댓글(`anchor_gid != task_gid`)과
+///    그 스레드 안의 댓글에 달린 반응 알림(`story_target_anchor_gid`), 그리고 해당 스레드의 루트 댓글 알림을 한 카드로 묶음
+/// 2) 같은 프로젝트의 `added_to_project` 알림(`TaskAddedToPotInboxThread`): 날짜·연속 여부와 무관하게 프로젝트 단위로 번들링
+/// 3) 그 외 모든 알림(대댓글 없는 최상위 댓글, 최상위 댓글 반응, 완료·배정·상태변경·좋아요 등)은 작업당 1장(`TaskInboxThread`)으로 통합
 pub fn visible_cards<'a>(v: &View, items: &'a [Notification], me: &str, local: &crate::localstore::Local) -> Vec<InboxCard<'a>> {
     let filtered: Vec<&Notification> = items
         .iter()
@@ -106,26 +112,77 @@ pub fn visible_cards<'a>(v: &View, items: &'a [Notification], me: &str, local: &
         .filter(|n| v.filters.iter().all(|f| passes(f, n, me)))
         .collect();
 
+    // 1패스: 대댓글 또는 대댓글 대상 반응이 존재하는 활성 스레드(task_gid, root_comment_gid) 수집
+    let mut active_threads: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
+    for n in &filtered {
+        let Some(o) = n.work_objects.first() else { continue };
+        let task_gid = o.gid.as_str();
+        if n.story_resource_subtype == "comment_added" {
+            if let Some(a) = n.story_anchor_gid.as_deref().filter(|s| !s.is_empty() && *s != task_gid) {
+                active_threads.insert((task_gid, a));
+            }
+        } else if is_reaction(n)
+            && let Some(a) = n.story_target_anchor_gid.as_deref().filter(|s| !s.is_empty() && *s != task_gid)
+        {
+            active_threads.insert((task_gid, a));
+        }
+    }
+
     let mut by_key: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut cards: Vec<InboxCard<'a>> = Vec::new();
     for n in filtered {
+        let unread_comment = usize::from(!n.is_read && n.story_resource_subtype == "comment_added");
         if let Some(o) = n.work_objects.first() {
             let task_gid = o.gid.as_str();
+
+            // 같은 프로젝트의 added_to_project 알림은 날짜·연속 여부와 무관하게 프로젝트 번들로 통합
+            if n.story_resource_subtype == "added_to_project"
+                && let Some(proj) = n.project.as_ref().filter(|p| !p.gid.is_empty() || !p.name.is_empty())
+            {
+                let pid = if !proj.gid.is_empty() { proj.gid.as_str() } else { proj.name.as_str() };
+                let key = format!("pot:{pid}");
+                if let Some(&idx) = by_key.get(&key) {
+                    cards[idx].count += 1;
+                    if !n.is_read {
+                        cards[idx].unread_count += 1;
+                    }
+                    if !cards[idx].bundle.iter().any(|b| b.work_objects.first().map(|x| x.gid.as_str()) == Some(task_gid)) {
+                        cards[idx].bundle.push(n);
+                    }
+                    continue;
+                }
+                by_key.insert(key, cards.len());
+                cards.push(InboxCard {
+                    head: n,
+                    count: 1,
+                    unread_count: usize::from(!n.is_read),
+                    unread_comment_count: 0,
+                    bundle: vec![n],
+                    thread: Vec::new(),
+                });
+                continue;
+            }
+
             let (key, is_thread) = if n.story_resource_subtype == "comment_added" {
                 let anchor = n.story_anchor_gid.as_deref().filter(|s| !s.is_empty() && *s != task_gid);
                 let comment_gid = n.story_comment_gid.as_deref().filter(|s| !s.is_empty());
-                let story_gid = n.story_gid.as_deref().filter(|s| !s.is_empty());
                 if let Some(a) = anchor {
                     (format!("thread:{task_gid}:{a}"), true)
-                } else if let Some(cg) = comment_gid {
+                } else if let Some(cg) = comment_gid.filter(|cg| active_threads.contains(&(task_gid, *cg))) {
                     (format!("thread:{task_gid}:{cg}"), true)
-                } else if let Some(sg) = story_gid {
-                    (format!("comment:{task_gid}:{sg}"), false)
                 } else {
                     (format!("task:{task_gid}"), false)
                 }
-            } else if n.story_resource_subtype == "story_reaction_added" || n.story_resource_subtype == "comment_liked" {
-                (format!("react:{}", n.gid), false)
+            } else if is_reaction(n) {
+                let target_anchor = n.story_target_anchor_gid.as_deref().filter(|s| !s.is_empty() && *s != task_gid);
+                let target_comment = n.story_target_comment_gid.as_deref().filter(|s| !s.is_empty());
+                if let Some(a) = target_anchor {
+                    (format!("thread:{task_gid}:{a}"), true)
+                } else if let Some(cg) = target_comment.filter(|cg| active_threads.contains(&(task_gid, *cg))) {
+                    (format!("thread:{task_gid}:{cg}"), true)
+                } else {
+                    (format!("task:{task_gid}"), false)
+                }
             } else {
                 (format!("task:{task_gid}"), false)
             };
@@ -135,25 +192,10 @@ pub fn visible_cards<'a>(v: &View, items: &'a [Notification], me: &str, local: &
                 if !n.is_read {
                     cards[idx].unread_count += 1;
                 }
+                cards[idx].unread_comment_count += unread_comment;
                 if is_thread {
                     cards[idx].thread.push(n);
                 }
-                continue;
-            }
-            // 같은 날짜·같은 프로젝트의 added_to_project 연속 알림 묶기
-            if n.story_resource_subtype == "added_to_project"
-                && let Some(proj) = n.project.as_ref()
-                && let Some(last) = cards.last_mut()
-                && last.head.story_resource_subtype == "added_to_project"
-                && last.head.project.as_ref().map(|p| p.gid.as_str()) == Some(proj.gid.as_str())
-                && last.head.created_at.get(..10) == n.created_at.get(..10)
-            {
-                last.bundle.push(n);
-                last.count += 1;
-                if !n.is_read {
-                    last.unread_count += 1;
-                }
-                by_key.insert(key, cards.len() - 1);
                 continue;
             }
             by_key.insert(key, cards.len());
@@ -161,6 +203,7 @@ pub fn visible_cards<'a>(v: &View, items: &'a [Notification], me: &str, local: &
                 head: n,
                 count: 1,
                 unread_count: usize::from(!n.is_read),
+                unread_comment_count: unread_comment,
                 bundle: vec![n],
                 thread: if is_thread { vec![n] } else { Vec::new() },
             });
@@ -170,6 +213,7 @@ pub fn visible_cards<'a>(v: &View, items: &'a [Notification], me: &str, local: &
             head: n,
             count: 1,
             unread_count: usize::from(!n.is_read),
+            unread_comment_count: unread_comment,
             bundle: vec![n],
             thread: Vec::new(),
         });
@@ -385,7 +429,8 @@ mod tests {
     }
 
     #[test]
-    fn groups_comment_threads_and_reactions_into_separate_cards() {
+    fn groups_web_like_threads_reactions_and_project_bundles() {
+        // 1) 스레드(cm1): 루트 댓글 + 대댓글 + 대댓글에 달린 반응 → 하나의 스레드 카드로 통합
         let mut parent = n("c1", "A", "comment_added", "u1", true);
         parent.story_gid = Some("s1".into());
         parent.story_comment_gid = Some("cm1".into());
@@ -396,23 +441,41 @@ mod tests {
         reply.story_comment_gid = Some("cm2".into());
         reply.story_anchor_gid = Some("cm1".into());
 
+        let mut thread_react = n("r_th", "A", "story_reaction_added", "u1", false);
+        thread_react.story_gid = Some("sr_th".into());
+        thread_react.story_target_anchor_gid = Some("cm1".into());
+
+        // 2) 대댓글 없는 최상위 댓글 + 최상위 댓글 반응 + 완료 → 하나의 TaskInboxThread 카드로 통합
         let mut other_comment = n("c3", "A", "comment_added", "u3", false);
         other_comment.story_gid = Some("s3".into());
         other_comment.story_comment_gid = Some("cm3".into());
         other_comment.story_anchor_gid = Some("A".into());
 
-        let mut reaction = n("r1", "A", "story_reaction_added", "u2", false);
-        reaction.story_gid = Some("sr1".into());
+        let mut top_react = n("r_top", "A", "story_reaction_added", "u2", false);
+        top_react.story_gid = Some("sr_top".into());
+        top_react.story_target_anchor_gid = Some("A".into());
 
-        // 최신순 입력: reaction, other_comment, reply, parent
-        let items = vec![reaction, other_comment, reply, parent];
+        let complete = n("done", "A", "marked_complete", "u3", true);
+
+        // 3) 같은 프로젝트 added_to_project 비연속·다일 알림 → 하나의 번들 카드
+        let proj = crate::ipc::ProjectRef { gid: "p1".into(), name: "APM".into(), color: None, icon: None };
+        let mut pot1 = n("pot1", "B", "added_to_project", "u1", true);
+        pot1.created_at = "2026-12-02T05:00:00Z".into();
+        pot1.project = Some(proj.clone());
+        let mut pot2 = n("pot2", "C", "added_to_project", "u1", true);
+        pot2.created_at = "2026-11-28T05:00:00Z".into();
+        pot2.project = Some(proj);
+
+        // 최신순 입력
+        let items = vec![thread_react, complete, pot1, top_react, other_comment, reply, pot2, parent];
         let cards = visible_cards(&View::default(), &items, "me", &crate::localstore::Local::default());
-        assert_eq!(cards.len(), 3, "same task splits into reaction + standalone comment + thread card");
-        assert_eq!(cards[0].head.gid, "r1");
-        assert_eq!(cards[1].head.gid, "c3");
-        assert_eq!(cards[2].head.gid, "c2");
-        assert_eq!(cards[2].thread.len(), 2, "thread card keeps reply + parent");
-        assert_eq!(cards[2].thread[0].gid, "c2");
-        assert_eq!(cards[2].thread[1].gid, "c1");
+        assert_eq!(cards.len(), 3, "thread card + task card + project bundle card");
+        assert_eq!(cards[0].head.gid, "r_th");
+        assert_eq!(cards[0].thread.len(), 3, "thread card absorbs reaction + reply + root");
+        assert_eq!(cards[1].head.gid, "done");
+        assert_eq!(cards[1].count, 3, "task card merges complete + top reaction + standalone comment");
+        assert_eq!(cards[1].unread_comment_count, 1, "counts unread standalone comments");
+        assert_eq!(cards[2].head.gid, "pot1");
+        assert_eq!(cards[2].bundle.len(), 2, "non-adjacent cross-day added_to_project bundled by project");
     }
 }

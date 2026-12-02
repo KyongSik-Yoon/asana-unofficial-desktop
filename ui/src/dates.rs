@@ -121,9 +121,19 @@ pub fn relative_time(ts: &str, lang: Lang) -> String {
     } else {
         t.format("%-I:%M%P").to_string()
     };
-    // 웹 실측(2026-11-30, 수신함·작업 패널 공통): 오늘 1시간 이상 → "Today at 4:01pm",
-    // 2~29일 전 → "N days ago"(21·27일도 그대로), 30일 이상 → "Oct 30"
+    // 웹 실측(2026-12-02 수신함): 오늘 1~5시간 전 → "N hours ago", 6시간 이상 오늘 → "Today at 10:14am",
+    // 어제 → "Yesterday at …", 2~29일 전 → "N days ago", 30일 이상 → "Oct 30"
     if t.date_naive() == now.date_naive() {
+        let hours = (now - t).num_hours();
+        if (1..6).contains(&hours) {
+            return if ko {
+                format!("{hours}시간 전")
+            } else if hours == 1 {
+                "1 hour ago".into()
+            } else {
+                format!("{hours} hours ago")
+            };
+        }
         return if ko { format!("오늘 {clock}") } else { format!("Today at {clock}") };
     }
     let days = (now.date_naive() - t.date_naive()).num_days();
@@ -156,7 +166,7 @@ pub fn absolute_time(ts: &str, lang: Lang) -> String {
     }
 }
 
-/// 수신함 날짜 묶음 머리글
+/// 수신함 날짜 묶음 머리글(웹 실측: Today / Yesterday / Past 7 Days(2~7일) / Earlier(8일+))
 pub fn day_group(ts: &str, lang: Lang) -> String {
     let Ok(t) = chrono::DateTime::parse_from_rfc3339(ts) else { return String::new() };
     let d = t.with_timezone(&Local).date_naive();
@@ -165,7 +175,7 @@ pub fn day_group(ts: &str, lang: Lang) -> String {
     match (today - d).num_days() {
         0 => (if ko { "오늘" } else { "Today" }).into(),
         1 => (if ko { "어제" } else { "Yesterday" }).into(),
-        2..=6 => (if ko { "이번 주" } else { "Earlier this week" }).into(),
+        2..=7 => (if ko { "지난 7일" } else { "Past 7 Days" }).into(),
         _ => (if ko { "이전" } else { "Earlier" }).into(),
     }
 }
@@ -201,15 +211,20 @@ mod tests {
     fn relative_time_matches_web() {
         let at = |d: chrono::Duration| (Local::now() - d).to_rfc3339();
         let now = Local::now();
-        // 오늘 안에 들어오는 2시간 전(자정 직후 실행이면 건너뜀)
+        // 오늘 1~5시간 전 → "N hours ago", 6시간 이상 오늘 → "Today at …"
         if chrono::Timelike::hour(&now) >= 3 {
-            assert!(relative_time(&at(chrono::Duration::hours(2)), Lang::En).starts_with("Today at "));
+            assert_eq!(relative_time(&at(chrono::Duration::hours(2)), Lang::En), "2 hours ago");
+        }
+        if chrono::Timelike::hour(&now) >= 7 {
+            assert!(relative_time(&at(chrono::Duration::hours(6)), Lang::En).starts_with("Today at "));
         }
         assert_eq!(relative_time(&at(chrono::Duration::minutes(5)), Lang::En), "5 minutes ago");
         assert_eq!(relative_time(&at(chrono::Duration::days(21)), Lang::En), "21 days ago");
         assert_eq!(relative_time(&at(chrono::Duration::days(27)), Lang::En), "27 days ago");
         let old = relative_time(&at(chrono::Duration::days(31)), Lang::En);
         assert!(!old.contains("ago"), "{old}");
+        assert_eq!(day_group(&at(chrono::Duration::days(7)), Lang::En), "Past 7 Days");
+        assert_eq!(day_group(&at(chrono::Duration::days(8)), Lang::En), "Earlier");
     }
 
     #[test]

@@ -695,7 +695,13 @@ pub struct Notification {
     #[serde(default)]
     pub story_anchor_gid: Option<String>,
     #[serde(default)]
+    pub story_is_edited: bool,
+    #[serde(default)]
     pub story_target_gid: Option<String>,
+    #[serde(default)]
+    pub story_target_anchor_gid: Option<String>,
+    #[serde(default)]
+    pub story_target_comment_gid: Option<String>,
     #[serde(default)]
     pub story_target_text: String,
     #[serde(default)]
@@ -715,13 +721,17 @@ pub struct Notification {
     #[serde(default)]
     pub project: Option<ProjectRef>,
     #[serde(default)]
+    pub parent_task: Option<WorkObject>,
+    #[serde(default)]
     pub work_objects: Vec<WorkObject>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-struct InboxResponse {
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct InboxPage {
     #[serde(default)]
-    notifications: Vec<Notification>,
+    pub notifications: Vec<Notification>,
+    #[serde(default)]
+    pub next_offset: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -1567,15 +1577,17 @@ pub async fn add_comment(gid: String, text: String, html_text: Option<String>, p
     json("POST", &format!("/v1/tasks/{}/comments", enc(&gid)), Some(&body)).await
 }
 
-pub async fn inbox(ws: String) -> Result<Vec<Notification>, String> {
+pub async fn inbox(ws: String) -> Result<InboxPage, String> {
     inbox_opt(ws, false).await
 }
 
-pub async fn inbox_opt(ws: String, refresh: bool) -> Result<Vec<Notification>, String> {
+pub async fn inbox_opt(ws: String, refresh: bool) -> Result<InboxPage, String> {
     let q = if refresh { "&refresh=1" } else { "" };
-    json::<InboxResponse>("GET", &format!("/v1/inbox?workspace={}{q}", enc(&ws)), None)
-        .await
-        .map(|r| r.notifications)
+    json::<InboxPage>("GET", &format!("/v1/inbox?workspace={}{q}", enc(&ws)), None).await
+}
+
+pub async fn inbox_page(ws: String, offset: String) -> Result<InboxPage, String> {
+    json::<InboxPage>("GET", &format!("/v1/inbox?workspace={}&offset={}", enc(&ws), enc(&offset)), None).await
 }
 
 pub async fn assigned_by_me_opt(ws: String, refresh: bool) -> Result<Vec<TaskRow>, String> {

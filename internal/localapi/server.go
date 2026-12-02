@@ -52,7 +52,7 @@ const (
 		"comment_gid,anchor_gid," +
 		"reaction_summary.emoji_base,reaction_summary.count,reaction_summary.reacted"
 	notifFields = "created_at,is_read,created_by.gid,created_by.name,created_by.photo.image_60x60,story.gid," +
-		"story.comment_gid,story.anchor_gid," +
+		"story.comment_gid,story.anchor_gid,story.is_edited," +
 		"story.text,story.html_text,story.num_likes,story.liked," +
 		"story.reaction_summary.emoji_base,story.reaction_summary.count,story.reaction_summary.reacted," +
 		"story.story.gid,story.story.text,story.story.html_text,story.story.num_likes,story.story.liked," +
@@ -94,6 +94,8 @@ const (
 
 type inboxTaskMeta struct {
 	Projects        []ProjectRef
+	ParentProjects  []ProjectRef
+	Parent          *WorkObject
 	Completed       bool
 	ResourceSubtype string
 	CustomStatus    *CustomStatus
@@ -116,7 +118,7 @@ type Server struct {
 	teamDetail       *ttlMap[*TeamDetail]
 	userProfile      *ttlMap[*UserProfile]
 	task             *ttlMap[*TaskDetail]
-	inbox            *ttlMap[[]Notification]
+	inbox            *ttlMap[InboxPage]
 	assigned         *ttlMap[[]TaskRow]
 	search           *ttlMap[[]TaskRow]
 	// taskMeta: 수신함 카드 위 프로젝트·상태·완료 정보(알림은 work_objects 상세를 비워 준다)
@@ -236,7 +238,7 @@ func New(ac *asana.Client, workspaceGID string) *Server {
 		storyReactions:   newTTLMap[[]UserRef](60*time.Second, 256),
 		taskLikes:        newTTLMap[[]UserRef](60*time.Second, 256),
 		counts:           newTTLMap[Counts](10*time.Minute, 2048),
-		inbox:            newTTLMap[[]Notification](30*time.Second, 32),
+		inbox:            newTTLMap[InboxPage](30*time.Second, 64),
 		typeahead:        newTTLMap[*Typeahead](typeaheadTTL, 512),
 		listGIDs:         newTTLMap[string](10*time.Minute, 64),
 		customTypes:      newTTLMap[[]CustomStatusOption](customTypeTTL, 512),
@@ -897,18 +899,40 @@ func (s *Server) getTask(ctx context.Context, gid string) (*TaskDetail, error) {
 	})
 }
 
-func (s *Server) getInbox(ctx context.Context, ws string) ([]Notification, error) {
-	return s.inbox.GetCond(ctx, ws, func(ctx context.Context) ([]Notification, bool, error) {
-		out, partial, err := s.fetchInbox(ctx, ws)
+func (s *Server) getInbox(ctx context.Context, ws, offset string) (InboxPage, error) {
+	key := ws
+	if offset != "" {
+		key = ws + "|" + offset
+	}
+	return s.inbox.GetCond(ctx, key, func(ctx context.Context) (InboxPage, bool, error) {
+		out, partial, err := s.fetchInbox(ctx, ws, offset)
 		return out, !partial, err
 	})
 }
 
-func (s *Server) fetchInbox(ctx context.Context, ws string) ([]Notification, bool, error) {
-	raw, err := asana.GetAll[aNotification](ctx, s.client(), "/users/me/notifications", url.Values{
-		"workspace": {ws}, "opt_fields": {notifFields}}, 50)
+func (s *Server) fetchInbox(ctx context.Context, ws, offset string) (InboxPage, bool, error) {
+	q := url.Values{
+		"workspace":  {ws},
+		"limit":      {"50"},
+		"opt_fields": {notifFields},
+	}
+	if offset != "" {
+		q.Set("offset", offset)
+	}
+	env, err := s.client().Do(ctx, http.MethodGet, "/users/me/notifications", q, nil)
 	if err != nil {
-		return nil, false, err
+		return InboxPage{}, false, err
+	}
+	var raw []aNotification
+	if len(env.Data) > 0 {
+		if err := json.Unmarshal(env.Data, &raw); err != nil {
+			return InboxPage{}, false, fmt.Errorf("asana: decode notifications: %w", err)
+		}
+	}
+	var nextOffset *string
+	if env.NextPage != nil && env.NextPage.Offset != "" {
+		off := env.NextPage.Offset
+		nextOffset = &off
 	}
 	out := make([]Notification, 0, len(raw))
 	for _, n := range raw {
@@ -923,7 +947,7 @@ func (s *Server) fetchInbox(ctx context.Context, ws string) ([]Notification, boo
 	if s.fillInboxReactionTargets(ctx, out) {
 		partial = true
 	}
-	return out, partial, nil
+	return InboxPage{Notifications: out, NextOffset: nextOffset}, partial, nil
 }
 
 func isReactionOrLikeNotif(subtype string) bool {
@@ -933,6 +957,14 @@ func isReactionOrLikeNotif(subtype string) bool {
 func applyTargetComment(n *Notification, target Story) {
 	tg := target.GID
 	n.StoryTargetGID = &tg
+	if target.AnchorGID != nil && *target.AnchorGID != "" {
+		ag := *target.AnchorGID
+		n.StoryTargetAnchorGID = &ag
+	}
+	if target.CommentGID != nil && *target.CommentGID != "" {
+		cg := *target.CommentGID
+		n.StoryTargetCommentGID = &cg
+	}
 	if target.HTMLText != "" {
 		n.StoryTargetHTMLText = target.HTMLText
 		n.StoryTargetText = htmlToPlain(target.HTMLText)
@@ -1030,7 +1062,7 @@ func (s *Server) fillInboxReactionTargets(ctx context.Context, out []Notificatio
 			}
 			st, err := s.storyMeta.GetCond(ctx, targetGID, func(ctx context.Context) (Story, bool, error) {
 				var raw aStory
-				q := url.Values{"opt_fields": {"gid,text,html_text,num_likes,liked,reaction_summary.emoji_base,reaction_summary.count,reaction_summary.reacted"}}
+				q := url.Values{"opt_fields": {"gid,text,html_text,comment_gid,anchor_gid,num_likes,liked,reaction_summary.emoji_base,reaction_summary.count,reaction_summary.reacted"}}
 				if err := ac.Get(ctx, "/stories/"+url.PathEscape(targetGID), q, &raw); err != nil {
 					return Story{}, false, err
 				}
@@ -1090,7 +1122,7 @@ func (s *Server) fillInboxThreads(ctx context.Context, out []Notification) bool 
 		if isComment && n.StoryAnchorGID != nil && *n.StoryAnchorGID != "" && *n.StoryAnchorGID != wo.GID {
 			needTasks[wo.GID] = struct{}{}
 		}
-		if isReaction && n.StoryTargetText == "" {
+		if isReaction && (n.StoryTargetText == "" || n.StoryTargetAnchorGID == nil) {
 			needTasks[wo.GID] = struct{}{}
 		}
 	}
@@ -1171,12 +1203,41 @@ func (s *Server) fillInboxThreads(ctx context.Context, out []Notification) bool 
 							}
 						}
 					}
-				} else if isReactionOrLikeNotif(n.StoryResourceSubtype) && n.StoryTargetText == "" && n.StoryGID != nil {
-					if rx, ok := byGID[*n.StoryGID]; ok && rx.TargetStoryGID != "" && rx.TargetStoryGID != *n.StoryGID {
-						tg := rx.TargetStoryGID
-						n.StoryTargetGID = &tg
-						if target, ok := byGID[tg]; ok && (target.Text != "" || target.HTMLText != "") {
-							applyTargetComment(n, target)
+				} else if isReactionOrLikeNotif(n.StoryResourceSubtype) && n.StoryGID != nil {
+					tg := ""
+					if n.StoryTargetGID != nil && *n.StoryTargetGID != "" && *n.StoryTargetGID != *n.StoryGID {
+						tg = *n.StoryTargetGID
+					} else if rx, ok := byGID[*n.StoryGID]; ok && rx.TargetStoryGID != "" && rx.TargetStoryGID != *n.StoryGID {
+						tg = rx.TargetStoryGID
+						tgCopy := tg
+						n.StoryTargetGID = &tgCopy
+					}
+					if tg != "" {
+						if target, ok := byGID[tg]; ok {
+							if n.StoryTargetText == "" && (target.Text != "" || target.HTMLText != "") {
+								applyTargetComment(n, target)
+							} else {
+								if target.AnchorGID != nil && *target.AnchorGID != "" {
+									ag := *target.AnchorGID
+									n.StoryTargetAnchorGID = &ag
+								}
+								if target.CommentGID != nil && *target.CommentGID != "" {
+									cg := *target.CommentGID
+									n.StoryTargetCommentGID = &cg
+								}
+							}
+							// 반응 대상 댓글이 대댓글(anchor_gid != taskGID)이면 스레드 부모 댓글도 함께 보강한다.
+							if target.AnchorGID != nil && *target.AnchorGID != "" && *target.AnchorGID != taskGID {
+								if p, ok := parentByComment[*target.AnchorGID]; ok {
+									n.ThreadParent = &ThreadComment{
+										GID:       p.GID,
+										CreatedAt: p.CreatedAt,
+										CreatedBy: p.CreatedBy,
+										Text:      p.Text,
+										HTMLText:  p.HTMLText,
+									}
+								}
+							}
 						}
 					}
 				}
@@ -1219,7 +1280,13 @@ func (s *Server) fillInboxTaskMeta(ctx context.Context, raw []aNotification, out
 			}
 			meta, err := s.taskMeta.Get(ctx, g, func(ctx context.Context) (inboxTaskMeta, error) {
 				var t aTask
-				q := url.Values{"opt_fields": {"projects.name,projects.color,projects.icon,completed,resource_subtype,num_likes,custom_type.gid,custom_type_status_option.gid,custom_type_status_option.name,custom_type_status_option.color"}}
+				q := url.Values{"opt_fields": {
+					"projects.gid,projects.name,projects.color,projects.icon,completed,resource_subtype,num_likes," +
+						"custom_type.gid,custom_type_status_option.gid,custom_type_status_option.name,custom_type_status_option.color," +
+						"parent.gid,parent.name,parent.completed,parent.resource_subtype," +
+						"parent.custom_type.gid,parent.custom_type_status_option.gid,parent.custom_type_status_option.name,parent.custom_type_status_option.color," +
+						"parent.projects.gid,parent.projects.name,parent.projects.color,parent.projects.icon",
+				}}
 				if err := ac.Get(ctx, "/tasks/"+url.PathEscape(g), q, &t); err != nil {
 					return inboxTaskMeta{}, err
 				}
@@ -1229,9 +1296,46 @@ func (s *Server) fillInboxTaskMeta(ctx context.Context, raw []aNotification, out
 					ResourceSubtype: t.ResourceSubtype,
 					NumLikes:        t.NumLikes,
 				}
+				var ctTasks []aTask
 				if t.CustomStatus != nil && t.CustomStatus.Name != "" {
-					ab := s.customTypeOptions(ctx, []aTask{t})
+					ctTasks = append(ctTasks, t)
+				}
+				var parentAsTask aTask
+				if t.Parent != nil && t.Parent.GID != "" {
+					m.ParentProjects = projectRefs(t.Parent.Projects)
+					if t.Parent.CustomStatus != nil && t.Parent.CustomStatus.Name != "" {
+						parentAsTask = aTask{
+							GID:          t.Parent.GID,
+							CustomType:   t.Parent.CustomType,
+							CustomStatus: t.Parent.CustomStatus,
+						}
+						ctTasks = append(ctTasks, parentAsTask)
+					}
+				}
+				var ab typeOptions
+				if len(ctTasks) > 0 {
+					ab = s.customTypeOptions(ctx, ctTasks)
+				}
+				if t.CustomStatus != nil && t.CustomStatus.Name != "" {
 					m.CustomStatus = &CustomStatus{GID: t.CustomStatus.GID, Name: t.CustomStatus.Name, Color: t.CustomStatus.Color, Abbr: ab.abbr(t)}
+				}
+				if t.Parent != nil && t.Parent.GID != "" {
+					pwo := &WorkObject{
+						GID:             t.Parent.GID,
+						Name:            t.Parent.Name,
+						ResourceType:    "task",
+						Completed:       t.Parent.Completed,
+						ResourceSubtype: t.Parent.ResourceSubtype,
+					}
+					if t.Parent.CustomStatus != nil && t.Parent.CustomStatus.Name != "" {
+						pwo.CustomStatus = &CustomStatus{
+							GID:   t.Parent.CustomStatus.GID,
+							Name:  t.Parent.CustomStatus.Name,
+							Color: t.Parent.CustomStatus.Color,
+							Abbr:  ab.abbr(parentAsTask),
+						}
+					}
+					m.Parent = pwo
 				}
 				return m, nil
 			})
@@ -1248,9 +1352,18 @@ func (s *Server) fillInboxTaskMeta(ctx context.Context, raw []aNotification, out
 				wo.ResourceSubtype = meta.ResourceSubtype
 				wo.CustomStatus = meta.CustomStatus
 				wo.NumLikes = meta.NumLikes
-				if out[tg.notifIdx].Project == nil && len(meta.Projects) > 0 {
-					p := meta.Projects[0]
-					out[tg.notifIdx].Project = &p
+				if meta.Parent != nil && out[tg.notifIdx].ParentTask == nil {
+					p := *meta.Parent
+					out[tg.notifIdx].ParentTask = &p
+				}
+				if out[tg.notifIdx].Project == nil {
+					if len(meta.Projects) > 0 {
+						p := meta.Projects[0]
+						out[tg.notifIdx].Project = &p
+					} else if len(meta.ParentProjects) > 0 {
+						p := meta.ParentProjects[0]
+						out[tg.notifIdx].Project = &p
+					}
 				}
 			}
 			mu.Unlock()
@@ -4173,15 +4286,16 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	offset := strings.TrimSpace(r.URL.Query().Get("offset"))
 	if isRefresh(r) {
-		s.inbox.Invalidate(ws)
+		s.inbox.InvalidateAll()
 	}
-	n, err := s.getInbox(r.Context(), ws)
+	page, err := s.getInbox(r.Context(), ws, offset)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"notifications": n})
+	writeJSON(w, 200, page)
 }
 
 // handleInboxRead marks notifications read (or unread with "unread":true):

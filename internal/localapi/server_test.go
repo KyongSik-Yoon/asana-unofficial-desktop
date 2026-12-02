@@ -3870,6 +3870,119 @@ func TestImageCacheKeyIgnoresEphemeralSignature(t *testing.T) {
 	}
 }
 
+func TestInboxPaginationThreadReactionAndParentMeta(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/users/me/notifications":
+			off := r.URL.Query().Get("offset")
+			if off == "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": []map[string]any{
+						{
+							"gid": "n_rx_reply", "created_at": "2026-12-02T07:28:00Z", "is_read": true,
+							"created_by":             map[string]any{"gid": "u2", "name": "Aiden"},
+							"story_resource_subtype": "story_reaction_added",
+							"story":                  map[string]any{"gid": "st_rx", "story": map[string]any{"gid": "st_rx"}},
+							"work_objects":           []map[string]any{{"gid": "t_sub", "name": "토큰관리", "resource_type": "task"}},
+						},
+						{
+							"gid": "n_root", "created_at": "2026-12-02T06:08:00Z", "is_read": true,
+							"created_by":             map[string]any{"gid": "u2", "name": "Aiden"},
+							"story_resource_subtype": "comment_added",
+							"story":                  map[string]any{"gid": "st_root", "anchor_gid": "t_sub", "is_edited": true, "text": "Root comment"},
+							"work_objects":           []map[string]any{{"gid": "t_sub", "name": "토큰관리", "resource_type": "task"}},
+						},
+					},
+					"next_page": map[string]any{"offset": "page2"},
+				})
+				return
+			}
+			if off == "page2" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": []map[string]any{
+						{
+							"gid": "n_old", "created_at": "2026-11-20T01:00:00Z", "is_read": true,
+							"created_by":             map[string]any{"gid": "u3", "name": "David"},
+							"story_resource_subtype": "marked_complete",
+							"story":                  map[string]any{"gid": "st_old", "text": "David completed this task"},
+							"work_objects":           []map[string]any{{"gid": "t_sub", "name": "토큰관리", "resource_type": "task"}},
+						},
+					},
+					"next_page": nil,
+				})
+				return
+			}
+			http.Error(w, "unexpected offset", 400)
+		case r.Method == http.MethodGet && r.URL.Path == "/tasks/t_sub":
+			// 서브태스크: 직접 프로젝트가 없고 부모 작업에만 프로젝트가 있는 경우
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"gid": "t_sub", "name": "토큰관리", "completed": false, "resource_subtype": "default_task",
+				"parent": map[string]any{
+					"gid": "t_parent", "name": "클라라 서버와의 자연스러운 통합", "completed": false, "resource_subtype": "default_task",
+					"projects": []map[string]any{{"gid": "p1", "name": "APM 독립 프로젝트", "color": "dark-blue"}},
+				},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/tasks/t_sub/stories":
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{
+				{
+					"gid": "st_root", "type": "comment", "resource_subtype": "comment_added",
+					"created_at": "2026-12-02T06:08:00Z", "created_by": map[string]any{"gid": "u2", "name": "Aiden"},
+					"text": "Root comment", "comment_gid": "cm_root", "anchor_gid": "t_sub",
+				},
+				{
+					"gid": "st_my_reply", "type": "comment", "resource_subtype": "comment_added",
+					"created_at": "2026-12-02T07:00:00Z", "created_by": map[string]any{"gid": "u1", "name": "Sam"},
+					"text": "My reply in thread", "comment_gid": "cm_reply", "anchor_gid": "cm_root",
+					"num_likes": 1, "liked": false,
+				},
+				{
+					"gid": "st_rx", "type": "system", "resource_subtype": "story_reaction_added",
+					"story": map[string]any{"gid": "st_my_reply"},
+				},
+			}})
+		default:
+			http.Error(w, "not found", 404)
+		}
+	}))
+	defer up.Close()
+
+	srv := New(asana.NewWithBase("test-tok", up.URL), "ws1")
+	api := httptest.NewServer(srv.Handler())
+	defer api.Close()
+
+	var p1 InboxPage
+	if code := getJSON(t, api.URL+"/v1/inbox?workspace=ws1", &p1); code != http.StatusOK {
+		t.Fatalf("page1 status=%d", code)
+	}
+	if len(p1.Notifications) != 2 || p1.NextOffset == nil || *p1.NextOffset != "page2" {
+		t.Fatalf("page1 mismatch: len=%d next=%v", len(p1.Notifications), p1.NextOffset)
+	}
+	rx := p1.Notifications[0]
+	if rx.StoryTargetAnchorGID == nil || *rx.StoryTargetAnchorGID != "cm_root" {
+		t.Fatalf("expected reaction target anchor cm_root, got %+v", rx.StoryTargetAnchorGID)
+	}
+	if rx.ThreadParent == nil || rx.ThreadParent.GID != "st_root" || rx.ThreadParent.Text != "Root comment" {
+		t.Fatalf("expected reaction thread_parent st_root, got %+v", rx.ThreadParent)
+	}
+	if rx.ParentTask == nil || rx.ParentTask.GID != "t_parent" || rx.ParentTask.Name != "클라라 서버와의 자연스러운 통합" {
+		t.Fatalf("expected parent_task t_parent, got %+v", rx.ParentTask)
+	}
+	if rx.Project == nil || rx.Project.Name != "APM 독립 프로젝트" {
+		t.Fatalf("expected inherited project from parent, got %+v", rx.Project)
+	}
+	if !p1.Notifications[1].StoryIsEdited {
+		t.Fatalf("expected story_is_edited=true on root comment")
+	}
+
+	var p2 InboxPage
+	if code := getJSON(t, api.URL+"/v1/inbox?workspace=ws1&offset=page2", &p2); code != http.StatusOK {
+		t.Fatalf("page2 status=%d", code)
+	}
+	if len(p2.Notifications) != 1 || p2.Notifications[0].GID != "n_old" || p2.NextOffset != nil {
+		t.Fatalf("page2 mismatch: %+v", p2)
+	}
+}
+
 
 
 

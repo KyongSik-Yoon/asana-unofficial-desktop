@@ -203,25 +203,35 @@ type ThreadComment struct {
 }
 
 type Notification struct {
-	GID                  string         `json:"gid"`
-	CreatedAt            string         `json:"created_at"`
-	IsRead               bool           `json:"is_read"`
-	CreatedBy            *UserRef       `json:"created_by"`
-	StoryResourceSubtype string         `json:"story_resource_subtype"`
-	StoryGID             *string        `json:"story_gid"`
-	StoryCommentGID      *string        `json:"story_comment_gid,omitempty"`
-	StoryAnchorGID       *string        `json:"story_anchor_gid,omitempty"`
-	StoryTargetGID       *string        `json:"story_target_gid,omitempty"`
-	StoryTargetText      string         `json:"story_target_text,omitempty"`
-	StoryTargetHTMLText  string         `json:"story_target_html_text,omitempty"`
-	ThreadParent         *ThreadComment `json:"thread_parent,omitempty"`
-	WorkObjects          []WorkObject   `json:"work_objects"`
-	StoryText            string         `json:"story_text"`
-	StoryHTMLText        string         `json:"story_html_text"`
-	StoryNumLikes        int            `json:"story_num_likes"`
-	StoryLiked           bool           `json:"story_liked"`
-	StoryReactions       []Reaction     `json:"story_reactions"`
-	Project              *ProjectRef    `json:"project"`
+	GID                   string         `json:"gid"`
+	CreatedAt             string         `json:"created_at"`
+	IsRead                bool           `json:"is_read"`
+	CreatedBy             *UserRef       `json:"created_by"`
+	StoryResourceSubtype  string         `json:"story_resource_subtype"`
+	StoryGID              *string        `json:"story_gid"`
+	StoryCommentGID       *string        `json:"story_comment_gid,omitempty"`
+	StoryAnchorGID        *string        `json:"story_anchor_gid,omitempty"`
+	StoryIsEdited         bool           `json:"story_is_edited,omitempty"`
+	StoryTargetGID        *string        `json:"story_target_gid,omitempty"`
+	StoryTargetAnchorGID  *string        `json:"story_target_anchor_gid,omitempty"`
+	StoryTargetCommentGID *string        `json:"story_target_comment_gid,omitempty"`
+	StoryTargetText       string         `json:"story_target_text,omitempty"`
+	StoryTargetHTMLText   string         `json:"story_target_html_text,omitempty"`
+	ThreadParent          *ThreadComment `json:"thread_parent,omitempty"`
+	WorkObjects           []WorkObject   `json:"work_objects"`
+	StoryText             string         `json:"story_text"`
+	StoryHTMLText         string         `json:"story_html_text"`
+	StoryNumLikes         int            `json:"story_num_likes"`
+	StoryLiked            bool           `json:"story_liked"`
+	StoryReactions        []Reaction     `json:"story_reactions"`
+	Project               *ProjectRef    `json:"project"`
+	ParentTask            *WorkObject    `json:"parent_task,omitempty"`
+}
+
+// InboxPage 는 GET /v1/inbox 페이지네이션 응답이다.
+type InboxPage struct {
+	Notifications []Notification `json:"notifications"`
+	NextOffset    *string        `json:"next_offset"`
 }
 
 type Me struct {
@@ -502,9 +512,20 @@ type aCustomField struct {
 }
 
 type aParent struct {
-	GID      string     `json:"gid"`
-	Name     string     `json:"name"`
-	Projects []aProject `json:"projects"`
+	GID             string     `json:"gid"`
+	Name            string     `json:"name"`
+	Completed       bool       `json:"completed"`
+	ResourceSubtype string     `json:"resource_subtype"`
+	Projects        []aProject `json:"projects"`
+	CustomStatus    *struct {
+		GID   string `json:"gid"`
+		Name  string `json:"name"`
+		Color string `json:"color"`
+	} `json:"custom_type_status_option"`
+	CustomType *struct {
+		GID  string `json:"gid"`
+		Name string `json:"name"`
+	} `json:"custom_type"`
 }
 
 type aTask struct {
@@ -582,15 +603,16 @@ type aNotification struct {
 	IsRead    bool   `json:"is_read"`
 	CreatedBy *aUser `json:"created_by"`
 	Story     *struct {
-		GID             string                `json:"gid"`
-		CommentGID      *string               `json:"comment_gid"`
-		AnchorGID       *string               `json:"anchor_gid"`
-		Text            string                `json:"text"`
-		HTMLText        string                `json:"html_text"`
-		NumLikes        int                   `json:"num_likes"`
-		Liked           bool                  `json:"liked"`
-		ReactionSummary []Reaction            `json:"reaction_summary"`
-		Story           *aNotificationStory   `json:"story"`
+		GID             string              `json:"gid"`
+		CommentGID      *string             `json:"comment_gid"`
+		AnchorGID       *string             `json:"anchor_gid"`
+		IsEdited        bool                `json:"is_edited"`
+		Text            string              `json:"text"`
+		HTMLText        string              `json:"html_text"`
+		NumLikes        int                 `json:"num_likes"`
+		Liked           bool                `json:"liked"`
+		ReactionSummary []Reaction          `json:"reaction_summary"`
+		Story           *aNotificationStory `json:"story"`
 	} `json:"story"`
 	StoryResourceSubtype string `json:"story_resource_subtype"`
 	WorkObjects          []struct {
@@ -811,6 +833,7 @@ func toNotification(a aNotification) Notification {
 			ag := *a.Story.AnchorGID
 			n.StoryAnchorGID = &ag
 		}
+		n.StoryIsEdited = a.Story.IsEdited
 		n.StoryText = a.Story.Text
 		n.StoryHTMLText = a.Story.HTMLText
 		n.StoryNumLikes = a.Story.NumLikes

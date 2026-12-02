@@ -1147,7 +1147,33 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		data(w, out)
 	case get && path == "/users/me/notifications":
-		data(w, s.notifs)
+		start := 0
+		if off := r.URL.Query().Get("offset"); off != "" {
+			if v, err := strconv.Atoi(off); err == nil && v >= 0 {
+				start = v
+			}
+		}
+		limit := 50
+		if lim := r.URL.Query().Get("limit"); lim != "" {
+			if v, err := strconv.Atoi(lim); err == nil && v > 0 && v <= 100 {
+				limit = v
+			}
+		}
+		if start > len(s.notifs) {
+			start = len(s.notifs)
+		}
+		end := start + limit
+		if end > len(s.notifs) {
+			end = len(s.notifs)
+		}
+		env := obj{"data": s.notifs[start:end]}
+		if end < len(s.notifs) {
+			env["next_page"] = obj{"offset": strconv.Itoa(end)}
+		} else {
+			env["next_page"] = nil
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(env)
 	case r.Method == http.MethodPost && (path == "/users/me/notifications/markRead" || path == "/users/me/notifications/markUnread"):
 		var body struct{ Data obj }
 		_ = json.NewDecoder(r.Body).Decode(&body)

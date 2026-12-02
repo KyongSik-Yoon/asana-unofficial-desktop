@@ -1446,7 +1446,7 @@ fn calendar_and_dashboard_views() {
 
 #[test]
 fn inbox_unread_badge_counts_cards() {
-    use crate::ipc::{Notification, WorkObject};
+    use crate::ipc::{InboxPage, Notification, WorkObject};
     let mut app = fixture();
     let n = |gid: &str, task: &str, read: bool| Notification {
         gid: gid.into(),
@@ -1454,15 +1454,83 @@ fn inbox_unread_badge_counts_cards() {
         work_objects: vec![WorkObject { gid: task.into(), name: task.into(), resource_type: "task".into(), ..Default::default() }],
         ..Default::default()
     };
-    let _ = app.update(Message::InboxLoaded(Ok(vec![n("1", "A", false), n("2", "A", false), n("3", "B", true)])));
+    let _ = app.update(Message::InboxLoaded(Ok(InboxPage {
+        notifications: vec![n("1", "A", false), n("2", "A", false), n("3", "B", true)],
+        next_offset: None,
+    })));
     {
         let mut ui = sim(&app);
         assert!(ui.find("1").is_ok(), "one unread card (task A)");
     }
     // 두 번째 목록에 새 안 읽은 알림 — 알림은 테스트에서 꺼져 있고 목록만 바뀐다
-    let _ = app.update(Message::InboxLoaded(Ok(vec![n("4", "C", false), n("1", "A", false), n("2", "A", false), n("3", "B", true)])));
+    let _ = app.update(Message::InboxLoaded(Ok(InboxPage {
+        notifications: vec![n("4", "C", false), n("1", "A", false), n("2", "A", false), n("3", "B", true)],
+        next_offset: None,
+    })));
     let mut ui = sim(&app);
     assert!(ui.find("2").is_ok(), "two unread cards");
+}
+
+#[test]
+fn inbox_pagination_thread_reaction_and_parent_breadcrumb() {
+    use crate::ipc::{InboxPage, Notification, ProjectRef, ThreadComment, UserRef, WorkObject};
+    let mut app = fixture();
+    let _ = app.update(Message::Navigate(Page::Inbox));
+    let mut rx = Notification {
+        gid: "n1".into(),
+        created_at: "2026-12-02T07:28:00Z".into(),
+        is_read: true,
+        created_by: Some(UserRef { gid: "u2".into(), name: "Aiden".into(), photo: None }),
+        story_resource_subtype: "story_reaction_added".into(),
+        story_gid: Some("sr1".into()),
+        story_target_gid: Some("s_reply".into()),
+        story_target_anchor_gid: Some("cm_root".into()),
+        story_target_text: "Quoted reply text".into(),
+        thread_parent: Some(ThreadComment {
+            gid: "s_root".into(),
+            created_at: "2026-12-02T06:08:00Z".into(),
+            created_by: Some(UserRef { gid: "u2".into(), name: "Aiden".into(), photo: None }),
+            text: "Root thread message".into(),
+            html_text: String::new(),
+        }),
+        project: Some(ProjectRef { gid: "p1".into(), name: "APM Project".into(), color: None, icon: None }),
+        parent_task: Some(WorkObject { gid: "t_parent".into(), name: "Parent Integration".into(), resource_type: "task".into(), ..Default::default() }),
+        work_objects: vec![WorkObject { gid: "t1".into(), name: "Token Mgmt".into(), resource_type: "task".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    rx.story_num_likes = 1;
+    let _ = app.update(Message::InboxLoaded(Ok(InboxPage {
+        notifications: vec![rx],
+        next_offset: Some("cursor2".into()),
+    })));
+    assert_eq!(app.inbox_next_offset.as_deref(), Some("cursor2"));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Parent Integration").is_ok(), "parent task breadcrumb rendered");
+        assert!(ui.find("Thread with Aiden and Sam").is_ok(), "reaction inside thread rendered as thread card");
+        assert!(ui.find("Root thread message").is_ok(), "thread root comment rendered");
+        assert!(ui.find("\"Quoted reply text\"").is_ok(), "indented reaction quote rendered");
+        assert!(ui.find("Load more").is_ok(), "load more button visible when next_offset is present");
+    }
+    let _ = app.update(Message::InboxLoadMore);
+    assert!(app.inbox_loading_more);
+    let old = Notification {
+        gid: "n2".into(),
+        created_at: "2026-11-20T01:00:00Z".into(),
+        is_read: true,
+        created_by: Some(UserRef { gid: "u3".into(), name: "David".into(), photo: None }),
+        story_resource_subtype: "marked_complete".into(),
+        story_text: "David completed this task".into(),
+        work_objects: vec![WorkObject { gid: "t2".into(), name: "Older Task".into(), resource_type: "task".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    let _ = app.update(Message::InboxMoreLoaded(Ok(InboxPage {
+        notifications: vec![old],
+        next_offset: None,
+    })));
+    assert!(!app.inbox_loading_more);
+    assert!(app.inbox_next_offset.is_none());
+    assert_eq!(app.inbox.as_ref().unwrap().len(), 2);
 }
 
 #[test]

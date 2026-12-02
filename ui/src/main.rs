@@ -715,6 +715,9 @@ pub struct App {
     pub project_overviews: HashMap<String, ipc::ProjectOverview>,
     pub home_period: u8,
     pub inbox_expanded: HashSet<String>,
+    pub inbox_bundle_expanded: HashSet<String>,
+    pub inbox_next_offset: Option<String>,
+    pub inbox_loading_more: bool,
     pub settings_open: bool,
     pub shortcuts_open: bool,
     pub my_tasks_all_completed: bool,
@@ -760,7 +763,11 @@ pub enum Message {
     SidebarLoaded(Result<ipc::Sidebar, String>),
     MyTasksLoaded(Result<ipc::TaskList, String>),
     ProjectLoaded(String, Result<ipc::TaskList, String>),
-    InboxLoaded(Result<Vec<ipc::Notification>, String>),
+    InboxLoaded(Result<ipc::InboxPage, String>),
+    InboxScrolled(iced::widget::scrollable::Viewport),
+    InboxLoadMore,
+    InboxMoreLoaded(Result<ipc::InboxPage, String>),
+    InboxToggleBundle(String),
     TaskLoaded(String, Result<ipc::TaskDetail, String>),
     ImageLoaded(String, Result<Vec<u8>, String>),
     Navigate(Page),
@@ -1314,6 +1321,9 @@ impl App {
             project_overviews: HashMap::new(),
             home_period: 0,
             inbox_expanded: HashSet::new(),
+            inbox_bundle_expanded: HashSet::new(),
+            inbox_next_offset: None,
+            inbox_loading_more: false,
             settings_open: false,
             shortcuts_open: false,
             my_tasks_all_completed: false,
@@ -2201,6 +2211,9 @@ impl App {
         self.inbox = None;
         self.inbox_error = None;
         self.inbox_expanded.clear();
+        self.inbox_bundle_expanded.clear();
+        self.inbox_next_offset = None;
+        self.inbox_loading_more = false;
         self.details.clear();
         self.details_lru.clear();
         self.task_errors.clear();
@@ -2576,9 +2589,11 @@ impl App {
                 }
             },
             Message::InboxLoaded(r) => match r {
-                Ok(n) => {
-                    let photos: Vec<Option<String>> =
+                Ok(page) => {
+                    let n = page.notifications;
+                    let mut photos: Vec<Option<String>> =
                         n.iter().map(|x| x.created_by.as_ref().and_then(|u| u.photo.clone())).collect();
+                    photos.extend(n.iter().map(|x| x.thread_parent.as_ref().and_then(|tp| tp.created_by.as_ref()).and_then(|u| u.photo.clone())));
                     // 수신함 댓글 서식·멘션 알약 파싱 캐시
                     for x in &n {
                         let inner = x.story_html_text.trim().trim_start_matches("<body>").trim_end_matches("</body>");
@@ -2595,16 +2610,87 @@ impl App {
                         self.notify_desktop(&fresh);
                     }
                     self.inbox = Some(n);
+                    self.inbox_next_offset = page.next_offset;
+                    self.inbox_loading_more = false;
                     self.inbox_error = None;
                     self.error = None;
                     Task::batch([self.want_images(photos.iter().map(|p| p.as_deref())), self.sync_tray()])
                 }
                 Err(e) => {
+                    self.inbox_loading_more = false;
                     self.inbox_error = Some(e.clone());
                     self.error = Some(e);
                     Task::none()
                 }
             },
+            Message::InboxScrolled(vp) => {
+                let remaining = vp.content_bounds().height - (vp.absolute_offset().y + vp.bounds().height);
+                if vp.content_bounds().height > vp.bounds().height
+                    && (remaining <= 320.0 || vp.relative_offset().y >= 0.85)
+                    && !self.inbox_loading_more
+                    && let Some(offset) = self.inbox_next_offset.clone()
+                {
+                    self.inbox_loading_more = true;
+                    let ws = self.workspace();
+                    return Task::perform(ipc::inbox_page(ws, offset), Message::InboxMoreLoaded);
+                }
+                Task::none()
+            }
+            Message::InboxLoadMore => {
+                if !self.inbox_loading_more
+                    && let Some(offset) = self.inbox_next_offset.clone()
+                {
+                    self.inbox_loading_more = true;
+                    let ws = self.workspace();
+                    return Task::perform(ipc::inbox_page(ws, offset), Message::InboxMoreLoaded);
+                }
+                Task::none()
+            }
+            Message::InboxMoreLoaded(r) => {
+                self.inbox_loading_more = false;
+                match r {
+                    Ok(page) => {
+                        let mut photos: Vec<Option<String>> = page
+                            .notifications
+                            .iter()
+                            .map(|x| x.created_by.as_ref().and_then(|u| u.photo.clone()))
+                            .collect();
+                        photos.extend(
+                            page.notifications
+                                .iter()
+                                .map(|x| x.thread_parent.as_ref().and_then(|tp| tp.created_by.as_ref()).and_then(|u| u.photo.clone())),
+                        );
+                        for x in &page.notifications {
+                            let inner = x.story_html_text.trim().trim_start_matches("<body>").trim_end_matches("</body>");
+                            if x.story_resource_subtype == "comment_added" && inner.contains('<') {
+                                let key = format!("inbox:{}", x.gid);
+                                if !self.rich.contains_key(&key) {
+                                    self.insert_rich(key, html::parse(&x.story_html_text));
+                                }
+                            }
+                        }
+                        self.inbox_next_offset = page.next_offset;
+                        let list = self.inbox.get_or_insert_with(Vec::new);
+                        let seen: HashSet<String> = list.iter().map(|x| x.gid.clone()).collect();
+                        for x in page.notifications {
+                            if !seen.contains(&x.gid) {
+                                list.push(x);
+                            }
+                        }
+                        Task::batch([self.want_images(photos.iter().map(|p| p.as_deref())), self.sync_tray()])
+                    }
+                    Err(e) => {
+                        self.error = Some(e);
+                        Task::none()
+                    }
+                }
+            }
+            Message::InboxToggleBundle(key) => {
+                if !self.inbox_bundle_expanded.remove(&key) {
+                    self.inbox_bundle_expanded.insert(key);
+                }
+                Task::none()
+            }
             Message::TaskLoaded(gid, r) => match r {
                 Ok(d) => {
                     let mut photos: Vec<Option<String>> = d.row.followers.iter().map(|u| u.photo.clone()).collect();
