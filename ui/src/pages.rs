@@ -784,6 +784,14 @@ pub fn inbox_body(app: &App) -> Element<'_, Message> {
                 .align_x(Alignment::Center);
                 if app.inbox_loading_more {
                     empty_col = empty_col.push(t(if ko { "더 불러오는 중..." } else { "Loading more..." }, ty::SMALL, pal.text_weak, theme::regular()));
+                } else if app.inbox_more_error.is_some() {
+                    empty_col = empty_col.push(t(if ko { "이전 알림을 불러오지 못했습니다." } else { "Couldn't load older notifications." }, ty::SMALL, pal.danger_text, theme::regular()));
+                    empty_col = empty_col.push(
+                        button(t(if ko { "다시 시도" } else { "Retry" }, ty::SMALL, pal.primary_text, theme::medium()))
+                            .on_press(Message::InboxLoadMore)
+                            .padding([6, 12])
+                            .style(widgets::secondary_style(pal)),
+                    );
                 } else if app.inbox_next_offset.is_some() {
                     empty_col = empty_col.push(
                         button(t(if ko { "이전 알림 더 불러오기" } else { "Load older notifications" }, ty::SMALL, pal.primary_text, theme::medium()))
@@ -814,6 +822,22 @@ pub fn inbox_body(app: &App) -> Element<'_, Message> {
                     container(t(if ko { "더 불러오는 중..." } else { "Loading more..." }, ty::SMALL, pal.text_weak, theme::regular()))
                         .center_x(Length::Fill)
                         .padding([16, 16]),
+                );
+            } else if app.inbox_more_error.is_some() {
+                col = col.push(
+                    container(
+                        row![
+                            t(if ko { "더 불러오지 못했습니다." } else { "Couldn't load more." }, ty::SMALL, pal.danger_text, theme::regular()),
+                            button(t(if ko { "다시 시도" } else { "Retry" }, ty::SMALL, pal.text, theme::medium()))
+                                .on_press(Message::InboxLoadMore)
+                                .padding([6, 14])
+                                .style(widgets::secondary_style(pal)),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    )
+                    .center_x(Length::Fill)
+                    .padding([16, 16]),
                 );
             } else if app.inbox_next_offset.is_some() {
                 col = col.push(

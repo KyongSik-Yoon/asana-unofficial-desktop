@@ -718,6 +718,9 @@ pub struct App {
     pub inbox_bundle_expanded: HashSet<String>,
     pub inbox_next_offset: Option<String>,
     pub inbox_loading_more: bool,
+    pub inbox_more_error: Option<String>,
+    pub inbox_refreshing_for_more: bool,
+    pub inbox_more_recovered: bool,
     pub settings_open: bool,
     pub shortcuts_open: bool,
     pub my_tasks_all_completed: bool,
@@ -1324,6 +1327,9 @@ impl App {
             inbox_bundle_expanded: HashSet::new(),
             inbox_next_offset: None,
             inbox_loading_more: false,
+            inbox_more_error: None,
+            inbox_refreshing_for_more: false,
+            inbox_more_recovered: false,
             settings_open: false,
             shortcuts_open: false,
             my_tasks_all_completed: false,
@@ -2214,6 +2220,9 @@ impl App {
         self.inbox_bundle_expanded.clear();
         self.inbox_next_offset = None;
         self.inbox_loading_more = false;
+        self.inbox_more_error = None;
+        self.inbox_refreshing_for_more = false;
+        self.inbox_more_recovered = false;
         self.details.clear();
         self.details_lru.clear();
         self.task_errors.clear();
@@ -2611,12 +2620,29 @@ impl App {
                     }
                     self.inbox = Some(n);
                     self.inbox_next_offset = page.next_offset;
-                    self.inbox_loading_more = false;
+                    self.inbox_more_error = None;
                     self.inbox_error = None;
                     self.error = None;
-                    Task::batch([self.want_images(photos.iter().map(|p| p.as_deref())), self.sync_tray()])
+                    let recovering = std::mem::take(&mut self.inbox_refreshing_for_more);
+                    let mut tasks = vec![self.want_images(photos.iter().map(|p| p.as_deref())), self.sync_tray()];
+                    // 만료 커서 자동 복구로 첫 페이지를 다시 받았다면, 수신함에 머무른 경우 새 커서로 다음 페이지를 바로 이어서 불러온다.
+                    if recovering
+                        && self.tab().page == Page::Inbox
+                        && let Some(offset) = self.inbox_next_offset.clone()
+                    {
+                        self.inbox_loading_more = true;
+                        self.inbox_more_recovered = true;
+                        let ws = self.workspace();
+                        tasks.push(Task::perform(ipc::inbox_page(ws, offset), Message::InboxMoreLoaded));
+                    } else {
+                        self.inbox_loading_more = false;
+                        self.inbox_more_recovered = false;
+                    }
+                    Task::batch(tasks)
                 }
                 Err(e) => {
+                    self.inbox_refreshing_for_more = false;
+                    self.inbox_more_recovered = false;
                     self.inbox_loading_more = false;
                     self.inbox_error = Some(e.clone());
                     self.error = Some(e);
@@ -2628,6 +2654,7 @@ impl App {
                 if vp.content_bounds().height > vp.bounds().height
                     && (remaining <= 320.0 || vp.relative_offset().y >= 0.85)
                     && !self.inbox_loading_more
+                    && self.inbox_more_error.is_none()
                     && let Some(offset) = self.inbox_next_offset.clone()
                 {
                     self.inbox_loading_more = true;
@@ -2637,54 +2664,74 @@ impl App {
                 Task::none()
             }
             Message::InboxLoadMore => {
-                if !self.inbox_loading_more
-                    && let Some(offset) = self.inbox_next_offset.clone()
-                {
-                    self.inbox_loading_more = true;
+                if !self.inbox_loading_more {
+                    let had_error = self.inbox_more_error.take().is_some();
+                    self.inbox_more_recovered = false;
                     let ws = self.workspace();
-                    return Task::perform(ipc::inbox_page(ws, offset), Message::InboxMoreLoaded);
+                    if let Some(offset) = self.inbox_next_offset.clone() {
+                        self.inbox_loading_more = true;
+                        return Task::perform(ipc::inbox_page(ws, offset), Message::InboxMoreLoaded);
+                    } else if had_error && !ws.is_empty() {
+                        self.inbox_loading_more = true;
+                        self.inbox_refreshing_for_more = true;
+                        return Task::perform(ipc::inbox_opt(ws, true), Message::InboxLoaded);
+                    }
                 }
                 Task::none()
             }
-            Message::InboxMoreLoaded(r) => {
-                self.inbox_loading_more = false;
-                match r {
-                    Ok(page) => {
-                        let mut photos: Vec<Option<String>> = page
-                            .notifications
+            Message::InboxMoreLoaded(r) => match r {
+                Ok(page) => {
+                    self.inbox_loading_more = false;
+                    self.inbox_more_error = None;
+                    self.inbox_more_recovered = false;
+                    let mut photos: Vec<Option<String>> = page
+                        .notifications
+                        .iter()
+                        .map(|x| x.created_by.as_ref().and_then(|u| u.photo.clone()))
+                        .collect();
+                    photos.extend(
+                        page.notifications
                             .iter()
-                            .map(|x| x.created_by.as_ref().and_then(|u| u.photo.clone()))
-                            .collect();
-                        photos.extend(
-                            page.notifications
-                                .iter()
-                                .map(|x| x.thread_parent.as_ref().and_then(|tp| tp.created_by.as_ref()).and_then(|u| u.photo.clone())),
-                        );
-                        for x in &page.notifications {
-                            let inner = x.story_html_text.trim().trim_start_matches("<body>").trim_end_matches("</body>");
-                            if x.story_resource_subtype == "comment_added" && inner.contains('<') {
-                                let key = format!("inbox:{}", x.gid);
-                                if !self.rich.contains_key(&key) {
-                                    self.insert_rich(key, html::parse(&x.story_html_text));
-                                }
+                            .map(|x| x.thread_parent.as_ref().and_then(|tp| tp.created_by.as_ref()).and_then(|u| u.photo.clone())),
+                    );
+                    for x in &page.notifications {
+                        let inner = x.story_html_text.trim().trim_start_matches("<body>").trim_end_matches("</body>");
+                        if x.story_resource_subtype == "comment_added" && inner.contains('<') {
+                            let key = format!("inbox:{}", x.gid);
+                            if !self.rich.contains_key(&key) {
+                                self.insert_rich(key, html::parse(&x.story_html_text));
                             }
                         }
-                        self.inbox_next_offset = page.next_offset;
-                        let list = self.inbox.get_or_insert_with(Vec::new);
-                        let seen: HashSet<String> = list.iter().map(|x| x.gid.clone()).collect();
-                        for x in page.notifications {
-                            if !seen.contains(&x.gid) {
-                                list.push(x);
-                            }
+                    }
+                    self.inbox_next_offset = page.next_offset;
+                    let list = self.inbox.get_or_insert_with(Vec::new);
+                    let seen: HashSet<String> = list.iter().map(|x| x.gid.clone()).collect();
+                    for x in page.notifications {
+                        if !seen.contains(&x.gid) {
+                            list.push(x);
                         }
-                        Task::batch([self.want_images(photos.iter().map(|p| p.as_deref())), self.sync_tray()])
                     }
-                    Err(e) => {
-                        self.error = Some(e);
-                        Task::none()
-                    }
+                    Task::batch([self.want_images(photos.iter().map(|p| p.as_deref())), self.sync_tray()])
                 }
-            }
+                Err(e) => {
+                    if ipc::is_pagination_token_expired_error(&e) {
+                        self.inbox_next_offset = None;
+                        let ws = self.workspace();
+                        if !self.inbox_more_recovered && !ws.is_empty() {
+                            // 페이지네이션 커서가 만료되면 첫 페이지를 강제 재조회해 새 커서로 이어서 불러온다.
+                            self.inbox_more_error = None;
+                            self.inbox_loading_more = true;
+                            self.inbox_refreshing_for_more = true;
+                            return Task::perform(ipc::inbox_opt(ws, true), Message::InboxLoaded);
+                        }
+                    }
+                    self.inbox_loading_more = false;
+                    self.inbox_more_recovered = false;
+                    self.inbox_more_error = Some(e.clone());
+                    self.error = Some(e);
+                    Task::none()
+                }
+            },
             Message::InboxToggleBundle(key) => {
                 if !self.inbox_bundle_expanded.remove(&key) {
                     self.inbox_bundle_expanded.insert(key);

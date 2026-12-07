@@ -69,6 +69,15 @@ pub fn is_no_token_error(err: &str) -> bool {
     lower.contains("no asana token") || lower.contains("token not found")
 }
 
+/// 페이지네이션 커서(offset) 만료(400) 오류인지 판별한다.
+pub fn is_pagination_token_expired_error(err: &str) -> bool {
+    if error_status(err) != Some(400) {
+        return false;
+    }
+    let lower = err.to_ascii_lowercase();
+    lower.contains("pagination token") && lower.contains("expired")
+}
+
 /// 실행 위험이 있는 첨부 파일 확장자인지 판별한다(로컬 xdg-open 대신 브라우저 폴백용).
 pub fn is_executable_attachment(name: &str) -> bool {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
@@ -1795,6 +1804,15 @@ mod tests {
         assert!(!is_no_token_error("daemon socket /tmp/a.sock: Connection refused"));
         assert!(!is_no_token_error("upgrade needed (402)"));
         assert!(!is_no_token_error("internal error (500)"));
+    }
+
+    #[test]
+    fn pagination_token_expired_detection() {
+        assert!(is_pagination_token_expired_error("offset: Your pagination token has expired. (400)"));
+        assert!(is_pagination_token_expired_error("400 pagination token expired"));
+        assert!(!is_pagination_token_expired_error("offset: Your pagination token has expired. (500)"));
+        assert!(!is_pagination_token_expired_error("invalid workspace (400)"));
+        assert!(!is_pagination_token_expired_error("unauthorized (401)"));
     }
 
     #[test]

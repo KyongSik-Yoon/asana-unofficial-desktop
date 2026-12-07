@@ -4287,6 +4287,15 @@ func (s *Server) handleDeleteStory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
+func isPaginationTokenExpired(err error) bool {
+	var ae *asana.Error
+	if !errors.As(err, &ae) || ae.Status != http.StatusBadRequest {
+		return false
+	}
+	msg := strings.ToLower(ae.Message)
+	return strings.Contains(msg, "pagination token") && strings.Contains(msg, "expired")
+}
+
 func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 	ws, err := s.workspaceFor(r.Context(), r)
 	if err != nil {
@@ -4299,6 +4308,9 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := s.getInbox(r.Context(), ws, offset)
 	if err != nil {
+		if offset != "" && isPaginationTokenExpired(err) {
+			s.inbox.InvalidateAll()
+		}
 		writeErr(w, err)
 		return
 	}

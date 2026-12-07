@@ -3983,6 +3983,78 @@ func TestInboxPaginationThreadReactionAndParentMeta(t *testing.T) {
 	}
 }
 
+func TestInboxExpiredOffsetInvalidatesCache(t *testing.T) {
+	var page1Calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/users/me/notifications" {
+			http.NotFound(w, r)
+			return
+		}
+		off := r.URL.Query().Get("offset")
+		if off == "" {
+			n := page1Calls.Add(1)
+			next := "cursor_old"
+			if n >= 2 {
+				next = "cursor_fresh"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{"gid": "n1", "created_at": "2026-12-07T01:00:00Z", "is_read": false},
+				},
+				"next_page": map[string]any{"offset": next},
+			})
+			return
+		}
+		if off == "cursor_old" {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"errors": []map[string]any{{"message": "offset: Your pagination token has expired."}},
+			})
+			return
+		}
+		if off == "cursor_fresh" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{"gid": "n2", "created_at": "2026-12-06T01:00:00Z", "is_read": true},
+				},
+				"next_page": nil,
+			})
+			return
+		}
+		http.Error(w, "unexpected offset", http.StatusBadRequest)
+	}))
+	defer up.Close()
+
+	srv := New(asana.NewWithBase("test-tok", up.URL), "ws1")
+	api := httptest.NewServer(srv.Handler())
+	defer api.Close()
+
+	var p1 InboxPage
+	if code := getJSON(t, api.URL+"/v1/inbox?workspace=ws1", &p1); code != http.StatusOK {
+		t.Fatalf("first page1 status=%d", code)
+	}
+	if p1.NextOffset == nil || *p1.NextOffset != "cursor_old" {
+		t.Fatalf("expected cursor_old, got %v", p1.NextOffset)
+	}
+
+	var errResp map[string]any
+	if code := getJSON(t, api.URL+"/v1/inbox?workspace=ws1&offset=cursor_old", &errResp); code != http.StatusBadRequest {
+		t.Fatalf("expired offset status=%d, want 400", code)
+	}
+
+	// 만료 응답으로 수신함 캐시가 무효화되어 refresh=1 없이도 새 커서를 받아온다.
+	var refreshed InboxPage
+	if code := getJSON(t, api.URL+"/v1/inbox?workspace=ws1", &refreshed); code != http.StatusOK {
+		t.Fatalf("refreshed page1 status=%d", code)
+	}
+	if refreshed.NextOffset == nil || *refreshed.NextOffset != "cursor_fresh" {
+		t.Fatalf("expected cursor_fresh after cache invalidation, got %v", refreshed.NextOffset)
+	}
+	if page1Calls.Load() != 2 {
+		t.Fatalf("expected 2 upstream page1 calls, got %d", page1Calls.Load())
+	}
+}
+
 func TestCommentReplyBackfillsMissingOrTaskAnchorGID(t *testing.T) {
 	var respAnchor any
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

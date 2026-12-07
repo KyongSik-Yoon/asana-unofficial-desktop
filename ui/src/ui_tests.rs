@@ -1534,6 +1534,82 @@ fn inbox_pagination_thread_reaction_and_parent_breadcrumb() {
 }
 
 #[test]
+fn inbox_expired_pagination_token_auto_recovers_once() {
+    use crate::ipc::{InboxPage, Notification, WorkObject};
+    let mut app = fixture();
+    let _ = app.update(Message::Navigate(Page::Inbox));
+    let notif = |gid: &str, name: &str| Notification {
+        gid: gid.into(),
+        created_at: "2026-12-07T01:00:00Z".into(),
+        is_read: true,
+        story_text: name.into(),
+        work_objects: vec![WorkObject { gid: format!("t_{gid}"), name: name.into(), resource_type: "task".into(), ..Default::default() }],
+        ..Default::default()
+    };
+
+    // 첫 페이지 로드 후 만료된 커서로 추가 로드 시도
+    let _ = app.update(Message::InboxLoaded(Ok(InboxPage {
+        notifications: vec![notif("n1", "First")],
+        next_offset: Some("expired_cursor".into()),
+    })));
+    let _ = app.update(Message::InboxLoadMore);
+    assert!(app.inbox_loading_more);
+
+    // 400 만료 오류: 토스트 없이 커서를 비우고 첫 페이지 강제 재조회 상태로 전환
+    let _ = app.update(Message::InboxMoreLoaded(Err("offset: Your pagination token has expired. (400)".into())));
+    assert!(app.error.is_none(), "expired token recovery should not flash error toast");
+    assert!(app.inbox_more_error.is_none());
+    assert!(app.inbox_next_offset.is_none());
+    assert!(app.inbox_loading_more);
+    assert!(app.inbox_refreshing_for_more);
+
+    // 첫 페이지가 새 커서와 함께 도착하면 바로 다음 페이지 이어서 로드
+    let _ = app.update(Message::InboxLoaded(Ok(InboxPage {
+        notifications: vec![notif("n1", "First")],
+        next_offset: Some("fresh_cursor".into()),
+    })));
+    assert!(!app.inbox_refreshing_for_more);
+    assert!(app.inbox_loading_more, "should immediately chain next page with fresh cursor");
+    assert!(app.inbox_more_recovered);
+    assert_eq!(app.inbox_next_offset.as_deref(), Some("fresh_cursor"));
+
+    // 정상 완료되면 복구 가드 해제
+    let _ = app.update(Message::InboxMoreLoaded(Ok(InboxPage {
+        notifications: vec![notif("n2", "Second")],
+        next_offset: Some("cursor3".into()),
+    })));
+    assert!(!app.inbox_loading_more);
+    assert!(!app.inbox_more_recovered);
+    assert_eq!(app.inbox.as_ref().unwrap().len(), 2);
+
+    // 만약 복구 체인 직후 또 만료 오류가 나면 무한 루프 없이 멈추고 재시도 버튼을 노출한다.
+    let _ = app.update(Message::InboxLoadMore);
+    let _ = app.update(Message::InboxMoreLoaded(Err("offset: Your pagination token has expired. (400)".into())));
+    let _ = app.update(Message::InboxLoaded(Ok(InboxPage {
+        notifications: vec![notif("n1", "First")],
+        next_offset: Some("broken_cursor".into()),
+    })));
+    assert!(app.inbox_more_recovered);
+    let _ = app.update(Message::InboxMoreLoaded(Err("offset: Your pagination token has expired. (400)".into())));
+    assert!(!app.inbox_loading_more);
+    assert!(!app.inbox_refreshing_for_more);
+    assert!(!app.inbox_more_recovered);
+    assert!(app.inbox_next_offset.is_none());
+    assert!(app.inbox_more_error.is_some());
+    assert!(app.error.is_some());
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Retry").is_ok(), "retry button visible after failed recovery");
+    }
+
+    // 수동 Retry 클릭 시 다시 첫 페이지 강제 재조회로 복구 가능
+    let _ = app.update(Message::InboxLoadMore);
+    assert!(app.inbox_loading_more);
+    assert!(app.inbox_refreshing_for_more);
+    assert!(app.inbox_more_error.is_none());
+}
+
+#[test]
 fn local_star_and_inbox_archive_bookmark() {
     use crate::ipc::{Notification, ProjectRef, WorkObject};
     let mut app = fixture();
