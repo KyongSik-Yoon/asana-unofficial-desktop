@@ -1176,7 +1176,9 @@ fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, layout: &TableLayout<'a>)
     let pal = app.pal;
     let mut col = column![];
     let Some(d) = app.details.get(&parent.gid) else {
-        return container(t(app.s.loading, ty::SMALL, pal.text_weak, theme::regular())).padding(Padding { left: 102.0, top: 8.0, bottom: 8.0, ..Padding::ZERO }).into();
+        return container(crate::loading::inline(pal, app.loading_phase, app.s.loading))
+            .padding(Padding { left: 102.0, top: 8.0, bottom: 8.0, ..Padding::ZERO })
+            .into();
     };
     let sub_name_max = chars_for(layout.name_w, 150.0, 7.5, 10, 180);
     // 웹(내 작업 기본 필터: 미완료)처럼 완료된 하위 작업은 숨긴다(이번 세션에 완료한 것은 남김)

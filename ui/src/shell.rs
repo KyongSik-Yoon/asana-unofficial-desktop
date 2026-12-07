@@ -91,7 +91,7 @@ fn grips(app: &App) -> Element<'_, Message> {
 pub fn view(app: &App) -> Element<'_, Message> {
     let pal = app.pal;
     let body: Element<Message> = match &app.conn {
-        Conn::Connecting => center_note(app, app.s.connecting, None),
+        Conn::Connecting => crate::loading::connecting(pal, app.loading_phase, app.s.connecting),
         Conn::NoToken => no_token_view(app),
         Conn::Failed(e) => center_note(app, e, Some(Message::Retry)),
         Conn::Ready => {

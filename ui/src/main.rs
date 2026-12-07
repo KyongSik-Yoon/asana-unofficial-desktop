@@ -12,6 +12,7 @@ mod instance;
 mod ipc;
 mod list;
 mod livefmt;
+mod loading;
 mod localstore;
 mod notify;
 mod pages;
@@ -754,6 +755,10 @@ pub struct App {
     pub pending_deeplink: Option<deeplink::Route>,
     /// 딥링크로 지정된 강조 대상 댓글/스토리 GID
     pub highlighted_comment: Option<String>,
+    /// 로딩 스켈레톤·미니 스피너 애니메이션 위상(0.0..1.0, 로딩 중에만 프레임 구독으로 갱신)
+    pub loading_phase: f32,
+    loading_origin: Option<std::time::Instant>,
+    loading_last_frame: Option<std::time::Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -1162,6 +1167,8 @@ pub enum Message {
     SwitchWorkspace(String),
     /// 단일 인스턴스 소켓으로 전달된 외부 URL(또는 단순 창 포커스 요청)
     ExternalOpen(Option<String>),
+    /// 로딩 UI 표시 중에만 수신하는 프레임 틱(유휴 시 구독 해제)
+    LoadingFrame(std::time::Instant),
 }
 
 impl App {
@@ -1355,6 +1362,9 @@ impl App {
             task_errors: HashMap::new(),
             pending_deeplink: deeplink::take_initial(),
             highlighted_comment: None,
+            loading_phase: loading::STATIC_PHASE,
+            loading_origin: None,
+            loading_last_frame: None,
         };
         let boot = Task::batch([
             Task::perform(ipc::ensure_daemon(), Message::Booted),
@@ -6439,6 +6449,15 @@ impl App {
                     }
                 },
             },
+            Message::LoadingFrame(now) => {
+                if self.loading_last_frame.is_none_or(|prev| now.saturating_duration_since(prev) > Duration::from_millis(500)) {
+                    self.loading_origin = Some(now);
+                }
+                self.loading_last_frame = Some(now);
+                let origin = *self.loading_origin.get_or_insert(now);
+                self.loading_phase = (now.saturating_duration_since(origin).as_secs_f32() / loading::CYCLE_SECS).fract();
+                Task::none()
+            }
         }
     }
 
@@ -7044,7 +7063,92 @@ impl App {
         if self.draft.as_ref().is_some_and(|d| (d.title_dirty || d.notes_dirty) && !d.save_failed) {
             subs.push(iced::time::every(Duration::from_secs(2)).map(|_| Message::FlushDraft));
         }
+        // 화면에 로딩 UI 가 떠 있을 때만 프레임 구독(완료 즉시 해제 → 유휴 작업 0 원칙)
+        if !cfg!(test) && shots::dir().is_none() && self.is_loading() {
+            subs.push(window::frames().map(Message::LoadingFrame));
+        }
         Subscription::batch(subs)
+    }
+
+    /// 현재 화면에 로딩 UI(스켈레톤·미니 스피너)가 표시 중인지 판별한다.
+    pub fn is_loading(&self) -> bool {
+        if self.conn == Conn::Connecting {
+            return true;
+        }
+        if self.conn != Conn::Ready {
+            return false;
+        }
+        let tab = self.tab();
+        let page_loading = match &tab.page {
+            Page::Home | Page::MyTasks => self.my_tasks.is_none() && self.my_tasks_error.is_none(),
+            Page::Project { gid, .. } => {
+                if tab.mode == ListMode::Overview {
+                    !self.project_overviews.contains_key(gid) && !self.project_overview_errors.contains_key(gid)
+                } else {
+                    !self.projects.contains_key(gid) && !self.project_errors.contains_key(gid)
+                }
+            }
+            Page::Inbox => (self.inbox.is_none() && self.inbox_error.is_none()) || self.inbox_loading_more,
+            Page::Search { .. } => self.search_page_tasks.is_none() && self.search_page_error.is_none(),
+            Page::Projects => self.projects_list.is_none() && self.projects_list_error.is_none(),
+            Page::Portfolios => self.portfolios_list.is_none() && self.portfolios_list_error.is_none(),
+            Page::Portfolio { gid, .. } => {
+                !self.portfolio_details.contains_key(gid) && !self.portfolio_detail_errors.contains_key(gid)
+            }
+            Page::Team { gid, .. } => !self.team_details.contains_key(gid) && !self.team_detail_errors.contains_key(gid),
+            Page::Profile { gid, .. } => {
+                !self.user_profile_lists.contains_key(gid) && !self.user_profile_errors.contains_key(gid)
+            }
+        };
+        if page_loading {
+            return true;
+        }
+        if let Some(gid) = tab.pane.as_deref()
+            && !self.details.contains_key(gid)
+            && !self.task_errors.contains_key(gid)
+        {
+            return true;
+        }
+        let cur_list = match &tab.page {
+            Page::MyTasks if tab.mode == ListMode::List => self.my_tasks.as_ref(),
+            Page::Project { gid, .. } if tab.mode == ListMode::List => self.projects.get(gid),
+            Page::Search { .. } => self.search_page_tasks.as_ref(),
+            Page::Profile { gid, .. } => self.user_profile_lists.get(gid),
+            _ => None,
+        };
+        if let Some(list) = cur_list
+            && list.tasks.iter().any(|t| {
+                self.expanded.contains(&t.gid) && !self.details.contains_key(&t.gid) && !self.task_errors.contains_key(&t.gid)
+            })
+        {
+            return true;
+        }
+        if self.search_open && self.search_results.is_none() {
+            return true;
+        }
+        if self.pane_picker.as_ref().is_some_and(|p| p.results.is_none()) {
+            return true;
+        }
+        if self.assignee_picker.as_ref().is_some_and(|p| p.results.is_none()) {
+            return true;
+        }
+        if let Some(proj) = self.pane_section_menu.as_deref() {
+            let loaded = if proj == "my" { self.my_tasks.is_some() } else { self.projects.contains_key(proj) };
+            if !loaded {
+                return true;
+            }
+        }
+        if let Some(d) = self.dialog.as_ref() {
+            let dlg_loading = match d.kind {
+                dialogs::Kind::Portfolio => d.portfolios.is_none(),
+                dialogs::Kind::Customize => d.customize.is_none(),
+                _ => false,
+            };
+            if dlg_loading {
+                return true;
+            }
+        }
+        false
     }
 
     fn view(&self) -> Element<'_, Message> {

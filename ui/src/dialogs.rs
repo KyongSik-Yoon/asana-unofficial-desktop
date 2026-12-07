@@ -486,7 +486,7 @@ pub fn view<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
         Kind::Portfolio => {
             let mut col = column![].spacing(0);
             match &d.portfolios {
-                None => col = col.push(t(app.s.loading, ty::SMALL, pal.text_weak, theme::regular())),
+                None => col = col.push(container(crate::loading::inline(pal, app.loading_phase, app.s.loading)).padding([6, 0])),
                 Some(v) if v.is_empty() => col = col.push(t(l(app, "You have no portfolios yet.", "아직 포트폴리오가 없습니다."), ty::BODY, pal.text_weak, theme::regular())),
                 Some(v) => {
                     for p in v {
@@ -548,7 +548,7 @@ pub fn view<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
             let mut sec_existing = column![label(app, l(app, "Add from workspace", "워크스페이스 기존 필드 추가"))].spacing(6);
             match &d.customize {
                 None => {
-                    sec_existing = sec_existing.push(t(l(app, "Loading…", "불러오는 중…"), ty::SMALL, pal.text_weak, theme::regular()));
+                    sec_existing = sec_existing.push(crate::loading::inline(pal, app.loading_phase, l(app, "Loading…", "불러오는 중…")));
                 }
                 Some(c) => {
                     let avail: Vec<&ipc::CustomField> = c.workspace_fields.iter().filter(|f| f.enabled && !attached_gids.contains(f.gid.as_str())).collect();
@@ -609,7 +609,7 @@ pub fn view<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
             let mut sec_tpl = column![label(app, l(app, "Task templates", "태스크 템플릿"))].spacing(6);
             match &d.customize {
                 None => {
-                    sec_tpl = sec_tpl.push(t(l(app, "Loading…", "불러오는 중…"), ty::SMALL, pal.text_weak, theme::regular()));
+                    sec_tpl = sec_tpl.push(crate::loading::inline(pal, app.loading_phase, l(app, "Loading…", "불러오는 중…")));
                 }
                 Some(c) if c.task_templates.is_empty() => {
                     sec_tpl = sec_tpl.push(t(l(app, "No task templates in this project.", "이 프로젝트에 태스크 템플릿이 없습니다."), ty::SMALL, pal.text_weak, theme::regular()));

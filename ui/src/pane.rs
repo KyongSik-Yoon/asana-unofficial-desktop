@@ -128,7 +128,7 @@ fn picker_popup<'a>(app: &'a App, d: &'a TaskDetail) -> Option<Element<'a, Messa
         list = list.push(widgets::divider(pal.border));
     }
     match &p.results {
-        None => list = list.push(container(t(app.s.loading, ty::SMALL, pal.text_weak, theme::regular())).padding(8)),
+        None => list = list.push(container(crate::loading::inline(pal, app.loading_phase, app.s.loading)).padding(8)),
         Some(r) => match p.kind {
             PickKind::Projects => {
                 for x in r.projects.iter().filter(|x| !d.memberships.iter().any(|m| m.project.gid == x.gid)) {
@@ -292,7 +292,7 @@ fn section_dropdown<'a>(app: &'a App, task: &str, project: &str, current: Option
     // "my" = 내 작업 섹션(담당자 줄의 ▾)
     let list = if project == "my" { app.my_tasks.as_ref() } else { app.projects.get(project) };
     match list {
-        None => col = col.push(container(t(app.s.loading, ty::SMALL, pal.text_weak, theme::regular())).padding(8)),
+        None => col = col.push(container(crate::loading::inline(pal, app.loading_phase, app.s.loading)).padding(8)),
         Some(l) => {
             for sec in &l.sections {
                 let on = current == Some(sec.gid.as_str());
@@ -408,7 +408,7 @@ pub fn assignee_dropdown<'a>(app: &'a App, p: &'a crate::AssigneePicker, permali
     let gid = p.gid.clone();
     let mut list = column![container(t(if ko { "추천 사용자" } else { "Suggested people" }, ty::SMALL, pal.text_weak, theme::regular())).padding([8, 12])];
     match &p.results {
-        None => list = list.push(container(t(s.loading, ty::SMALL, pal.text_weak, theme::regular())).padding([6, 12])),
+        None => list = list.push(container(crate::loading::inline(pal, app.loading_phase, s.loading)).padding([6, 12])),
         Some(users) => {
             let count = users.len().min(8);
             let sel = if count > 0 { Some(p.selected.min(count - 1)) } else { None };
@@ -903,7 +903,7 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
             .center(Length::Fill)
             .padding(24)
             .into(),
-            None => container(t(s.loading, ty::BODY, pal.text_weak, theme::regular())).center(Length::Fill).into(),
+            None => crate::loading::pane(app),
         },
     };
 

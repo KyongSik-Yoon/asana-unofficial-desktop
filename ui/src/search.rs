@@ -282,7 +282,7 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
 
     let mut body = column![];
     match &app.search_results {
-        None => body = body.push(container(t(app.s.loading, ty::SMALL, pal.text_weak, theme::regular())).padding(16)),
+        None => body = body.push(container(crate::loading::inline(pal, app.loading_phase, app.s.loading)).padding(16)),
         Some(r) => body = body.push(results(app, r, q)),
     }
     let footer: Element<Message> = if q.is_empty() {

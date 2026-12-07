@@ -404,10 +404,6 @@ fn toolbar<'a>(app: &'a App, project_gid: Option<&'a str>) -> Element<'a, Messag
     .into()
 }
 
-fn loading<'a>(app: &'a App) -> Element<'a, Message> {
-    container(t(app.s.loading, ty::BODY, app.pal.text_weak, theme::regular())).center(Length::Fill).into()
-}
-
 fn error_note<'a>(app: &'a App, err: &'a str, retry: Message) -> Element<'a, Message> {
     let pal = app.pal;
     container(
@@ -451,7 +447,7 @@ pub fn my_tasks(app: &App) -> Element<'_, Message> {
         Some(l) => column![toolbar(app, None), list::view(app, l, Kind::MyTasks)].into(),
         None => match app.my_tasks_error.as_deref() {
             Some(err) => error_note(app, err, Message::Refresh),
-            None => loading(app),
+            None => crate::loading::for_mode(app),
         },
     };
     column![page_header(app, icon, s.my_tasks.into(), Some(tabs), Some(base), None), body].into()
@@ -468,7 +464,7 @@ fn project_overview<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
         if let Some(err) = app.project_overview_errors.get(gid) {
             return error_note(app, err, Message::Refresh);
         }
-        return loading(app);
+        return crate::loading::overview(app);
     };
 
     let mut left = column![].spacing(20);
@@ -676,7 +672,7 @@ pub fn project<'a>(app: &'a App, gid: &'a str, name: &'a str) -> Element<'a, Mes
             Some(l) => column![toolbar(app, Some(gid)), list::view(app, l, Kind::Project)].into(),
             None => match app.project_errors.get(gid) {
                 Some(err) => error_note(app, err, Message::Refresh),
-                None => loading(app),
+                None => crate::loading::for_mode(app),
             },
         }
     };
@@ -745,7 +741,7 @@ pub fn inbox_body(app: &App) -> Element<'_, Message> {
     let body: Element<Message> = match &app.inbox {
         None => match app.inbox_error.as_deref() {
             Some(err) => error_note(app, err, Message::Refresh),
-            None => loading(app),
+            None => crate::loading::inbox(app),
         },
         Some(items) if items.is_empty() => container(t(s.inbox_empty, ty::LARGE, pal.text_weak, theme::regular())).center(Length::Fill).into(),
         Some(items) => {
@@ -783,7 +779,11 @@ pub fn inbox_body(app: &App) -> Element<'_, Message> {
                 .spacing(12)
                 .align_x(Alignment::Center);
                 if app.inbox_loading_more {
-                    empty_col = empty_col.push(t(if ko { "더 불러오는 중..." } else { "Loading more..." }, ty::SMALL, pal.text_weak, theme::regular()));
+                    empty_col = empty_col.push(crate::loading::inline(
+                        pal,
+                        app.loading_phase,
+                        if ko { "더 불러오는 중..." } else { "Loading more..." },
+                    ));
                 } else if app.inbox_more_error.is_some() {
                     empty_col = empty_col.push(t(if ko { "이전 알림을 불러오지 못했습니다." } else { "Couldn't load older notifications." }, ty::SMALL, pal.danger_text, theme::regular()));
                     empty_col = empty_col.push(
@@ -819,9 +819,13 @@ pub fn inbox_body(app: &App) -> Element<'_, Message> {
             }
             if app.inbox_loading_more {
                 col = col.push(
-                    container(t(if ko { "더 불러오는 중..." } else { "Loading more..." }, ty::SMALL, pal.text_weak, theme::regular()))
-                        .center_x(Length::Fill)
-                        .padding([16, 16]),
+                    container(crate::loading::inline(
+                        pal,
+                        app.loading_phase,
+                        if ko { "더 불러오는 중..." } else { "Loading more..." },
+                    ))
+                    .center_x(Length::Fill)
+                    .padding([16, 16]),
                 );
             } else if app.inbox_more_error.is_some() {
                 col = col.push(
@@ -1728,7 +1732,7 @@ pub fn home(app: &App) -> Element<'_, Message> {
     let tasks_body: Element<Message> = match &app.my_tasks {
         None => match app.my_tasks_error.as_deref() {
             Some(err) => error_note(app, err, Message::Refresh),
-            None => loading(app),
+            None => crate::loading::home_tasks(app),
         },
         Some(l) => {
             let due = |t: &TaskRow| t.due_at.as_deref().or(t.due_on.as_deref()).and_then(dates::parse);
@@ -1984,7 +1988,7 @@ pub fn search<'a>(app: &'a App, title: &'a str, query: &'a str, created_by_me: b
         .into()
     } else {
         match &app.search_page_tasks {
-            None => loading(app),
+            None => crate::loading::list(app, false),
             Some(l) if l.tasks.is_empty() => container(
                 t(if ko { "검색 결과가 없습니다." } else { "No matching tasks." }, ty::BODY, pal.text_weak, theme::regular()),
             )
@@ -2105,7 +2109,7 @@ pub fn projects<'a>(app: &'a App) -> Element<'a, Message> {
         .into()
     } else {
         match &app.projects_list {
-            None => loading(app),
+            None => crate::loading::table_list(app),
             Some(_) if filtered.is_empty() => container(
                 t(
                     if q.is_empty() {
@@ -2312,7 +2316,7 @@ pub fn portfolios(app: &App) -> Element<'_, Message> {
         .into()
     } else {
         match &app.portfolios_list {
-            None => loading(app),
+            None => crate::loading::table_list(app),
             Some(all) if all.is_empty() => container(
                 t(
                     if ko { "표시할 포트폴리오가 없습니다." } else { "No portfolios yet." },
@@ -2506,7 +2510,7 @@ pub fn portfolio<'a>(app: &'a App, gid: &'a str, fallback_name: &'a str) -> Elem
         .into()
     } else {
         match detail {
-            None => loading(app),
+            None => crate::loading::table_list(app),
             Some(d) if d.items.is_empty() => container(
                 t(
                     if ko { "이 포트폴리오에 포함된 항목이 없습니다." } else { "No items in this portfolio yet." },
@@ -2698,7 +2702,7 @@ pub fn team<'a>(app: &'a App, gid: &'a str, fallback_name: &'a str) -> Element<'
         .into()
     } else {
         match detail {
-            None => loading(app),
+            None => crate::loading::overview(app),
             Some(d) => {
                 let mut content = column![].spacing(20).padding(Padding { top: 20.0, bottom: 28.0, left: 24.0, right: 24.0 });
 
@@ -2940,7 +2944,7 @@ pub fn profile<'a>(app: &'a App, gid: &'a str, fallback_name: &'a str) -> Elemen
         .into()
     } else {
         match app.user_profile_lists.get(gid) {
-            None => loading(app),
+            None => crate::loading::list(app, false),
             Some(l) if l.tasks.is_empty() => container(
                 t(
                     if ko { "미완료 담당 작업이 없습니다." } else { "No incomplete assigned tasks." },

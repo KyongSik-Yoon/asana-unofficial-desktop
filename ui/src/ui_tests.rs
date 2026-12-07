@@ -3838,5 +3838,96 @@ fn signed_avatar_url_reuses_cache_across_comment_add_and_edit() {
     assert_eq!(after2, Some(photo_v2), "응답에 photo 가 비어도 기존 아바타 URL 을 유지한다");
 }
 
+#[test]
+fn loading_state_detection_and_frame_phase_cycle() {
+    use crate::ListMode;
+    use crate::ipc::ProjectOverview;
+    let mut app = fixture();
+    // 1. 연결 중에는 로딩 활성, 토큰 미입력/연결 실패 시에는 비활성
+    app.conn = Conn::Connecting;
+    assert!(app.is_loading());
+    app.conn = Conn::NoToken;
+    assert!(!app.is_loading());
+
+    // 2. 준비 완료 + 데이터가 이미 있는 화면에서는 유휴(로딩 비활성)
+    app.conn = Conn::Ready;
+    assert!(!app.is_loading());
+
+    // 3. 미로딩 프로젝트로 이동하면 로딩 활성, 오류 또는 데이터 도착 시 즉시 비활성
+    app.tab_mut().page = Page::Project { gid: "p_new".into(), name: "New".into() };
+    app.tab_mut().mode = ListMode::List;
+    assert!(app.is_loading());
+    app.project_errors.insert("p_new".into(), "boom".into());
+    assert!(!app.is_loading(), "오류 화면에서는 로딩 애니메이션을 꺼야 한다");
+    app.project_errors.remove("p_new");
+    app.projects.insert("p_new".into(), TaskList { gid: "p_new".into(), name: "New".into(), ..Default::default() });
+    assert!(!app.is_loading());
+
+    // 4. Overview 모드는 project_overviews 기준으로 판별
+    app.tab_mut().mode = ListMode::Overview;
+    assert!(app.is_loading());
+    app.project_overviews.insert("p_new".into(), ProjectOverview::default());
+    assert!(!app.is_loading());
+
+    // 5. 우측 태스크 패널·검색 팝오버 로딩 판별
+    app.tab_mut().pane = Some("t_loading".into());
+    assert!(app.is_loading());
+    app.tab_mut().pane = None;
+    assert!(!app.is_loading());
+
+    app.search_open = true;
+    app.search_results = None;
+    assert!(app.is_loading());
+    app.search_open = false;
+    assert!(!app.is_loading());
+
+    // 6. 프레임 틱으로 위상(0.0..1.0)이 진행되고, 500ms 이상 공백 뒤 새 로딩이면 0.0 부터 재시작
+    let t0 = std::time::Instant::now();
+    let _ = app.update(Message::LoadingFrame(t0));
+    assert!((app.loading_phase - 0.0).abs() < 1e-4);
+    let _ = app.update(Message::LoadingFrame(t0 + std::time::Duration::from_millis(362)));
+    assert!(app.loading_phase > 0.2 && app.loading_phase < 0.35);
+    let _ = app.update(Message::LoadingFrame(t0 + std::time::Duration::from_millis(1200)));
+    assert!((app.loading_phase - 0.0).abs() < 1e-4, "500ms 이상 멈췄다 재개되면 주기를 처음부터 시작한다");
+}
+
+#[test]
+fn skeleton_and_spinner_views_render_in_light_and_dark() {
+    use crate::ListMode;
+    use crate::theme::Palette;
+    for dark in [false, true] {
+        let mut app = fixture();
+        app.pal = if dark { Palette::DARK } else { Palette::LIGHT };
+        app.loading_phase = 0.42;
+
+        // 연결 중 중앙 스피너
+        app.conn = Conn::Connecting;
+        let _ = sim(&app);
+
+        // 프로젝트 각 보기 모드 스켈레톤
+        app.conn = Conn::Ready;
+        app.tab_mut().page = Page::Project { gid: "p_wait".into(), name: "Wait".into() };
+        for mode in [ListMode::List, ListMode::Board, ListMode::Calendar, ListMode::Dashboard, ListMode::Timeline, ListMode::Overview] {
+            app.tab_mut().mode = mode;
+            let _ = sim(&app);
+        }
+
+        // 수신함·홈·프로젝트 목록·상세 패널 스켈레톤
+        app.inbox = None;
+        app.tab_mut().page = Page::Inbox;
+        let _ = sim(&app);
+
+        app.my_tasks = None;
+        app.tab_mut().page = Page::Home;
+        let _ = sim(&app);
+
+        app.projects_list = None;
+        app.tab_mut().page = Page::Projects;
+        app.tab_mut().pane = Some("t_wait".into());
+        let _ = sim(&app);
+    }
+}
+
+
 
 
