@@ -1788,7 +1788,61 @@ pub async fn typeahead_typed(ticket: TypeTicket, typing: bool, ws: String, kind:
 }
 
 pub async fn image(url: String) -> Result<Vec<u8>, String> {
-    request("GET", &format!("/v1/image?url={}", enc(&url)), None).await
+    let bytes = request("GET", &format!("/v1/image?url={}", enc(&url)), None).await?;
+    fit_image(bytes).await
+}
+
+/// 한 변이 이보다 긴 그림은 줄여서 쓴다. iced_wgpu 는 그림을 2048×2048 판(atlas)에 올리는데, 이보다 크면
+/// 여러 판에 쪼개 올린다 — 9216×3024 한 장이 그래픽 메모리 약 130~250MB(실측). 화면에는 어차피 이보다 작게 그린다.
+/// 보드 카드 표지와 첨부 썸네일은 원본 주소를 그대로 받으므로(휴대폰 사진 4000px 대) 여기서 걸러야 한다.
+pub const MAX_IMAGE_SIDE: u32 = 2048;
+/// 이보다 큰 그림은 풀지 않는다(RGBA 로 풀면 256MB). 실패한 그림 자리로 보인다.
+const MAX_IMAGE_PIXELS: u64 = 64_000_000;
+
+/// 받은 그림이 너무 크면 화면 스레드 밖에서 줄여 돌려준다. 크기 안의 그림은 받은 바이트 그대로 둔다
+/// (머리만 읽어 크기를 본다 — 아바타·썸네일은 풀지 않는다).
+pub async fn fit_image(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    let Some((w, h)) = image_size(&bytes) else { return Ok(bytes) };
+    if u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {
+        return Err(format!("image too large: {w}x{h}"));
+    }
+    if w.max(h) <= MAX_IMAGE_SIDE {
+        return Ok(bytes);
+    }
+    // 한 번에 한 장만 푼다. 큰 그림 넉 장을 동시에 풀면 잠깐 1GB 가까이 쓴다(실측 979MB) — 한 장씩이면 한 장 몫만 쓴다.
+    static ONE_AT_A_TIME: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let _turn = ONE_AT_A_TIME.acquire().await.map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || shrink_image(&bytes)).await.map_err(|e| e.to_string())?
+}
+
+fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    // 머리만 읽는다(화소를 풀지 않는다). 라이브러리 기본 한도에 걸려 크기를 못 읽으면 아래의 화소 수 검사가 건너뛰어진다.
+    reader.no_limits();
+    reader.into_dimensions().ok()
+}
+
+fn shrink_image(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use image::ImageDecoder;
+    let err = |e: image::ImageError| e.to_string();
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
+    let jpeg = reader.format() == Some(image::ImageFormat::Jpeg);
+    let mut decoder = reader.into_decoder().map_err(err)?;
+    // 휴대폰 사진은 "돌려서 보라"는 표시(EXIF)를 달고 온다. 다시 저장하면 그 표시가 사라지므로 먼저 돌려 둔다.
+    let turn = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(err)?;
+    img.apply_orientation(turn);
+    // thumbnail: 원본 칸을 평균 내 바로 줄인다. resize 는 중간에 원본 폭의 f32 그림을 한 장 더 만든다(9216px 이면 약 100MB).
+    let img = img.thumbnail(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE);
+    let mut out = Vec::new();
+    if jpeg {
+        // 사진은 JPEG 로(작다), 그 밖은 PNG 로(투명·글자 가장자리를 지킨다)
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&img.to_rgb8()).map_err(err)?;
+    } else {
+        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+        img.write_with_encoder(PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Adaptive)).map_err(err)?;
+    }
+    Ok(out)
 }
 
 /// SSE 재연결 지수 백오프 단계(초): 3 → 6 → 12 → 30.
@@ -1898,6 +1952,95 @@ pub fn events(watch: &String) -> impl Stream<Item = Changed> + use<> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbaImage::from_fn(w, h, |x, _| image::Rgba([(x % 251) as u8, 40, 200, 255]));
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+        out
+    }
+
+    /// 너무 큰 그림은 줄여서(가로세로 비율 유지), 크기 안의 그림은 받은 그대로 쓴다.
+    #[tokio::test]
+    async fn oversized_image_is_shrunk_and_small_one_is_left_alone() {
+        let small = png_bytes(300, 100);
+        assert_eq!(fit_image(small.clone()).await.unwrap(), small, "an image within the cap must pass through untouched");
+        let edge = png_bytes(MAX_IMAGE_SIDE, 10);
+        assert_eq!(fit_image(edge.clone()).await.unwrap(), edge, "exactly at the cap is still untouched");
+
+        let out = fit_image(png_bytes(3000, 1000)).await.unwrap();
+        assert_eq!(image_size(&out), Some((2048, 683)), "longest side becomes the cap, ratio kept");
+        assert_eq!(image::guess_format(&out).unwrap(), image::ImageFormat::Png);
+        let tall = fit_image(png_bytes(500, 2500)).await.unwrap();
+        assert_eq!(image_size(&tall), Some((410, 2048)));
+
+        // 그림이 아닌 바이트는 건드리지 않는다(지금처럼 화면 쪽이 실패 자리로 그린다)
+        assert_eq!(fit_image(vec![1, 2, 3, 4]).await.unwrap(), vec![1, 2, 3, 4]);
+    }
+
+    /// 휴대폰 사진: 줄여도 "돌려서 보라"는 표시(EXIF)가 그림에 반영돼 있어야 한다. JPEG 는 JPEG 로 남는다.
+    #[tokio::test]
+    async fn shrunk_photo_keeps_its_exif_rotation() {
+        let img = image::RgbImage::from_fn(3000, 1000, |x, _| image::Rgb([(x % 251) as u8, 90, 30]));
+        let mut jpg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 80).encode_image(&img).unwrap();
+        // SOI 바로 뒤에 EXIF(APP1) 한 조각: Orientation(0x0112)=6 — 시계 방향으로 90도 돌려서 보라
+        let tiff: [u8; 26] = [b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0];
+        let mut app1 = vec![0xFF, 0xE1, 0, 34];
+        app1.extend_from_slice(b"Exif\0\0");
+        app1.extend_from_slice(&tiff);
+        assert_eq!(&jpg[..2], &[0xFF, 0xD8]);
+        let mut photo = jpg[..2].to_vec();
+        photo.extend_from_slice(&app1);
+        photo.extend_from_slice(&jpg[2..]);
+
+        let out = fit_image(photo).await.unwrap();
+        assert_eq!(image::guess_format(&out).unwrap(), image::ImageFormat::Jpeg);
+        assert_eq!(image_size(&out), Some((683, 2048)), "the 3000x1000 landscape photo must come out upright (portrait)");
+    }
+
+    /// 머리에 적힌 크기가 터무니없으면 풀어 보지 않고 거절한다.
+    #[tokio::test]
+    async fn absurdly_large_image_is_refused_before_decoding() {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut c = 0xFFFF_FFFFu32;
+            for b in data {
+                c ^= u32::from(*b);
+                for _ in 0..8 {
+                    c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+                }
+            }
+            !c
+        }
+        // 머리(IHDR)에 크기만 크게 적힌 PNG. 화소 자료는 없다 — 풀어 보려 하면 실패하므로, 거절이 풀기 전에 일어났다는 뜻이다.
+        let chunk = |kind: &[u8; 4], data: &[u8]| {
+            let mut body = kind.to_vec();
+            body.extend_from_slice(data);
+            let mut c = (data.len() as u32).to_be_bytes().to_vec();
+            c.extend_from_slice(&body);
+            c.extend_from_slice(&crc32(&body).to_be_bytes());
+            c
+        };
+        let png = |w: u32, h: u32| {
+            let mut ihdr = w.to_be_bytes().to_vec();
+            ihdr.extend_from_slice(&h.to_be_bytes());
+            ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+            let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            out.extend_from_slice(&chunk(b"IHDR", &ihdr));
+            out.extend_from_slice(&chunk(b"IDAT", &[]));
+            out.extend_from_slice(&chunk(b"IEND", &[]));
+            out
+        };
+        // 9000×9000(8100만 화소)과 20000×20000(4억 화소, 라이브러리 기본 한도도 넘는다) 둘 다 크기는 읽히고 거절된다
+        for side in [9000u32, 20000] {
+            assert_eq!(image_size(&png(side, side)), Some((side, side)));
+            let e = fit_image(png(side, side)).await.unwrap_err();
+            assert!(e.contains("too large"), "{side}: {e}");
+        }
+        // 한도 안이지만 줄여야 하는 크기는 실제로 풀어 본다 — 화소 자료가 없으니 실패로 돌아온다(그대로 통과시키지 않는다)
+        let e = fit_image(png(4000, 4000)).await.unwrap_err();
+        assert!(!e.contains("too large"), "{e}");
+    }
 
     #[test]
     fn task_detail_flattens_row() {

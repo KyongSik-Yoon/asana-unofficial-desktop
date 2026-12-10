@@ -164,6 +164,7 @@ dependencies = [
  "chrono",
  "iced",
  "iced_test",
+ "image",
  "ksni",
  "rfd",
  "serde",
