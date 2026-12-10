@@ -98,6 +98,8 @@ fn main() -> iced::Result {
             size: init_size,
             // 맥 앱 BrowserWindow minWidth 500 / minHeight 700
             min_size: Some(Size::new(500.0, 700.0)),
+            // 창 닫기도 끄기 요청으로 받는다(저장 안 된 수정을 먼저 보낸다 — Message::Quit)
+            exit_on_close_request: false,
             platform_specific: window::settings::PlatformSpecific {
                 application_id: "asana-ui".into(),
                 ..Default::default()
@@ -701,6 +703,8 @@ pub struct App {
     search_seq: u64,
     /// 입력 중 조회(검색·멘션·고르기)를 글자마다 보내지 않게 하는 표
     type_pause: ipc::TypePause,
+    /// 끄기 전에 보낸 저장의 결과를 기다리는 중(`Message::Quit` → `Message::QuitAfterSave`)
+    quit_pending: bool,
     /// 열린 담당자 선택 (작업 gid, 검색어, 결과, 요청 순번)
     pub assignee_picker: Option<AssigneePicker>,
     /// 열린 마감일 선택 팝오버
@@ -1055,6 +1059,9 @@ pub enum Message {
     InboxTab(bool),
     MentionResults(u64, Result<ipc::Typeahead, String>),
     MentionPickWhenReady,
+    /// 끄기 요청(Ctrl+Q·Ctrl+Shift+W·창 닫기·트레이 종료)
+    Quit,
+    QuitAfterSave,
     MentionMove(i32),
     /// 멘션 고르기(gid, 이름)
     PickMention(String, String),
@@ -1350,6 +1357,7 @@ impl App {
             search_results: None,
             search_seq: 0,
             type_pause: ipc::TypePause::default(),
+            quit_pending: false,
             search: String::new(),
             toast: None,
             toast_seq: 0,
@@ -1757,6 +1765,28 @@ impl App {
     }
 
     /// 편집 중인 제목·설명을 저장한다(패널 닫기, 다른 태스크 열기, 유휴 타이머).
+    /// 끄기 요청. `true` 면 지금 끈다. `false` 면 저장 안 된 수정(제목·설명)을 방금 보냈으니, 돌려준 작업이 끝나며 오는
+    /// `Message::QuitAfterSave` 까지 기다린다 — 자동 저장은 입력 2초 뒤라, 고치고 바로 끄면 그 수정이 사라졌다.
+    /// 기다리는 중에 한 번 더 끄거나, 직전 저장이 이미 실패해 오류를 본 상태면 저장하지 않고 끈다(끌 수 없게 되지 않도록).
+    fn quit_requested(&mut self) -> (bool, Task<Message>) {
+        let failed_before = self.draft.as_ref().is_some_and(|d| d.save_failed);
+        if self.quit_pending || failed_before {
+            return (true, Task::none());
+        }
+        let save = self.flush_draft();
+        if save.units() == 0 {
+            return (true, Task::none());
+        }
+        self.quit_pending = true;
+        (false, save.chain(Task::done(Message::QuitAfterSave)))
+    }
+
+    /// 끄기 전 저장이 끝났다. 저장됐으면 `true`(끈다). 실패해 수정이 그대로 남았으면 `false` — 오류를 보인 채 남는다.
+    fn quit_after_save(&mut self) -> bool {
+        self.quit_pending = false;
+        !self.draft.as_ref().is_some_and(|d| d.title_dirty || d.notes_dirty)
+    }
+
     fn flush_draft(&mut self) -> Task<Message> {
         let Some(d) = self.draft.as_mut() else {
             return Task::none();
@@ -4541,7 +4571,7 @@ impl App {
                         self.pending_create = true;
                         Task::batch([focus, self.navigate(Page::MyTasks)])
                     }
-                    tray::Event::Quit => iced::exit(),
+                    tray::Event::Quit => self.update(Message::Quit),
                 }
             }
             Message::InboxMenu(m) => {
@@ -5872,6 +5902,13 @@ impl App {
                 self.height = size.height;
                 Task::none()
             }
+            Message::Quit => {
+                let (now, save) = self.quit_requested();
+                if now { iced::exit() } else { save }
+            }
+            Message::QuitAfterSave => {
+                if self.quit_after_save() { iced::exit() } else { Task::none() }
+            }
             Message::Unfocused => {
                 self.tab_down = false;
                 self.mods = keyboard::Modifiers::empty();
@@ -6696,8 +6733,8 @@ impl App {
                     Task::none()
                 }
                 keyboard::Key::Character(c) if m.control() && !captured => match c.to_ascii_lowercase().as_str() {
-                    "q" => iced::exit(),
-                    "w" if m.shift() => iced::exit(),
+                    "q" => self.update(Message::Quit),
+                    "w" if m.shift() => self.update(Message::Quit),
                     "," => self.update(Message::ToggleSettings(!self.settings_open)),
                     "=" | "+" => self.update(Message::Zoom(1)),
                     "-" | "_" => self.update(Message::Zoom(-1)),
@@ -7085,7 +7122,7 @@ impl App {
             keyboard::Key::Character(c) if m.control() => match c.to_ascii_lowercase().as_str() {
                 "t" if m.shift() => self.update(Message::ReopenTab),
                 "t" => self.update(Message::NewTab),
-                "w" if m.shift() => iced::exit(),
+                "w" if m.shift() => self.update(Message::Quit),
                 "w" => self.update(Message::CloseTab(self.active)),
                 "n" => self.update(Message::NewWindow),
                 "r" => self.update(Message::ForceRefresh),
@@ -7095,7 +7132,7 @@ impl App {
                 // 입력 칸이 Ctrl+K 를 쓰면(댓글 링크) 검색을 열지 않는다
                 "k" if !captured => self.update(Message::Find),
                 "m" | "h" if !captured && !m.shift() => self.update(Message::Minimize),
-                "q" => iced::exit(),
+                "q" => self.update(Message::Quit),
                 "l" if m.shift() => self.update(Message::CopyLink),
                 "=" | "+" => self.update(Message::Zoom(1)),
                 "-" | "_" => self.update(Message::Zoom(-1)),
@@ -7142,6 +7179,7 @@ impl App {
                 Event::Window(window::Event::Opened { size, .. }) => Some(Message::Resized(size)),
                 Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
                 Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
+                Event::Window(window::Event::CloseRequested) => Some(Message::Quit),
                 Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
                 Event::Keyboard(keyboard::Event::KeyReleased { key: keyboard::Key::Named(keyboard::key::Named::Tab), .. }) => Some(Message::TabKey(false)),
                 Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),

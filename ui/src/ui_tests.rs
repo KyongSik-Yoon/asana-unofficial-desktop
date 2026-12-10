@@ -3071,6 +3071,45 @@ fn flush_draft_failure_restores_dirty_and_orig() {
     assert!(!app.draft.as_ref().unwrap().save_failed);
 }
 
+/// 고친 글이 저장되기 전에 끄면(Ctrl+Q·창 닫기·트레이 종료) 먼저 저장을 보내고, 그 결과를 받은 뒤에 끈다.
+#[test]
+fn quit_sends_an_unsaved_edit_first_and_waits_for_the_result() {
+    let open_and_edit = || {
+        let mut app = fixture();
+        let _ = app.update(Message::OpenTask("t1".into()));
+        let _ = app.update(Message::TaskLoaded("t1".into(), Ok(crate::ipc::TaskDetail { row: row("t1", "Write spec"), ..Default::default() })));
+        let _ = app.update(Message::TitleEdited("Write updated spec".into()));
+        app
+    };
+    // 고친 것이 없으면 바로 끈다
+    let mut app = fixture();
+    assert!(app.quit_requested().0);
+
+    // 고친 것이 있으면 저장을 보내고 기다린다
+    let mut app = open_and_edit();
+    let (now, wait) = app.quit_requested();
+    assert!(!now && wait.units() > 0, "an unsaved edit must be sent before quitting");
+    assert!(app.draft.as_ref().is_some_and(|d| d.saving_title.as_deref() == Some("Write spec")), "the save went out");
+    // 저장됐다 → 끈다
+    let _ = app.update(Message::Patched("t1".into(), Ok(crate::ipc::TaskDetail { row: row("t1", "Write updated spec"), ..Default::default() })));
+    assert!(app.quit_after_save(), "saved: quit now");
+
+    // 기다리는 중에 한 번 더 끄면 기다리지 않고 끈다
+    let mut app = open_and_edit();
+    assert!(!app.quit_requested().0);
+    assert!(app.quit_requested().0, "a second quit request must never be blocked");
+
+    // 저장 실패 → 끄지 않고 남는다(고친 글과 오류가 그대로). 그 상태에서 다시 끄면 끈다.
+    let mut app = open_and_edit();
+    assert!(!app.quit_requested().0);
+    let _ = app.update(Message::Patched("t1".into(), Err("upstream timeout (504)".into())));
+    assert!(!app.quit_after_save(), "a failed save must not be thrown away silently");
+    let d = app.draft.as_ref().unwrap();
+    assert!(d.title_dirty && d.title == "Write updated spec");
+    assert!(app.toast.as_deref().is_some_and(|s| s.contains("504")));
+    assert!(app.quit_requested().0, "after seeing the error, quitting again exits");
+}
+
 #[test]
 fn error_toast_dismiss_and_refresh_clears_error() {
     let mut app = fixture();

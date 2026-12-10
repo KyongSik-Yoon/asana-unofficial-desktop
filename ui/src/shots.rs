@@ -8,6 +8,8 @@
 //! - ASANA_UI_SCENARIO=menus: 섹션 머리글 ⋯ 메뉴·열 머리글 ▾ 메뉴·섹션 이름 바꾸기 입력 캡처(서버에 쓰지 않음).
 //! - ASANA_UI_SCENARIO=pane ASANA_UI_WATCH_TASK=<gid>: 그 작업 패널, ⋯ 메뉴, 하위 작업 입력, 댓글 도구 줄·메뉴(첫 댓글은 화면에서만 고정) 캡처(서버에 쓰지 않음).
 //! - ASANA_UI_SCENARIO=rich ASANA_UI_WATCH_TASK=<gid>: 서식 있는 설명 끝에 글을 덧붙여 저장(실제 계정에 쓴다 — 테스트 작업만).
+//! - ASANA_UI_SCENARIO=quit ASANA_UI_WATCH_TASK=<gid>: 그 작업 제목 끝에 " (끄기 전 수정)" 을 붙이고 저장되기 전에 끈다(`Message::Quit`).
+//!   끄기 전에 저장이 나가는지 확인용 — 끝난 뒤 데몬에서 그 제목을 읽어 본다(쓴다 — 데모·테스트 작업만). `q2-not-reached` 캡처가 생기면 꺼지지 않은 것.
 //! - ASANA_UI_SCENARIO=proj ASANA_UI_PROJECT=<gid>: 프로젝트 목록·보드·열 메뉴·카드 hover·제목 메뉴 캡처(서버에 쓰지 않음).
 //! - ASANA_UI_SCENARIO=live [ASANA_UI_LIVE_TEXT=<"\n" 로 줄 나눈 글>]: 첫 작업 댓글 칸에 표시 문법을 입력만 해 실시간 서식 캡처(보내지 않음).
 //!   ASANA_UI_WATCH_TASK=<gid> 를 주면 그 작업을 열고 설명 편집기에도 같은 글을 넣어 찍은 뒤 지워 저장한다(실제 계정에 쓴다 — 테스트 작업만).
@@ -22,6 +24,7 @@ pub const KEYS_STEPS: &[&str] = &["k0-open", "k1-typed", "k2-ctrl-alt-1", "k3-ct
 pub const TOOLBAR_STEPS: &[&str] = &["t0-my-tasks", "t1-filter-panel", "t2-sort-menu", "t3-sort-dir", "t4-group-field", "t5-grouped-due", "t6-sorted-likes", "t7-options", "t8-columns", "t9-add-menu", "t10-new-cols", "t11-add-section", "t12-milestone", "t13-approval"];
 pub const MENUS_STEPS: &[&str] = &["m0-my-tasks", "m1-section-menu", "m2-column-menu", "m3-rename-section", "m4-liked-rows"];
 pub const PANE_STEPS: &[&str] = &["p0-open", "p1-more-menu", "p2-subtask-input", "p3-followers", "p4-projects", "p5-file-picker", "p6-comment-tools", "p7-comment-menu"];
+pub const QUIT_STEPS: &[&str] = &["p0-open", "q1-edit-quit", "q2-not-reached"];
 pub const INBOX_STEPS: &[&str] = &["i0-inbox", "i1-filter", "i2-compact"];
 pub const RICH_STEPS: &[&str] = &["r0-open", "r1-edited", "r2-reload"];
 pub const PROJ_STEPS: &[&str] = &["j0-list", "j1-board", "j2-column-menu", "j3-card-hover", "j4-header-menu", "j5-timeline"];
@@ -45,6 +48,7 @@ pub fn steps() -> &'static [&'static str] {
         Ok("toolbar") => TOOLBAR_STEPS,
         Ok("menus") => MENUS_STEPS,
         Ok("pane") => PANE_STEPS,
+        Ok("quit") => QUIT_STEPS,
         Ok("inbox") => INBOX_STEPS,
         Ok("rich") => RICH_STEPS,
         Ok("proj") => PROJ_STEPS,
@@ -366,6 +370,14 @@ pub fn run_step(app: &mut crate::App, i: usize) -> iced::Task<crate::Message> {
                 Some(g) => app.update(Message::OpenTask(g)),
                 None => Task::none(),
             }
+        }
+        "q1-edit-quit" => {
+            use iced::widget::text_editor::{Action, Edit, Motion};
+            let _ = app.update(Message::TitleAction(Action::Move(Motion::DocumentEnd)));
+            for ch in " (끄기 전 수정)".chars() {
+                let _ = app.update(Message::TitleAction(Action::Edit(Edit::Insert(ch))));
+            }
+            app.update(Message::Quit)
         }
         "w3-title" => {
             use iced::widget::text_editor::{Action, Edit, Motion};
