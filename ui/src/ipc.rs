@@ -2064,7 +2064,17 @@ mod tests {
         let sock = dir.join("d.sock");
         let _ = std::fs::remove_file(&sock);
         let listener = tokio::net::UnixListener::bind(&sock).unwrap();
-        let before = SOCKET.lock().unwrap().replace(sock.clone());
+        // 시험이 중간에 실패해도 소켓 경로를 되돌리고 임시 폴더를 지운다
+        struct Restore(Option<PathBuf>, PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if let Ok(mut g) = SOCKET.lock() {
+                    *g = self.0.take();
+                }
+                let _ = std::fs::remove_dir_all(&self.1);
+            }
+        }
+        let _restore = Restore(SOCKET.lock().unwrap().replace(sock.clone()), dir.clone());
         let server = tokio::spawn(async move {
             for gid in ["a", "b"] {
                 let (mut conn, _) = listener.accept().await.unwrap();
@@ -2084,9 +2094,7 @@ mod tests {
             let c = tokio::time::timeout(Duration::from_secs(5), stream.next()).await.expect("event in time").expect("stream alive");
             got.push(format!("{}:{}", c.resource, c.gid));
         }
-        *SOCKET.lock().unwrap() = before;
         server.abort();
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(got, ["task:a", "resync:", "task:b"]);
     }
 
