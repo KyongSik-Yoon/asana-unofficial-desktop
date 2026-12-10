@@ -126,6 +126,14 @@ func newFake(t *testing.T) (*fake, *httptest.Server) {
 		data(w, `{"gid":"t1"}`)
 	})
 	mux.HandleFunc("DELETE /tasks/t1", func(w http.ResponseWriter, r *http.Request) { data(w, `{}`) })
+	mux.HandleFunc("DELETE /tasks/gone", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(404)
+		io.WriteString(w, `{"errors":[{"message":"task: Unknown object: gone"}]}`)
+	})
+	mux.HandleFunc("DELETE /tasks/denied", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(403)
+		io.WriteString(w, `{"errors":[{"message":"Forbidden"}]}`)
+	})
 	mux.HandleFunc("POST /tasks", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -792,6 +800,22 @@ func TestPatchExtendedFields(t *testing.T) {
 	f.mu.Unlock()
 	if n != len(cases) {
 		t.Fatalf("invalid due_at reached upstream")
+	}
+}
+
+// 다른 곳에서 먼저 지운 작업을 지우면(상위 404) 성공으로 답한다 — 바라던 상태이고, 오류로 답하면 UI 가 없는 작업의 패널을 열어 둔다.
+// 권한 오류(403) 같은 다른 실패는 그대로 오류다.
+func TestDeleteTaskAlreadyGoneIsSuccess(t *testing.T) {
+	f, _, api := newTestServer(t)
+	code, b := doReq(t, "DELETE", api.URL+"/v1/tasks/gone", "")
+	if code != 200 || strings.TrimSpace(b) != `{"ok":true}` {
+		t.Fatalf("already-deleted task: %d %s", code, b)
+	}
+	if f.count("DELETE /tasks/gone") != 1 {
+		t.Fatalf("delete not sent upstream")
+	}
+	if code, b := doReq(t, "DELETE", api.URL+"/v1/tasks/denied", ""); code != 403 || !strings.Contains(b, "Forbidden") {
+		t.Fatalf("forbidden delete must stay an error: %d %s", code, b)
 	}
 }
 

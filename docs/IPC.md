@@ -100,7 +100,7 @@ Notification { gid, created_at, is_read, created_by: UserRef|null, story_resourc
 | GET /v1/tasks/{gid} | TaskDetail |
 | PATCH /v1/tasks/{gid} | body `{completed?, name?, notes?, due_on?, due_at?, start_on?, assignee?, liked?, resource_subtype?, approval_status?, html_notes?, custom_type_status_option?, custom_fields?}` (`due_on`/`start_on`: `YYYY-MM-DD` 또는 `""`; `custom_type_status_option`: 상태 옵션 gid 또는 `""`; `custom_fields`: `{field_gid: value}`) → TaskDetail |
 | POST /v1/tags | body `{workspace?, name, color?}` → `TagRef` (새 태그 생성, typeahead 캐시 무효화) |
-| DELETE /v1/tasks/{gid} | → `{ok:true}` (캐시 무효화) |
+| DELETE /v1/tasks/{gid} | → `{ok:true}` (캐시 무효화). 이미 없는 작업(상위 404)도 `{ok:true}` |
 | POST /v1/tasks | body `{workspace, name, section_gid?, project_gid?, assignee_me: bool, insert_after?, insert_before?, resource_subtype?, html_notes?}` → TaskRow (html_notes: 처음 설명 `<body>…</body>`, 아니면 400; resource_subtype: "default_task"\|"approval"\|"milestone", 그 밖은 400; insert_* 는 task gid, section_gid 필수·서로 배타, 위반 시 400; 생성 후 POST /sections/{section_gid}/addTask 로 위치 지정) |
 | POST /v1/sections | body `{project_gid, name, insert_before?, insert_after?}`(섹션 gid, 서로 배타) → Ref. 업스트림 `POST /projects/{project_gid}/sections`. 내 작업 목록 gid 도 프로젝트라 같이 쓴다. my-tasks/project 캐시 무효화 |
 | PATCH /v1/projects/{gid} | body `{color?, archived?, name?, notes?, due_on?, start_on?, owner?, icon?, privacy_setting?}`(color: none\|dark-*\|light-*; due_on/start_on: `YYYY-MM-DD` 또는 `""` 지움; privacy: public_to_workspace\|private_to_team\|private; 이름 빈 값·모르는 값·빈 body 는 400) → `{ok}`. 업스트림 `PUT /projects/{gid}`. 프로젝트·사이드바·팀·포트폴리오·typeahead 캐시 무효화 |

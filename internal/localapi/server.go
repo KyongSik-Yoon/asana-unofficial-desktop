@@ -2183,7 +2183,9 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	gid := r.PathValue("gid")
 	_, err := s.client().Do(r.Context(), http.MethodDelete, "/tasks/"+url.PathEscape(gid), nil, nil)
 	s.invalidateMutation(gid) // also on error: state is unknown
-	if err != nil {
+	// 이미 없는 작업(다른 곳에서 먼저 지움)을 지우려던 것이면 바라던 상태다 — 오류로 돌려주면 UI 가 없는 작업의 패널을 열어 둔 채 오류를 띄운다.
+	var ae *asana.Error
+	if err != nil && !(errors.As(err, &ae) && ae.Status == http.StatusNotFound) {
 		writeErr(w, err)
 		return
 	}
