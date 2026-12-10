@@ -109,6 +109,13 @@ pub(crate) fn avail_table_width(app: &App) -> f32 {
     (app.width - side - pane - 24.0).max(320.0)
 }
 
+/// 테스트용: (이름 칸 폭, 고정 폭 배치인가, 가로 스크롤 테이블 폭).
+#[cfg(test)]
+pub fn layout_probe(app: &App, list: &TaskList, kind: Kind) -> (f32, bool, Option<f32>) {
+    let l = table_layout(app, list, kind);
+    (l.name_w, matches!(l.name_len, Length::Fixed(_)), l.scroll_table_w)
+}
+
 struct TableLayout<'a> {
     cols: Vec<(Col, f32)>,
     cfs: Vec<(&'a CustomField, f32)>,
@@ -133,9 +140,13 @@ fn table_layout<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> TableLayout
         + PLUS_COL
         + trail;
     let avail = avail_table_width(app);
-    let auto_name_w = (avail - fixed_others).max(NAME_MIN);
-    let has_custom_w = opts.name_width.is_some() || !opts.col_widths.is_empty() || !opts.cf_widths.is_empty();
-    let use_fixed = opts.name_width.is_some() || (has_custom_w && NAME_MIN + fixed_others > avail);
+    // 이름 칸 최소 폭조차 안 나오면(기본 크기 창에서 상세 패널을 연 경우 등) 고정 폭 + 가로 스크롤로 간다.
+    // 채움(Fill) 그대로 두면 이름 칸이 0 으로 접혀 작업 이름이 통째로 사라진다.
+    // 이때 이름 칸은 최소 폭으로 둔다: 자리가 딱 맞는 경계(이름 = NAME_MIN)와 이어져 창 폭을 줄일 때 칸이 튀지 않는다.
+    // (웹이 이 상황에서 어떻게 그리는지는 실측하지 못했다.)
+    let has_room = NAME_MIN + fixed_others <= avail;
+    let auto_name_w = if has_room { avail - fixed_others } else { NAME_MIN };
+    let use_fixed = opts.name_width.is_some() || !has_room;
     let name_w = opts.name_width.map(|w| w.clamp(NAME_MIN, NAME_MAX)).unwrap_or(auto_name_w);
     let total_w = name_w + fixed_others;
     let extra_right = if use_fixed { (avail - total_w).max(0.0) } else { 0.0 };

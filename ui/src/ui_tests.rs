@@ -412,6 +412,10 @@ fn expand_subtasks_shows_rows_and_add_subtask() {
 #[test]
 fn ctrl_click_multi_select_and_bulk_actions() {
     let mut app = fixture();
+    // 창 폭을 시뮬레이터(1600)와 맞추고 패널을 최소 폭으로 둔다: 패널이 열려도 공개 범위 칸이 화면 안에 있다
+    // (자리가 모자라면 그 칸은 가로 스크롤 밖으로 나간다 — narrow_list_keeps_name_column_and_scrolls_sideways).
+    app.width = 1600.0;
+    app.local.pane_w = Some(shell::PANE_MIN);
     let _ = app.update(Message::RowClick("t1".into())); // 일반 클릭: 패널 열림
     assert_eq!(app.tab().pane.as_deref(), Some("t1"));
     app.mods = keyboard::Modifiers::CTRL;
@@ -4067,4 +4071,39 @@ fn idle_work_invariant_no_unfiltered_listen_or_extra_timers() {
     assert!(listens.is_empty(), "unfiltered event::listen( is not allowed (use event::listen_with): {listens:?}");
     assert_eq!(timers.len(), 1, "only the dirty-draft save timer may use time::every: {timers:?}");
     assert!(timers[0].0 == "main.rs" && timers[0].1.contains("Message::FlushDraft"), "unexpected timer: {timers:?}");
+}
+
+/// 기본 크기 창(1280)에서 상세 패널을 열면 목록 폭이 열 합계보다 좁아진다.
+/// 이름 칸이 0 으로 접혀 작업 이름이 사라지면 안 되고(고정 폭), 나머지 열은 가로 스크롤로 넘어가야 한다.
+#[test]
+fn narrow_list_keeps_name_column_and_scrolls_sideways() {
+    let mut app = fixture();
+    app.width = 1280.0;
+    let list = app.my_tasks.clone().unwrap();
+    // 패널이 닫혀 있으면 자리가 넉넉하다: 이름 칸이 남는 폭을 채우고 가로 스크롤은 없다
+    let (name_w, fixed, scroll_w) = list::layout_probe(&app, &list, list::Kind::MyTasks);
+    assert!(!fixed && scroll_w.is_none(), "wide list: name fills, no sideways scroll");
+    assert!(name_w >= list::NAME_MIN);
+
+    let _ = app.update(Message::RowClick("t2".into()));
+    assert_eq!(app.tab().pane.as_deref(), Some("t2"));
+    let (name_w, fixed, scroll_w) = list::layout_probe(&app, &list, list::Kind::MyTasks);
+    assert!(fixed, "narrow list: the name column must get a fixed width instead of collapsing to zero");
+    assert!(name_w >= list::NAME_MIN, "name column width {name_w}");
+    assert!(scroll_w.is_some_and(|w| w > name_w), "the other columns scroll sideways: {scroll_w:?}");
+
+    // 창 폭을 1px 씩 줄여 가도 이름 칸 폭은 튀지 않는다(채움 → 고정 폭으로 넘어가는 경계 포함)
+    let mut prev: Option<f32> = None;
+    let mut switched = false;
+    for w in (1100..=2400).rev() {
+        app.width = w as f32;
+        let (name_w, fixed, _) = list::layout_probe(&app, &list, list::Kind::MyTasks);
+        assert!(name_w >= list::NAME_MIN - 0.01, "width {w}: name column {name_w}");
+        if let Some(p) = prev {
+            assert!((p - name_w).abs() <= 1.01, "width {w}: name column jumped {p} -> {name_w}");
+        }
+        switched |= fixed;
+        prev = Some(name_w);
+    }
+    assert!(switched, "the sweep must cross the fill -> fixed switch point");
 }
