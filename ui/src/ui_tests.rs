@@ -4166,6 +4166,19 @@ fn due_cell_wraps_long_ranges_like_the_web_and_ellipsizes_only_when_narrow() {
     assert!(ui.find(cut.as_str()).is_ok(), "the ellipsized second line {cut:?} must be drawn");
 }
 
+/// 실시간 연결이 다시 붙으면(`resync`) 지금 보이는 화면·수신함·열린 작업을 다시 읽는다. 모르는 알림은 아무것도 하지 않는다.
+#[test]
+fn resync_after_reconnect_reloads_what_is_on_screen() {
+    let mut app = fixture();
+    let unknown = app.update(Message::Changed(crate::ipc::Changed { resource: "something-new".into(), gid: String::new() }));
+    assert_eq!(unknown.units(), 0, "unknown change kinds are ignored");
+    let page_only = app.update(Message::Changed(crate::ipc::Changed { resource: crate::ipc::RESYNC.into(), gid: String::new() }));
+    assert!(page_only.units() >= 2, "resync reloads the page and the inbox badge: {}", page_only.units());
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let with_pane = app.update(Message::Changed(crate::ipc::Changed { resource: crate::ipc::RESYNC.into(), gid: String::new() }));
+    assert!(with_pane.units() > page_only.units(), "resync also reloads the open task: {} vs {}", with_pane.units(), page_only.units());
+}
+
 #[test]
 fn name_budget_leaves_room_for_counts_and_assignee_at_min_width() {
     let w = list::NAME_MIN;

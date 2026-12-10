@@ -1761,23 +1761,46 @@ async fn forward_sse_lines(pending: &mut String, event: &mut String, tx: &mut ic
     true
 }
 
+/// 실시간 연결이 끊겼다 다시 붙었을 때 UI 에 보내는 알림의 `resource`. 끊긴 동안의 변경 알림은 받지 못했으니
+/// (데몬이 새로 떴다면 무엇이 바뀌었는지 데몬도 모른다) UI 가 보이는 화면을 다시 읽는다.
+pub const RESYNC: &str = "resync";
+
+/// 이만큼 붙어 있던 연결이 끊기면 다음 재연결은 3초부터 다시 센다. 붙자마자 끊기는 상태(데몬이 계속 죽는 중)에서는
+/// 간격을 계속 늘려, 재연결마다 하는 다시 읽기가 30초에 한 번을 넘지 않게 한다.
+const SSE_STABLE: Duration = Duration::from_secs(10);
+
+/// 연결이 끊긴 뒤 기다릴 시간(초). `lived` 는 방금 끊긴 연결이 살아 있던 시간(연결에 실패했으면 None).
+pub fn sse_backoff_after(cur_secs: u64, lived: Option<Duration>) -> u64 {
+    match lived {
+        Some(d) if d >= SSE_STABLE => 3,
+        _ => cur_secs,
+    }
+}
+
 #[allow(clippy::ptr_arg)] // Subscription::run_with 이 fn(&D) 를 요구한다(D = String)
-/// /v1/events SSE 구독. watch 는 "project:GID,task:GID" 형식. 끊기면 지수 백오프(3s→6s→12s→30s)로 재연결.
+/// /v1/events SSE 구독. watch 는 "project:GID,task:GID" 형식. 끊기면 지수 백오프(3s→6s→12s→30s)로 재연결하고,
+/// 다시 붙으면 `RESYNC` 를 한 번 보낸다.
 pub fn events(watch: &String) -> impl Stream<Item = Changed> + use<> {
     let watch = watch.clone();
     stream::channel(16, move |mut tx: iced::futures::channel::mpsc::Sender<Changed>| async move {
+        use iced::futures::SinkExt;
         let mut backoff = 3u64;
+        let mut connected_before = false;
         loop {
             let path = if watch.is_empty() {
                 "/v1/events".to_string()
             } else {
                 format!("/v1/events?watch={}", enc(&watch))
             };
+            let mut lived = None;
             if let Ok(mut resp) = send("GET", &path, None).await
                 && resp.status < 400
             {
-                // 스트림 연결에 성공하면 백오프를 3초로 초기화한다.
-                backoff = 3;
+                let since = std::time::Instant::now();
+                if connected_before && tx.send(Changed { resource: RESYNC.into(), gid: String::new() }).await.is_err() {
+                    return;
+                }
+                connected_before = true;
                 let mut pending = String::new();
                 let mut event = String::new();
                 loop {
@@ -1798,8 +1821,11 @@ pub fn events(watch: &String) -> impl Stream<Item = Changed> + use<> {
                         return;
                     }
                 }
+                lived = Some(since.elapsed());
             }
-            tokio::time::sleep(Duration::from_secs(backoff)).await;
+            backoff = sse_backoff_after(backoff, lived);
+            // 시험에서는 초 대신 10ms 단위로 기다린다(재연결 시험이 3초씩 걸리지 않게)
+            tokio::time::sleep(Duration::from_millis(backoff * if cfg!(test) { 10 } else { 1000 })).await;
             backoff = next_sse_backoff(backoff);
         }
     })
@@ -2026,6 +2052,51 @@ mod tests {
         let mut pending = "event: changed\ndata: {\"resource\":\"inbox\",\"gid\":\"\"}\n\n".to_string();
         let mut event = String::new();
         assert!(!block_on(forward_sse_lines(&mut pending, &mut event, &mut tx)));
+    }
+
+    /// 끊겼다 다시 붙으면 그 사이 변경을 놓쳤을 수 있으니 `resync` 를 한 번 보낸다. 처음 붙을 때는 보내지 않는다.
+    #[tokio::test]
+    async fn sse_reconnect_sends_one_resync_between_the_two_connections() {
+        use iced::futures::StreamExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = std::env::temp_dir().join(format!("asana-ui-sse-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let sock = dir.join("d.sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let before = SOCKET.lock().unwrap().replace(sock.clone());
+        let server = tokio::spawn(async move {
+            for gid in ["a", "b"] {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = conn.read(&mut buf).await;
+                let body = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: changed\ndata: {{\"resource\":\"task\",\"gid\":\"{gid}\"}}\n\n");
+                conn.write_all(body.as_bytes()).await.unwrap();
+                if gid == "b" {
+                    // 둘째 연결은 열어 둔다(시험이 끝날 때까지)
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            }
+        });
+        let mut stream = Box::pin(events(&String::new()));
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            let c = tokio::time::timeout(Duration::from_secs(5), stream.next()).await.expect("event in time").expect("stream alive");
+            got.push(format!("{}:{}", c.resource, c.gid));
+        }
+        *SOCKET.lock().unwrap() = before;
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got, ["task:a", "resync:", "task:b"]);
+    }
+
+    #[test]
+    fn sse_backoff_resets_only_after_a_connection_that_stayed_up() {
+        // 오래 붙어 있다 끊김 → 3초부터
+        assert_eq!(sse_backoff_after(30, Some(Duration::from_secs(60))), 3);
+        // 붙자마자 끊김(데몬이 계속 죽는 중)·연결 실패 → 간격을 이어서 늘린다
+        assert_eq!(sse_backoff_after(12, Some(Duration::from_millis(200))), 12);
+        assert_eq!(sse_backoff_after(12, None), 12);
     }
 
     #[test]

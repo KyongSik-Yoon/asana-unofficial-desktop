@@ -6526,6 +6526,23 @@ impl App {
                 self.counts.remove(&c.gid);
                 Task::batch([self.load_task(c.gid), self.load_page()])
             }
+            // 실시간 연결이 끊겼다 다시 붙었다(데몬 재시작 등): 그 사이의 변경 알림은 오지 않았으니
+            // 지금 보이는 것 — 현재 화면, 수신함 배지, 열린 작업 — 을 다시 읽는다.
+            ipc::RESYNC => {
+                let mut tasks = vec![self.load_page()];
+                if let Page::Project { gid, .. } = &self.tab().page {
+                    let g = gid.clone();
+                    self.project_overviews.remove(&g);
+                }
+                if !matches!(self.tab().page, Page::Inbox) {
+                    tasks.push(Task::perform(ipc::inbox(ws), Message::InboxLoaded));
+                }
+                if let Some(g) = self.tab().pane.clone() {
+                    self.counts.remove(&g);
+                    tasks.push(self.load_task(g));
+                }
+                Task::batch(tasks)
+            }
             _ => Task::none(),
         }
     }
