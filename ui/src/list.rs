@@ -80,6 +80,27 @@ fn chars_for(w: f32, reserved: f32, per_char: f32, min: usize, max: usize) -> us
     (((w - reserved) / per_char).floor().max(min as f32) as usize).min(max)
 }
 
+/// 이름 뒤 숫자 묶음(👍 · 💬 · ⧉ · 📎)의 폭. 한 개 = 숫자(12px, 자리당 약 7.3) + 2 + 아이콘 12, 사이 8. 0 인 것은 안 그린다.
+pub(crate) fn counts_width(nums: &[u32]) -> f32 {
+    let shown: Vec<f32> = nums.iter().filter(|n| **n > 0).map(|n| 14.0 + 7.3 * n.to_string().len() as f32).collect();
+    match shown.len() {
+        0 => 0.0,
+        n => shown.iter().sum::<f32>() + 8.0 * (n - 1) as f32,
+    }
+}
+
+/// 행 이름의 글자 예산. 이름 칸 = 72(들여쓰기·펼침·체크·간격) + 이름 + 8 + 숫자 묶음.
+/// 숫자가 하나쯤이면 예전처럼 120 을 비우고, 더 많으면 그만큼 이름을 더 줄인다
+/// (좁은 칸에서 댓글·첨부 숫자가 칸 밖으로 잘리지 않게). 바닥이 높으면 최소 폭 칸에서 넘친다.
+pub(crate) fn row_name_chars(name_w: f32, counts_w: f32) -> usize {
+    chars_for(name_w, (84.0 + counts_w).max(120.0), 7.5, 4, 200)
+}
+
+/// 하위 작업 이름의 글자 예산. 칸(이름 칸 + GUTTER) = 126(들여쓰기·체크·간격) + 이름 + 담당자 24 + 12.
+pub(crate) fn subtask_name_chars(name_w: f32) -> usize {
+    chars_for(name_w, 150.0, 7.5, 6, 180)
+}
+
 /// 보기 설정의 열(Options → Show/hide columns)과 실제 적용 너비
 fn columns(app: &App, kind: Kind) -> Vec<(Col, f32)> {
     let opts = app.view_opts();
@@ -878,7 +899,12 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
     ]
     .align_y(Alignment::Center);
     // 웹: 이름을 누르면 그 자리에서 편집, Enter 저장 + 아래 새 줄
-    let name_max = chars_for(layout.name_w, 120.0, 7.5, 10, 200);
+    let known = app.counts.get(&task.gid);
+    let subs = known.map(|c| c.open_subtasks).unwrap_or(task.num_subtasks);
+    let name_max = row_name_chars(
+        layout.name_w,
+        counts_width(&[task.num_likes, known.map_or(0, |c| c.comments), subs, known.map_or(0, |c| c.attachments)]),
+    );
     let name_el: Element<Message> = match renaming {
         Some(value) => text_input("", value)
             .id(RENAME_ID)
@@ -913,11 +939,9 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
     if task.num_likes > 0 {
         counts = counts.push(like_count(app, task));
     }
-    let known = app.counts.get(&task.gid);
     if let Some(c) = known.filter(|c| c.comments > 0) {
         counts = counts.push(count(app, c.comments, Icon::Comment2));
     }
-    let subs = known.map(|c| c.open_subtasks).unwrap_or(task.num_subtasks);
     if subs > 0 {
         counts = counts.push(count_tip(app, subs, Icon::Subtask, if ko { "하위 작업 보기" } else { "View subtasks" }));
     }
@@ -1191,7 +1215,7 @@ fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, layout: &TableLayout<'a>)
             .padding(Padding { left: 102.0, top: 8.0, bottom: 8.0, ..Padding::ZERO })
             .into();
     };
-    let sub_name_max = chars_for(layout.name_w, 150.0, 7.5, 10, 180);
+    let sub_name_max = subtask_name_chars(layout.name_w);
     // 웹(내 작업 기본 필터: 미완료)처럼 완료된 하위 작업은 숨긴다(이번 세션에 완료한 것은 남김)
     for st in d.subtasks.iter().filter(|s| !s.completed || app.session_completed.contains(&s.gid)) {
         let selected = app.tab().pane.as_deref() == Some(st.gid.as_str()) || app.tab().selected.as_deref() == Some(st.gid.as_str());

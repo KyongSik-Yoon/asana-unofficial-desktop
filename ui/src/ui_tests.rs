@@ -4107,3 +4107,29 @@ fn narrow_list_keeps_name_column_and_scrolls_sideways() {
     }
     assert!(switched, "the sweep must cross the fill -> fixed switch point");
 }
+
+/// 이름 칸이 최소 폭(NAME_MIN)일 때도 이름 뒤 숫자·하위 작업 담당자가 칸 안에 들어간다
+/// (글자당 7.5px 로 잡은 예산 기준. 예전에는 바닥 10자가 칸보다 넓어 댓글 아이콘·얼굴이 잘렸다).
+#[test]
+fn name_budget_leaves_room_for_counts_and_assignee_at_min_width() {
+    let w = list::NAME_MIN;
+    // 숫자 0~1개: 예전과 같은 예산(120 을 비움)
+    assert_eq!(list::counts_width(&[0, 0, 0, 0]), 0.0);
+    assert_eq!(list::row_name_chars(w, 0.0), 10);
+    assert_eq!(list::row_name_chars(w, list::counts_width(&[3, 0, 0, 0])), 10);
+    assert_eq!(list::row_name_chars(800.0, list::counts_width(&[3, 0, 0, 0])), 90);
+    // 숫자가 늘면 그만큼 이름을 줄여 72 + 이름 + 8 + 숫자가 칸을 넘지 않는다
+    for nums in [[2, 2, 0, 0], [2, 2, 3, 0], [12, 34, 5, 1]] {
+        let cw = list::counts_width(&nums);
+        let chars = list::row_name_chars(w, cw);
+        assert!(chars >= 4);
+        if chars > 4 {
+            assert!(72.0 + chars as f32 * 7.5 + 8.0 + cw <= w, "{nums:?}: {chars} chars + counts {cw} overflow {w}");
+        }
+    }
+    assert!(list::row_name_chars(w, list::counts_width(&[2, 2, 0, 0])) < 10, "two counts must shorten the name at min width");
+    // 하위 작업: 126 + 이름 + 담당자 24 + 12 가 (이름 칸 + 24) 안에
+    let sub = list::subtask_name_chars(w);
+    assert!(126.0 + sub as f32 * 7.5 + 24.0 + 12.0 <= w + 24.0, "subtask name {sub} chars overflow");
+    assert_eq!(list::subtask_name_chars(600.0), 60);
+}
