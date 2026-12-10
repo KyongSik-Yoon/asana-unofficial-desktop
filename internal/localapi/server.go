@@ -143,6 +143,7 @@ type Server struct {
 	sigEvery       time.Duration
 	heartbeat      time.Duration
 	pollGrace      time.Duration // grace window before cancelling poll on 0 SSE clients
+	pollLog        pollLogLimiter // keeps a sustained outage from logging one line per poll tick
 	dupTimeout     time.Duration // max wait for a duplicate-task job
 	projJobTimeout time.Duration // max wait for a project duplicate/template job
 	dupBackoff     time.Duration // first job poll interval (grows x1.5 up to dupBackoffMax)
