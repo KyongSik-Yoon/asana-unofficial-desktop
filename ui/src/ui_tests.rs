@@ -4018,3 +4018,24 @@ fn english_counts_use_singular_for_one() {
     let mut ui = sim(&app);
     assert!(ui.find("1 task completed").is_ok());
 }
+
+#[test]
+fn ellipsize_budgets_wide_glyphs_by_width_not_char_count() {
+    use crate::widgets::{ellipsize, fits};
+    // 라틴: 예전과 같다(예산 = 글자 수)
+    assert_eq!(ellipsize("abcdef", 6), "abcdef");
+    assert_eq!(ellipsize("abcdefg", 6), "abcde…");
+    // 한글은 한 글자가 라틴 1.7글자 폭: 예산 10 이면 5글자(8.5)까지 들어가고 6글자(10.2)는 줄인다
+    assert!(fits("가나다라마", 10));
+    assert!(!fits("가나다라마바", 10));
+    assert_eq!(ellipsize("가나다라마", 10), "가나다라마");
+    assert_eq!(ellipsize("가나다라마바사아자차", 10), "가나다라마…");
+    // 섞인 제목: 줄인 결과의 폭이 예산을 넘지 않는다
+    let out = ellipsize("[asana-desktop 테스트] 릴리즈 노트 작성 및 배포 일정 확인", 24);
+    assert!(out.ends_with('…'), "{out}");
+    assert!(fits(out.trim_end_matches('…'), 23), "{out}");
+    // 예산 0·1 에서도 패닉 없이 줄임표만
+    assert_eq!(ellipsize("가나다", 1), "…");
+    assert_eq!(ellipsize("가나다", 0), "…");
+    assert_eq!(ellipsize("", 0), "");
+}

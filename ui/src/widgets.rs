@@ -15,11 +15,41 @@ pub fn t<'a>(s: impl iced::widget::text::IntoFragment<'a>, (size, lh): (f32, f32
         .wrapping(iced::widget::text::Wrapping::None)
 }
 
+/// 글자 하나가 차지하는 폭(라틴 평균 글자 = 10). 한글은 IBM Plex Sans KR 에서 라틴 평균의 약 1.7배,
+/// 한자·가나·전각·이모지는 대체 글꼴에서 약 1.9배다(14px 실측: 한글 12.6px, 라틴 문장 평균 6.2~7.5px).
+fn char_units(c: char) -> usize {
+    match c as u32 {
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF => 17,
+        0x2E80..=0x312F | 0x3190..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1FAFF | 0x20000..=0x3FFFD => 19,
+        _ => 10,
+    }
+}
+
+fn text_units(s: &str) -> usize {
+    s.chars().map(char_units).sum()
+}
+
+/// `max_chars`(라틴 글자 수 기준 예산) 안에 다 들어가는가. 한글처럼 넓은 글자는 더 많이 차지한다.
+pub fn fits(s: &str, max_chars: usize) -> bool {
+    text_units(s) <= max_chars * 10
+}
+
+/// 예산을 넘으면 끝을 `…` 로 줄인다. 예산은 라틴 글자 수 기준이라 "가나다…" 는 같은 예산의 "abc…" 보다 글자 수가 적다
+/// (글자 수로만 자르면 한글 제목이 칸 밖으로 넘쳐 `…` 없이 잘린다).
 pub fn ellipsize(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
+    if fits(s, max_chars) {
         return s.to_string();
     }
-    let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    let budget = max_chars.saturating_sub(1) * 10;
+    let mut used = 0;
+    let mut out = String::new();
+    for c in s.chars() {
+        used += char_units(c);
+        if used > budget {
+            break;
+        }
+        out.push(c);
+    }
     out.push('…');
     out
 }
@@ -366,7 +396,7 @@ pub fn tip_if_truncated_delay<'a>(
     delay_ms: u64,
 ) -> Element<'a, Message> {
     let full = full.into();
-    if full.chars().count() > max_chars {
+    if !fits(&full, max_chars) {
         tip_delay(pal, content, full, pos, delay_ms)
     } else {
         content.into()
