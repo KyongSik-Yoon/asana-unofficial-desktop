@@ -61,6 +61,12 @@ const me = "u1"
 
 func ref(gid, name string) obj { return obj{"gid": gid, "name": name} }
 
+// projRef is a task membership's project: like the real daemon's `memberships.project.{gid,name,color,icon}`,
+// it carries the colour and icon so the task pane draws the project's swatch instead of a grey square.
+func projRef(gid string, p *project) obj {
+	return obj{"gid": gid, "name": p.name, "color": p.color, "icon": p.icon}
+}
+
 // New builds the demo data with dates relative to now.
 func New() *Server {
 	priorityOpts := []obj{
@@ -214,7 +220,7 @@ func New() *Server {
 		if x.proj != "" {
 			p := s.projects[x.proj]
 			task["projects"] = []obj{{"gid": x.proj, "name": p.name, "color": p.color, "icon": p.icon}}
-			task["memberships"] = []obj{{"project": ref(x.proj, p.name), "section": ref(x.sec, s.sectionName(x.proj, x.sec))}}
+			task["memberships"] = []obj{{"project": projRef(x.proj, p), "section": ref(x.sec, s.sectionName(x.proj, x.sec))}}
 		}
 		s.tasks[x.gid] = task
 		s.order = append(s.order, x.gid)
@@ -1025,7 +1031,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if !found {
-				ms = append(ms, obj{"project": ref(projGID, p.name), "section": ref(seg[1], secName)})
+				ms = append(ms, obj{"project": projRef(projGID, p), "section": ref(seg[1], secName)})
 			}
 			t["memberships"] = ms
 			ps, _ := t["projects"].([]obj)
@@ -1541,7 +1547,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					} else if secs := s.sections[pg]; len(secs) > 0 {
 						secObj = ref(secs[0][0], secs[0][1])
 					}
-					ms = append(ms, obj{"project": ref(pg, p.name), "section": secObj})
+					ms = append(ms, obj{"project": projRef(pg, p), "section": secObj})
 				}
 			}
 		}
@@ -1558,7 +1564,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					if secs := s.sections[pg]; len(secs) > 0 {
 						secObj = ref(secs[0][0], secs[0][1])
 					}
-					ms = append(ms, obj{"project": ref(pg, p.name), "section": secObj})
+					ms = append(ms, obj{"project": projRef(pg, p), "section": secObj})
 				}
 			}
 		}
@@ -1728,7 +1734,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if secs := s.sections[projGID]; len(secs) > 0 {
 				secObj = ref(secs[0][0], secs[0][1])
 			}
-			t["memberships"] = []obj{{"project": ref(projGID, p.name), "section": secObj}}
+			t["memberships"] = []obj{{"project": projRef(projGID, p), "section": secObj}}
 		}
 		s.tasks[newGID] = t
 		s.order = append(s.order, newGID)
@@ -2342,7 +2348,7 @@ func (s *Server) handleTaskRelation(w http.ResponseWriter, r *http.Request, task
 			}
 		}
 		if !foundMem {
-			ms = append(ms, obj{"project": ref(pg, p.name), "section": secObj})
+			ms = append(ms, obj{"project": projRef(pg, p), "section": secObj})
 		}
 		t["memberships"] = ms
 	case "removeProject":
