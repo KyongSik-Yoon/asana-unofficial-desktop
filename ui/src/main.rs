@@ -6528,18 +6528,20 @@ impl App {
             }
             // 실시간 연결이 끊겼다 다시 붙었다(데몬 재시작 등): 그 사이의 변경 알림은 오지 않았으니
             // 지금 보이는 것 — 현재 화면, 수신함 배지, 열린 작업 — 을 다시 읽는다.
+            // 데몬이 살아 있던 경우에도 끊긴 동안에는 폴러가 멈춰 캐시(15~30초)가 옛 값일 수 있어 캐시를 건너뛴다.
+            // 편집 중인 제목·설명은 TaskLoaded 가 건드리지 않는다.
             ipc::RESYNC => {
-                let mut tasks = vec![self.load_page()];
+                let mut tasks = vec![self.load_page_opt(true)];
                 if let Page::Project { gid, .. } = &self.tab().page {
                     let g = gid.clone();
                     self.project_overviews.remove(&g);
                 }
                 if !matches!(self.tab().page, Page::Inbox) {
-                    tasks.push(Task::perform(ipc::inbox(ws), Message::InboxLoaded));
+                    tasks.push(Task::perform(ipc::inbox_opt(ws, true), Message::InboxLoaded));
                 }
                 if let Some(g) = self.tab().pane.clone() {
                     self.counts.remove(&g);
-                    tasks.push(self.load_task(g));
+                    tasks.push(self.load_task_opt(g, true));
                 }
                 Task::batch(tasks)
             }
