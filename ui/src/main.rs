@@ -1186,7 +1186,11 @@ pub enum Message {
 
 impl App {
     fn new() -> (Self, Task<Message>) {
-        let local = if cfg!(test) || shots::dir().is_some() { localstore::Local::default() } else { localstore::load() };
+        let mut local = if cfg!(test) || shots::dir().is_some() { localstore::Local::default() } else { localstore::load() };
+        // 캡처 실행에서만: ASANA_UI_THEME=dark|light 로 테마를 고정한다(시스템 테마와 무관하게 두 테마를 모두 찍기 위함).
+        if !cfg!(test) && shots::dir().is_some() && let Ok(t) = std::env::var("ASANA_UI_THEME") {
+            local.theme_override = Some(t);
+        }
         let lang = match local.lang_override.as_deref() {
             Some("ko") => i18n::Lang::Ko,
             Some("en") => i18n::Lang::En,
@@ -5847,7 +5851,8 @@ impl App {
             Message::ShotTake(i) => {
                 if let Some(cmd) = shots::external_cmd() {
                     let name = format!("{:02}-{}", i, shots::steps()[i]);
-                    let _ = std::process::Command::new("sh").arg("-c").arg(format!("{cmd} {name}")).status();
+                    // 캡처 명령이 이 프로세스의 창만 고르도록 PID 를 넘긴다(같은 class 의 사용자 창을 건드리지 않게).
+                    let _ = std::process::Command::new("sh").arg("-c").arg(format!("{cmd} {name}")).env("ASANA_UI_PID", std::process::id().to_string()).status();
                     return self.update(Message::ShotRun(i + 1));
                 }
                 window::latest().and_then(window::screenshot).map(move |s| Message::ShotSaved(i, s))

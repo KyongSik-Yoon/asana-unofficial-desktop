@@ -19,11 +19,16 @@ Go 데몬(`asanad`: `cmd/`, `internal/`) + Rust iced UI(`asana-ui`: `ui/`). 계�
 - 데몬: `go vet ./... && go test -race ./...`
 - UI: `cd ui && cargo test && cargo clippy`
 - 화면 캡처(사용자 화면을 가리지 않음):
-  1. `hyprctl output create headless ASANATEST` → `hyprctl eval 'hl.monitor({ output = "ASANATEST", mode = "1920x1080@60", position = "auto", scale = 1 })'`
+  1. `hyprctl output create headless ASANATEST` → `hyprctl eval 'hl.monitor({ output = "ASANATEST", mode = "1920x1080@60", position = "12000x12000", scale = 1 })'`
+     (위치는 실제 모니터에서 떨어뜨린다 — `auto` 로 옆에 붙이면 마우스가 안 보이는 출력으로 넘어가 포커스가 따라가고, 사용자가 여는 창이 거기에 뜬다)
   2. `ASANA_UI_SHOT=<dir> asana-ui` 실행 후 창을 그 출력의 작업 공간으로 이동
      (`hyprctl dispatch 'hl.dsp.window.move({ workspace = "<id>", follow = false, window = "address:<addr>" })'`).
      숨김 special 작업 공간은 다시 그려지지 않아 캡처가 깨지므로 쓰지 않는다.
+     옮길 창은 class 가 아니라 **띄운 프로세스의 PID** 로 고른다(`scripts/verify/scenario.sh`) — class 로 고르면 사용자가 쓰던 앱 창이 옮겨진다.
   3. `<dir>/*.rgba` → `magick -size WxH -depth 8 rgba:f out.png`. 끝나면 `hyprctl output remove ASANATEST`.
+  - 다크·라이트를 모두 찍으려면 `ASANA_UI_THEME=dark|light`(캡처 실행에서만 듣는다). 화면이 잠겨 있으면 grim 은 잠금 화면을 찍으므로 iced 자체 캡처만 쓴다.
+  - 글자 수로 줄이는 말줄임(`widgets::ellipsize`)은 한글 폭이 라틴의 약 1.7배라 한국어 제목에서 먼저 깨진다. 데모는 영어뿐이니
+    목록·달력을 고치면 데모 작업 이름을 긴 한국어로 바꿔(`PATCH /v1/tasks/{gid}`) 한 번 더 찍는다.
 - iced `window::screenshot` 은 text_editor 내용(태스크 제목·설명)을 찍지 못한다. 그 화면은 `ASANA_UI_SHOT_CMD` 로 grim 을 써서
   헤드리스 출력에서 창 영역만 찍는다(`hyprctl clients -j` 의 at/size). 헤드리스 출력은 배율이 2로 돌아가곤 하므로 캡처 전에 매번 scale=1 로 맞춘다.
 - 웹 비교: 전용 프로필 Chrome 을 `--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1` 로 띄워 CDP 로 뷰포트 1896×990 고정,
