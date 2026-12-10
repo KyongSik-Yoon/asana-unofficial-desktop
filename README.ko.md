@@ -71,6 +71,7 @@ asanad doctor                 # 토큰·API·소켓 점검
 ```
 
 런처에서 **Asana Unofficial** 을 열거나 `asana-ui` 를 실행합니다. 데몬이 없으면 앱이 직접 띄웁니다.
+데몬 로그는 서비스로 돌 때 `journalctl --user -u asanad`, 앱이 직접 띄웠을 때 `~/.local/state/asana-desktop/asanad.log` 에 남습니다(토큰은 로그에 쓰지 않습니다).
 
 ### 로그인
 

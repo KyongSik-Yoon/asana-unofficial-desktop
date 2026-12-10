@@ -73,6 +73,7 @@ asanad doctor                 # checks the token, the API and the socket
 ```
 
 Then start **Asana Unofficial** from your launcher, or run `asana-ui`. The app starts the daemon itself if it isn't running.
+Daemon logs go to `journalctl --user -u asanad` when it runs as a service, and to `~/.local/state/asana-desktop/asanad.log` when the app started it (tokens are never logged).
 
 ### Sign in
 

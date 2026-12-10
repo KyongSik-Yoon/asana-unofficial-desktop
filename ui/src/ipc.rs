@@ -891,13 +891,45 @@ pub fn spawn_daemon() -> bool {
         .and_then(|p| p.parent().map(|d| d.join("asanad")))
         .filter(|p| p.exists());
     let bin = sibling.unwrap_or_else(|| PathBuf::from("asanad"));
+    // 데몬은 오류(업스트림 5xx·폴링 실패·패닉)를 stderr 에 쓴다. 버리면 "왜 안 되지"를 추적할 길이 없다.
+    let log = daemon_log_path(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
+        .and_then(|p| open_daemon_log(&p).ok())
+        .map(std::process::Stdio::from)
+        .unwrap_or_else(std::process::Stdio::null);
     std::process::Command::new(bin)
         .arg("serve")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(log)
         .spawn()
         .is_ok()
+}
+
+/// UI 가 직접 띄운 데몬의 로그 파일: `$XDG_STATE_HOME/asana-desktop/asanad.log`(기본 `~/.local/state`).
+/// systemd 서비스로 도는 데몬은 저널(`journalctl --user -u asanad`)에 남으므로 이 파일을 쓰지 않는다.
+pub fn daemon_log_path(state_home: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let base = state_home
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".local").join("state")))?;
+    Some(base.join("asana-desktop").join("asanad.log"))
+}
+
+const DAEMON_LOG_MAX: u64 = 1 << 20;
+
+/// 로그 파일을 이어 쓰기로 연다. 사용자 전용(디렉터리 0700, 파일 0600)이고, 1MiB 를 넘으면 `.old` 로 넘기고 새로 쓴다.
+pub fn open_daemon_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    if let Some(dir) = path.parent() {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > DAEMON_LOG_MAX) {
+        let _ = std::fs::rename(path, path.with_extension("log.old"));
+    }
+    let f = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path)?;
+    // 예전에 다른 권한으로 만들어진 파일도 사용자 전용으로 맞춘다
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(f)
 }
 
 async fn connect() -> Result<UnixStream, String> {
@@ -1841,6 +1873,34 @@ mod tests {
         assert_eq!(decode_attachment_header("%ED%95%9C%EA%B8%80%20%EB%AC%B8%EC%84%9C.pdf"), "한글 문서.pdf");
         assert_eq!(decode_attachment_header("100%done.txt"), "100%done.txt");
         assert_eq!(decode_attachment_header("%FF%FEinvalid"), "%FF%FEinvalid");
+    }
+
+    #[test]
+    fn daemon_log_is_private_appends_and_rotates() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(daemon_log_path(Some("/s".into()), Some("/h".into())), Some(PathBuf::from("/s/asana-desktop/asanad.log")));
+        assert_eq!(daemon_log_path(Some("".into()), Some("/h".into())), Some(PathBuf::from("/h/.local/state/asana-desktop/asanad.log")));
+        assert_eq!(daemon_log_path(None, None), None);
+
+        let root = std::env::temp_dir().join(format!("asana-daemon-log-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let path = daemon_log_path(Some(root.clone().into_os_string()), None).unwrap();
+        let mut f = open_daemon_log(&path).unwrap();
+        writeln!(f, "first").unwrap();
+        drop(f);
+        let mut f = open_daemon_log(&path).unwrap();
+        writeln!(f, "second").unwrap();
+        drop(f);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first\nsecond\n", "append, not truncate");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        // 1MiB 를 넘으면 .old 로 넘기고 새 파일로 시작한다
+        std::fs::write(&path, vec![b'x'; (DAEMON_LOG_MAX + 1) as usize]).unwrap();
+        drop(open_daemon_log(&path).unwrap());
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        assert_eq!(std::fs::metadata(path.with_extension("log.old")).unwrap().len(), DAEMON_LOG_MAX + 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// 데몬은 이벤트를 한꺼번에 여러 개 보낼 수 있다(클라이언트당 32개 버퍼). UI 채널(16)보다 많이 와도
