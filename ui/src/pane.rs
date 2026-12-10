@@ -644,7 +644,7 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
         move |_: &iced::Theme, status: button::Status| button::Style {
             background: Some(Background::Color(match (active_bg, status) {
                 (Some(c), _) => c,
-                (None, button::Status::Hovered) => pal.btn2_hover,
+                (None, button::Status::Hovered) => pal.bg_medium,
                 _ => pal.btn2_bg,
             })),
             text_color: pal.text,

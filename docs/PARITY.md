@@ -201,7 +201,9 @@ UI 버튼을 눌러 보는 클릭 검증은 아직 하지 않았다(캡처 순�
 
 웹은 `prefers-color-scheme: dark` 규칙 안에 다크 값을 둔다(계정 설정을 바꾸지 않고 스타일시트에서 읽음). `ui/src/theme.rs` `Palette::DARK` 의 47개 토큰과 값만 대조했다(화면별로 어느 토큰을 쓰는지는 대조하지 않음).
 
-- **같음**: 43개.
-- **달라서 고친 것**: `--color-button-creation-background` 웹 `#ff584a`(앱은 흰색이었다), `--color-button-creation-icon` 웹 `#f3f3f3`(앱 `#1e1e1e`), `--color-shadow-large` 웹 `#00000042`(앱은 0.5).
+- **같음**: 43개. 프로젝트·태그 색 표(`CUSTOM_COLORS`) 16색 × (아이콘 바탕, 칩 바탕·글자 라이트/다크) 80개 값도 모두 같다.
+- **달라서 고친 것**: `--color-button-creation-background` 웹 `#ff584a`(앱은 흰색이었다), `--color-button-creation-icon` 웹 `#f3f3f3`(앱 `#1e1e1e`), `--color-shadow-large` 웹 `#00000042`(앱은 0.5), `--color-button-background-secondary-hover` 웹 `#1e1e1e`(앱 `#262626`).
+- **보조 버튼 호버**: 웹은 라이트에서 바탕 `#f3f3f3` + 테두리 `#c6c6c6`, 다크에서 바탕 그대로 + 테두리 `#505050`(`--color-button-border-secondary-hover`). 앱 `secondary_style` 이 같은 값을 쓴다.
+- **만들기 버튼 호버**(버튼에 걸린 규칙에서 읽음): 바탕 `--color-navigation-background-strong`(라이트 `#eaeaea`, 다크 `#333`), 테두리 `--color-navigation-border-hover`(라이트 `#aaa`, 다크 `#505050`). 앱도 같게 고쳤다. 호버 화면은 찍지 못해 눈으로 대조하지는 못했다.
 - **일부러 다르게 둔 것**: `--color-selected-text` 웹 `#6ca0f8`, 앱 `#8ab4f8`(대비 AAA 를 맞추려는 선택).
-- **그대로 둔 것**: `--color-button-background-secondary-hover` 웹 `#1e1e1e`(평소 배경과 같다). 앱은 `#262626` 으로 호버를 보여 준다 — 웹이 호버를 무엇으로 보여 주는지 재지 못했다.
+- **못 잰 것**: 도움말 `?` 버튼·검색 "브라우저로 열기"·패널 상태 칩의 호버 바탕(예전 색 그대로 둠).

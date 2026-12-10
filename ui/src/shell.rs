@@ -438,12 +438,20 @@ fn topbar(app: &App) -> Element<'_, Message> {
     .height(Length::Fixed(32.0))
     .padding(Padding { top: 0.0, bottom: 0.0, left: 6.0, right: 12.0 })
     .style(move |_, status| iced::widget::button::Style {
+        // 웹 실측(2026-12-10, 버튼에 걸린 규칙): 올리면 바탕 navigation-background-strong, 테두리 navigation-border-hover
         background: Some(Background::Color(match status {
-            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed => pal.btn2_hover,
+            iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed => pal.nav_bg_strong,
             _ => pal.omni_bg,
         })),
         text_color: pal.nav_text,
-        border: Border { radius: 16.0.into(), width: 1.0, color: pal.nav_border_strong },
+        border: Border {
+            radius: 16.0.into(),
+            width: 1.0,
+            color: match status {
+                iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed => pal.nav_border_hover,
+                _ => pal.nav_border_strong,
+            },
+        },
         shadow: Shadow::default(),
         snap: true,
     });
@@ -494,7 +502,7 @@ fn topbar(app: &App) -> Element<'_, Message> {
         .width(Length::Fixed(28.0))
         .height(Length::Fixed(28.0))
         .style(move |_, status| iced::widget::button::Style {
-            background: Some(Background::Color(if matches!(status, iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed) { pal.btn2_hover } else { pal.omni_bg })),
+            background: Some(Background::Color(if matches!(status, iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed) { pal.bg_medium } else { pal.omni_bg })),
             text_color: pal.nav_icon,
             border: Border { radius: 14.0.into(), width: 1.0, color: pal.nav_border_strong },
             shadow: Shadow::default(),
