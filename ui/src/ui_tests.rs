@@ -2,7 +2,7 @@
 //! 규칙 출처: docs/INTERACTION.md, docs/SHORTCUTS.md
 
 use crate::ipc::{Me, Ref, TaskDetail, TaskList, TaskRow};
-use crate::{App, Conn, Message, Page, list, pane, shell};
+use crate::{App, Conn, Leave, Message, Page, list, pane, shell};
 use iced::keyboard::{self, Key, key::Named};
 use iced_test::simulator::Simulator;
 
@@ -3095,7 +3095,7 @@ fn start_screen_failure_says_what_to_do_instead_of_only_the_raw_error() {
     assert!(KO.daemon_unreachable.contains("asanad") && EN.daemon_unreachable.contains("asanad"));
 }
 
-/// 고친 글이 저장되기 전에 끄면(Ctrl+Q·창 닫기·트레이 종료) 먼저 저장을 보내고, 그 결과를 받은 뒤에 끈다.
+/// 고친 글이 저장되기 전에 끄면(Ctrl+Q·트레이 종료, 트레이가 없을 때의 창 닫기) 먼저 저장을 보내고, 그 결과를 받은 뒤에 끈다.
 #[test]
 fn quit_sends_an_unsaved_edit_first_and_waits_for_the_result() {
     let open_and_edit = || {
@@ -3107,31 +3107,188 @@ fn quit_sends_an_unsaved_edit_first_and_waits_for_the_result() {
     };
     // 고친 것이 없으면 바로 끈다
     let mut app = fixture();
-    assert!(app.quit_requested().0);
+    assert!(app.leave_requested(Leave::Quit).0);
 
     // 고친 것이 있으면 저장을 보내고 기다린다
     let mut app = open_and_edit();
-    let (now, wait) = app.quit_requested();
+    let (now, wait) = app.leave_requested(Leave::Quit);
     assert!(!now && wait.units() > 0, "an unsaved edit must be sent before quitting");
     assert!(app.draft.as_ref().is_some_and(|d| d.saving_title.as_deref() == Some("Write spec")), "the save went out");
     // 저장됐다 → 끈다
     let _ = app.update(Message::Patched("t1".into(), Ok(crate::ipc::TaskDetail { row: row("t1", "Write updated spec"), ..Default::default() })));
-    assert!(app.quit_after_save(), "saved: quit now");
+    assert!(app.leave_after_save(Leave::Quit), "saved: quit now");
 
     // 기다리는 중에 한 번 더 끄면 기다리지 않고 끈다
     let mut app = open_and_edit();
-    assert!(!app.quit_requested().0);
-    assert!(app.quit_requested().0, "a second quit request must never be blocked");
+    assert!(!app.leave_requested(Leave::Quit).0);
+    assert!(app.leave_requested(Leave::Quit).0, "a second quit request must never be blocked");
 
     // 저장 실패 → 끄지 않고 남는다(고친 글과 오류가 그대로). 그 상태에서 다시 끄면 끈다.
     let mut app = open_and_edit();
-    assert!(!app.quit_requested().0);
+    assert!(!app.leave_requested(Leave::Quit).0);
     let _ = app.update(Message::Patched("t1".into(), Err("upstream timeout (504)".into())));
-    assert!(!app.quit_after_save(), "a failed save must not be thrown away silently");
+    assert!(!app.leave_after_save(Leave::Quit), "a failed save must not be thrown away silently");
     let d = app.draft.as_ref().unwrap();
     assert!(d.title_dirty && d.title == "Write updated spec");
     assert!(app.toast.as_deref().is_some_and(|s| s.contains("504")));
-    assert!(app.quit_requested().0, "after seeing the error, quitting again exits");
+    assert!(app.leave_requested(Leave::Quit).0, "after seeing the error, quitting again exits");
+}
+
+/// 창 닫기(닫기 버튼·Ctrl+Shift+W)는 트레이 아이콘이 떠 있을 때만 "트레이로 숨기"다. 숨으면 창만 없어지고 앱은 남는다.
+/// 트레이가 없거나(다시 열 길이 없다) 연결 전 화면이면 지금처럼 끈다. Ctrl+Q·트레이 종료는 언제나 끈다.
+#[test]
+fn closing_the_window_hides_to_the_tray_only_when_the_tray_is_there() {
+    // 트레이 없음 → 숨지 않는다(끄기 길로 간다 — 창 상태는 그대로)
+    let mut app = fixture();
+    assert!(app.window.is_some() && !app.hides_on_close());
+    let _ = app.update(Message::CloseWindow);
+    assert!(app.window.is_some(), "without a tray, closing must quit, not leave a windowless app behind");
+
+    // 트레이 있음 → 창만 닫는다
+    let mut app = fixture();
+    app.tray_online = true;
+    assert!(app.hides_on_close());
+    let _ = app.update(Message::CloseWindow);
+    assert!(app.window.is_none(), "with a tray, closing hides the window");
+
+    // 연결 전 화면(시작 실패·토큰 입력)은 뒤에 남길 것이 없다 → 끈다
+    for conn in [Conn::Connecting, Conn::NoToken, Conn::Failed("daemon socket: connection refused".into())] {
+        let mut app = fixture();
+        app.tray_online = true;
+        app.conn = conn;
+        assert!(!app.hides_on_close());
+        let _ = app.update(Message::CloseWindow);
+        assert!(app.window.is_some());
+    }
+
+    // 바가 사라지면(트레이 오프라인) 숨지 않고, 돌아오면 다시 숨는다
+    let mut app = fixture();
+    app.tray_online = true;
+    let _ = app.update(Message::Tray(crate::tray::Event::Offline));
+    assert!(!app.hides_on_close());
+    let _ = app.update(Message::Tray(crate::tray::Event::Online));
+    assert!(app.hides_on_close());
+}
+
+/// 키: Ctrl+Q 는 끄기(숨지 않는다), Ctrl+Shift+W 는 창 닫기(트레이가 있으면 숨기).
+#[test]
+fn ctrl_q_quits_and_ctrl_shift_w_closes_the_window() {
+    let mut app = fixture();
+    app.tray_online = true;
+    key(&mut app, Key::Character("q".into()), keyboard::Modifiers::CTRL);
+    assert!(app.window.is_some(), "Ctrl+Q quits; it must not turn into hiding");
+    key(&mut app, Key::Character("W".into()), keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT);
+    assert!(app.window.is_none(), "Ctrl+Shift+W closes the window to the tray");
+}
+
+/// 숨어 있던 앱은 트레이 메뉴·알림 누르기·앱 다시 실행 어느 길로든 창을 다시 연다. 트레이 "종료"는 창을 열지 않는다.
+#[test]
+fn a_hidden_app_reopens_its_window_from_every_way_back_in() {
+    let hidden = || {
+        let mut app = fixture();
+        app.tray_online = true;
+        let _ = app.update(Message::CloseWindow);
+        assert!(app.window.is_none());
+        app
+    };
+    let mut app = hidden();
+    let _ = app.update(Message::Tray(crate::tray::Event::Open));
+    assert!(app.window.is_some(), "tray: open window");
+
+    let mut app = hidden();
+    let _ = app.update(Message::Tray(crate::tray::Event::Inbox));
+    assert!(app.window.is_some() && app.tab().page == Page::Inbox, "tray: inbox");
+
+    let mut app = hidden();
+    let _ = app.update(Message::Tray(crate::tray::Event::NewTask));
+    assert!(app.window.is_some() && app.tab().page == Page::MyTasks, "tray: new task");
+
+    let mut app = hidden();
+    let _ = app.update(Message::ExternalOpen(None));
+    assert!(app.window.is_some(), "launching the app again brings the window back");
+
+    let mut app = hidden();
+    let _ = app.update(Message::NotifyActivated(crate::notify::Action::Inbox));
+    assert!(app.window.is_some() && app.tab().page == Page::Inbox, "clicking a desktop notification");
+
+    // 종료는 창을 다시 열지 않는다(열었다고만 적고 끄면 상태가 어긋난다)
+    let mut app = hidden();
+    let _ = app.update(Message::Tray(crate::tray::Event::Quit));
+    assert!(app.window.is_none());
+
+    // 이미 열려 있으면 새 창을 만들지 않는다
+    let mut app = fixture();
+    let before = app.window;
+    let _ = app.update(Message::Tray(crate::tray::Event::Open));
+    assert_eq!(app.window, before);
+
+    // 앱이 닫지 않은 창이 닫혔다는 소식: 지금 창이면 상태를 맞추고, 옛 창이면 무시한다
+    let mut app = fixture();
+    app.tray_online = true;
+    let old = app.window.unwrap();
+    let _ = app.update(Message::CloseWindow);
+    let _ = app.update(Message::Tray(crate::tray::Event::Open));
+    let now = app.window.unwrap();
+    assert_ne!(old, now);
+    let _ = app.update(Message::WindowClosed(old));
+    assert_eq!(app.window, Some(now), "a late close notice for the previous window must not drop the new one");
+    let _ = app.update(Message::WindowClosed(now));
+    assert!(app.window.is_none());
+}
+
+/// 숨어 있는 동안에는 보던 프로젝트·열린 작업을 데몬에게 지켜봐 달라고 하지 않는다(수신함·내 작업만 남는다).
+/// 다시 열면 지켜보기가 돌아오고, 그 사이 못 받은 변경을 메우려 지금 화면을 새로 읽는다.
+#[test]
+fn a_hidden_app_stops_watching_what_was_on_screen_and_rereads_it_when_reopened() {
+    let mut app = fixture();
+    app.tray_online = true;
+    let _ = app.update(Message::Navigate(Page::Project { gid: "p1".into(), name: "Website".into() }));
+    let _ = app.update(Message::OpenTask("t1".into()));
+    assert_eq!(app.watch_key(), "project:p1,task:t1");
+    let _ = app.update(Message::CloseWindow);
+    assert_eq!(app.watch_key(), "", "nothing on screen to keep fresh while hidden");
+    let reopen = app.update(Message::Tray(crate::tray::Event::Open));
+    assert_eq!(app.watch_key(), "project:p1,task:t1");
+    // 창 열기 1 + 다시 읽기(현재 화면·수신함·열린 작업) — 다시 읽기가 빠지면 몇 시간 묵은 목록이 보인다
+    assert!(reopen.units() > 1, "reopening must also re-read the current screen");
+}
+
+/// 고친 글이 남은 채 창을 닫으면 먼저 저장을 보내고, 저장된 뒤에 숨는다. 저장이 실패하면 창을 열어 둔 채 오류를 보인다.
+#[test]
+fn closing_with_an_unsaved_edit_saves_before_hiding() {
+    let open_and_edit = || {
+        let mut app = fixture();
+        app.tray_online = true;
+        let _ = app.update(Message::OpenTask("t1".into()));
+        let _ = app.update(Message::TaskLoaded("t1".into(), Ok(crate::ipc::TaskDetail { row: row("t1", "Write spec"), ..Default::default() })));
+        let _ = app.update(Message::TitleEdited("Write updated spec".into()));
+        app
+    };
+    // 저장을 보내고 기다린다 → 저장되면 숨는다
+    let mut app = open_and_edit();
+    let wait = app.update(Message::CloseWindow);
+    assert!(app.window.is_some() && wait.units() > 0, "the edit goes out first; the window stays until the result");
+    assert!(app.draft.as_ref().is_some_and(|d| d.saving_title.as_deref() == Some("Write spec")), "the save went out");
+    let _ = app.update(Message::Patched("t1".into(), Ok(crate::ipc::TaskDetail { row: row("t1", "Write updated spec"), ..Default::default() })));
+    let _ = app.update(Message::LeaveAfterSave(Leave::Hide));
+    assert!(app.window.is_none(), "saved: hide now");
+
+    // 저장 실패 → 숨지 않는다(고친 글과 오류가 보인다). 그 상태에서 다시 닫으면 숨는다 — 앱이 살아 있어 글은 남는다.
+    let mut app = open_and_edit();
+    let _ = app.update(Message::CloseWindow);
+    let _ = app.update(Message::Patched("t1".into(), Err("upstream timeout (504)".into())));
+    let _ = app.update(Message::LeaveAfterSave(Leave::Hide));
+    assert!(app.window.is_some(), "a failed save must be seen, not hidden");
+    assert!(app.toast.as_deref().is_some_and(|s| s.contains("504")));
+    let _ = app.update(Message::CloseWindow);
+    assert!(app.window.is_none());
+    assert!(app.draft.as_ref().is_some_and(|d| d.title_dirty && d.title == "Write updated spec"), "the edit is still there");
+
+    // 기다리는 중에 끄기(Ctrl+Q)를 누르면 숨기 결과가 뒤늦게 와도 아무 일도 하지 않는다
+    let mut app = open_and_edit();
+    let _ = app.update(Message::CloseWindow);
+    assert!(app.leave_requested(Leave::Quit).0, "a second request leaves at once");
+    assert!(!app.leave_after_save(Leave::Hide), "the stale hide result is ignored");
 }
 
 #[test]

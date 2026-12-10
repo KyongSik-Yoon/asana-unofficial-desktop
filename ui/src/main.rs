@@ -81,31 +81,14 @@ fn main() -> iced::Result {
         deeplink::set_initial(route);
     }
 
-    let init_size = if shots::dir().is_none() {
-        session::load_full()
-            .map(|(_, _, w)| Size::new(w.width.unwrap_or(1280.0), w.height.unwrap_or(860.0)))
-            .unwrap_or_else(|| Size::new(1280.0, 860.0))
-    } else {
-        Size::new(1280.0, 860.0)
-    };
-    let mut app = iced::application(App::new, App::update_and_persist, App::view)
-        .title(App::title)
-        .theme(App::theme)
+    // 창이 없어도 살아 있는 앱(iced::daemon): 트레이가 있으면 창을 닫아도 꺼지지 않고 트레이에 남는다(Message::CloseWindow).
+    // Wayland 에서는 창을 감출 수 없어(winit set_visible 미지원) 창을 닫고, 다시 열 때 새로 만든다. 첫 창은 App::new 가 연다.
+    let mut app = iced::daemon(App::new, App::update_and_persist, App::view_window)
+        .title(App::title_window)
+        .theme(App::theme_window)
         .subscription(App::subscription)
         .default_font(theme::regular())
-        .scale_factor(|app: &App| app.zoom)
-        .window(window::Settings {
-            size: init_size,
-            // 맥 앱 BrowserWindow minWidth 500 / minHeight 700
-            min_size: Some(Size::new(500.0, 700.0)),
-            // 창 닫기도 끄기 요청으로 받는다(저장 안 된 수정을 먼저 보낸다 — Message::Quit)
-            exit_on_close_request: false,
-            platform_specific: window::settings::PlatformSpecific {
-                application_id: "asana-ui".into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+        .scale_factor(|app: &App, _id: window::Id| app.zoom);
     for &bytes in theme::EMBEDDED_FONTS {
         app = app.font(bytes);
     }
@@ -194,6 +177,15 @@ impl Tab {
 
 /// Chrome/Electron 과 같은 확대 단계
 const ZOOM_STEPS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+
+/// 창을 떠나는 두 가지 길
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Leave {
+    /// 앱을 끈다
+    Quit,
+    /// 창만 닫고 트레이에 남는다
+    Hide,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Conn {
@@ -703,8 +695,12 @@ pub struct App {
     search_seq: u64,
     /// 입력 중 조회(검색·멘션·고르기)를 글자마다 보내지 않게 하는 표
     type_pause: ipc::TypePause,
-    /// 끄기 전에 보낸 저장의 결과를 기다리는 중(`Message::Quit` → `Message::QuitAfterSave`)
-    quit_pending: bool,
+    /// 끄기·창 닫기 전에 보낸 저장의 결과를 기다리는 중(`Message::Quit`·`Message::CloseWindow` → `Message::LeaveAfterSave`)
+    leave_pending: Option<Leave>,
+    /// 열려 있는 창. 트레이에 숨어 있는 동안에는 `None`(창 없이 앱만 살아 있다)
+    pub window: Option<window::Id>,
+    /// 트레이 아이콘이 떠 있다(`Message::TrayReady`). 이때만 창 닫기가 숨기가 된다 — 트레이가 없으면 다시 열 길이 없다.
+    pub tray_online: bool,
     /// 열린 담당자 선택 (작업 gid, 검색어, 결과, 요청 순번)
     pub assignee_picker: Option<AssigneePicker>,
     /// 열린 마감일 선택 팝오버
@@ -1059,9 +1055,14 @@ pub enum Message {
     InboxTab(bool),
     MentionResults(u64, Result<ipc::Typeahead, String>),
     MentionPickWhenReady,
-    /// 끄기 요청(Ctrl+Q·Ctrl+Shift+W·창 닫기·트레이 종료)
+    /// 끄기 요청(Ctrl+Q·트레이 종료)
     Quit,
-    QuitAfterSave,
+    /// 창 닫기 요청(창 닫기 버튼·Ctrl+Shift+W). 트레이가 떠 있으면 창만 닫고 트레이에 남고, 없으면 끈다
+    CloseWindow,
+    /// 끄기·창 닫기 전에 보낸 저장이 끝났다
+    LeaveAfterSave(Leave),
+    /// 창이 닫혔다(앱이 닫은 것이 아니면 여기서 상태를 맞춘다)
+    WindowClosed(window::Id),
     MentionMove(i32),
     /// 멘션 고르기(gid, 이름)
     PickMention(String, String),
@@ -1246,6 +1247,7 @@ impl App {
         let width = win.width.unwrap_or(1280.0) / zoom;
         let height = win.height.unwrap_or(860.0) / zoom;
         let today = dates::today();
+        let (window_id, open_window) = window::open(Self::window_settings(Size::new(win.width.unwrap_or(1280.0), win.height.unwrap_or(860.0))));
         let app = Self {
             pal,
             system_dark: false,
@@ -1357,7 +1359,9 @@ impl App {
             search_results: None,
             search_seq: 0,
             type_pause: ipc::TypePause::default(),
-            quit_pending: false,
+            leave_pending: None,
+            window: Some(window_id),
+            tray_online: false,
             search: String::new(),
             toast: None,
             toast_seq: 0,
@@ -1422,10 +1426,27 @@ impl App {
             loading_last_frame: None,
         };
         let boot = Task::batch([
+            open_window.discard(),
             Task::perform(ipc::ensure_daemon(), Message::Booted),
             iced::system::theme().map(Message::SystemTheme),
         ]);
         (app, boot)
+    }
+
+    /// 창 설정(첫 창과 트레이에서 다시 여는 창이 같이 쓴다). `size` 는 배율을 곱한 크기.
+    fn window_settings(size: Size) -> window::Settings {
+        window::Settings {
+            size,
+            // 맥 앱 BrowserWindow minWidth 500 / minHeight 700
+            min_size: Some(Size::new(500.0, 700.0)),
+            // 창 닫기 요청은 앱이 받는다(`Message::CloseWindow`: 저장 안 된 수정을 먼저 보내고, 숨거나 끈다)
+            exit_on_close_request: false,
+            platform_specific: window::settings::PlatformSpecific {
+                application_id: "asana-ui".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
     }
 
     fn title(&self) -> String {
@@ -1445,6 +1466,19 @@ impl App {
 
     fn theme(&self) -> iced::Theme {
         self.pal.iced_theme()
+    }
+
+    // iced::daemon 은 창마다 묻는다. 창은 하나뿐이라 어느 창이든 같은 답을 준다.
+    fn view_window(&self, _id: window::Id) -> Element<'_, Message> {
+        self.view()
+    }
+
+    fn title_window(&self, _id: window::Id) -> String {
+        self.title()
+    }
+
+    fn theme_window(&self, _id: window::Id) -> iced::Theme {
+        self.theme()
     }
 
     pub fn tab(&self) -> &Tab {
@@ -1765,26 +1799,57 @@ impl App {
     }
 
     /// 편집 중인 제목·설명을 저장한다(패널 닫기, 다른 태스크 열기, 유휴 타이머).
-    /// 끄기 요청. `true` 면 지금 끈다. `false` 면 저장 안 된 수정(제목·설명)을 방금 보냈으니, 돌려준 작업이 끝나며 오는
-    /// `Message::QuitAfterSave` 까지 기다린다 — 자동 저장은 입력 2초 뒤라, 고치고 바로 끄면 그 수정이 사라졌다.
-    /// 기다리는 중에 한 번 더 끄거나, 직전 저장이 이미 실패해 오류를 본 상태면 저장하지 않고 끈다(끌 수 없게 되지 않도록).
-    fn quit_requested(&mut self) -> (bool, Task<Message>) {
+    /// 끄기·창 닫기 요청. `true` 면 지금 떠난다. `false` 면 저장 안 된 수정(제목·설명)을 방금 보냈으니, 돌려준 작업이 끝나며 오는
+    /// `Message::LeaveAfterSave` 까지 기다린다 — 자동 저장은 입력 2초 뒤라, 고치고 바로 끄면 그 수정이 사라졌다.
+    /// 기다리는 중에 한 번 더 요청하거나, 직전 저장이 이미 실패해 오류를 본 상태면 저장하지 않고 떠난다(떠날 수 없게 되지 않도록).
+    fn leave_requested(&mut self, how: Leave) -> (bool, Task<Message>) {
         let failed_before = self.draft.as_ref().is_some_and(|d| d.save_failed);
-        if self.quit_pending || failed_before {
+        if self.leave_pending.take().is_some() || failed_before {
             return (true, Task::none());
         }
         let save = self.flush_draft();
         if save.units() == 0 {
             return (true, Task::none());
         }
-        self.quit_pending = true;
-        (false, save.chain(Task::done(Message::QuitAfterSave)))
+        self.leave_pending = Some(how);
+        (false, save.chain(Task::done(Message::LeaveAfterSave(how))))
     }
 
-    /// 끄기 전 저장이 끝났다. 저장됐으면 `true`(끈다). 실패해 수정이 그대로 남았으면 `false` — 오류를 보인 채 남는다.
-    fn quit_after_save(&mut self) -> bool {
-        self.quit_pending = false;
+    /// 떠나기 전 저장이 끝났다. 저장됐으면 `true`(떠난다). 실패해 수정이 그대로 남았으면 `false` — 오류를 보인 채 남는다.
+    /// 기다리는 사이에 다른 요청으로 이미 떠났으면(`leave_pending` 이 비었다) 아무것도 하지 않는다.
+    fn leave_after_save(&mut self, how: Leave) -> bool {
+        if self.leave_pending.take() != Some(how) {
+            return false;
+        }
         !self.draft.as_ref().is_some_and(|d| d.title_dirty || d.notes_dirty)
+    }
+
+    /// 창 닫기가 "트레이로 숨기"인가. 트레이 아이콘이 떠 있고 연결된 화면일 때만 — 트레이가 없으면 다시 열 길이 없고,
+    /// 시작 실패·토큰 입력 화면은 뒤에 남겨 둘 것이 없다. 그 밖에는 창 닫기 = 끄기.
+    fn hides_on_close(&self) -> bool {
+        self.tray_online && self.conn == Conn::Ready
+    }
+
+    /// 창을 닫고 트레이에 남는다. 앱은 살아 있어 수신함 알림과 트레이의 빨간 점이 이어진다.
+    fn hide_window(&mut self) -> Task<Message> {
+        match self.window.take() {
+            Some(id) => window::close(id),
+            None => Task::none(),
+        }
+    }
+
+    /// 트레이에 숨어 있던 앱의 창을 다시 연다. 숨어 있는 동안에는 보던 프로젝트·작업을 지켜보지 않았으니
+    /// (`watch_key`) 다시 붙었을 때처럼 지금 화면을 새로 읽는다. `then` 은 창이 만들어진 뒤에 돌린다(읽기를 기다리지 않는다).
+    fn open_window(&mut self, then: Task<Message>) -> Task<Message> {
+        let size = Size::new((self.width * self.zoom).round(), (self.height * self.zoom).round());
+        let (id, open) = window::open(Self::window_settings(size));
+        self.window = Some(id);
+        let resync = if self.conn == Conn::Ready {
+            self.on_changed(ipc::Changed { resource: ipc::RESYNC.into(), gid: String::new() })
+        } else {
+            Task::none()
+        };
+        Task::batch([open.discard().chain(then), resync])
     }
 
     fn flush_draft(&mut self) -> Task<Message> {
@@ -2263,14 +2328,19 @@ impl App {
         }
     }
 
-    fn focus_window(&self) -> Task<Message> {
-        let iced_focus = window::latest().and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)]));
+    /// 창을 앞으로 가져온다(최소화돼 있으면 되살림 + Hyprland 포커스). 트레이에 숨어 창이 없으면 새로 연다 —
+    /// 트레이 메뉴·알림 누르기·앱 다시 실행이 모두 이 길로 온다.
+    fn focus_window(&mut self) -> Task<Message> {
         let hypr_focus = if cfg!(test) || shots::dir().is_some() {
             Task::none()
         } else {
             Task::perform(instance::focus_hyprland_window(), |_| Message::Noop)
         };
-        Task::batch([iced_focus, hypr_focus])
+        match self.window {
+            Some(id) => Task::batch([window::minimize(id, false), window::gain_focus(id), hypr_focus]),
+            // 새로 연 창은 만들어진 뒤에야 찾을 수 있다
+            None => self.open_window(hypr_focus),
+        }
     }
 
     /// 새 수신함 알림을 데스크톱 알림으로 발송(D-Bus 우선, 실패·미연결 시 notify-send 폴백).
@@ -4542,6 +4612,7 @@ impl App {
             }
             Message::TrayReady(h) => {
                 self.tray = Some(h);
+                self.tray_online = true;
                 self.sync_tray()
             }
             Message::NotifyReady(h) => {
@@ -4561,19 +4632,28 @@ impl App {
                     }
                 }
             }
-            Message::Tray(e) => {
-                // 창을 앞으로(최소화돼 있으면 되살림 + Hyprland 포커스)
-                let focus = self.focus_window();
-                match e {
-                    tray::Event::Open => focus,
-                    tray::Event::Inbox => Task::batch([focus, self.navigate(Page::Inbox)]),
-                    tray::Event::NewTask => {
-                        self.pending_create = true;
-                        Task::batch([focus, self.navigate(Page::MyTasks)])
-                    }
-                    tray::Event::Quit => self.update(Message::Quit),
+            Message::Tray(e) => match e {
+                // 창을 앞으로(최소화돼 있으면 되살림 + Hyprland 포커스). 트레이에 숨어 있었으면 창을 다시 연다
+                tray::Event::Open => self.focus_window(),
+                tray::Event::Inbox => {
+                    let focus = self.focus_window();
+                    Task::batch([focus, self.navigate(Page::Inbox)])
                 }
-            }
+                tray::Event::NewTask => {
+                    let focus = self.focus_window();
+                    self.pending_create = true;
+                    Task::batch([focus, self.navigate(Page::MyTasks)])
+                }
+                tray::Event::Quit => self.update(Message::Quit),
+                tray::Event::Offline => {
+                    self.tray_online = false;
+                    Task::none()
+                }
+                tray::Event::Online => {
+                    self.tray_online = true;
+                    Task::none()
+                }
+            },
             Message::InboxMenu(m) => {
                 self.inbox_view.menu = m;
                 Task::none()
@@ -5903,11 +5983,28 @@ impl App {
                 Task::none()
             }
             Message::Quit => {
-                let (now, save) = self.quit_requested();
+                let (now, save) = self.leave_requested(Leave::Quit);
                 if now { iced::exit() } else { save }
             }
-            Message::QuitAfterSave => {
-                if self.quit_after_save() { iced::exit() } else { Task::none() }
+            Message::CloseWindow => {
+                if !self.hides_on_close() {
+                    return self.update(Message::Quit);
+                }
+                let (now, save) = self.leave_requested(Leave::Hide);
+                if now { self.hide_window() } else { save }
+            }
+            Message::LeaveAfterSave(how) => match (self.leave_after_save(how), how) {
+                (false, _) => Task::none(),
+                (true, Leave::Quit) => iced::exit(),
+                (true, Leave::Hide) => self.hide_window(),
+            },
+            Message::WindowClosed(id) => {
+                // 앱이 닫은 창이면 이미 비워 뒀다. 그 밖의 길로 닫혔으면 여기서 맞춘다: 숨을 수 없는 상태면 끈다(창 없는 유령 방지).
+                if self.window != Some(id) {
+                    return Task::none();
+                }
+                self.window = None;
+                if self.hides_on_close() { Task::none() } else { iced::exit() }
             }
             Message::Unfocused => {
                 self.tab_down = false;
@@ -5988,7 +6085,11 @@ impl App {
                     let _ = std::process::Command::new("sh").arg("-c").arg(format!("{cmd} {name}")).env("ASANA_UI_PID", std::process::id().to_string()).status();
                     return self.update(Message::ShotRun(i + 1));
                 }
-                window::latest().and_then(window::screenshot).map(move |s| Message::ShotSaved(i, s))
+                // 트레이에 숨어 창이 없는 단계는 찍을 것이 없다
+                let Some(id) = self.window else {
+                    return self.update(Message::ShotRun(i + 1));
+                };
+                window::screenshot(id).map(move |s| Message::ShotSaved(i, s))
             }
             Message::ShotSaved(i, shot) => {
                 if let Some(dir) = shots::dir()
@@ -6734,7 +6835,7 @@ impl App {
                 }
                 keyboard::Key::Character(c) if m.control() && !captured => match c.to_ascii_lowercase().as_str() {
                     "q" => self.update(Message::Quit),
-                    "w" if m.shift() => self.update(Message::Quit),
+                    "w" if m.shift() => self.update(Message::CloseWindow),
                     "," => self.update(Message::ToggleSettings(!self.settings_open)),
                     "=" | "+" => self.update(Message::Zoom(1)),
                     "-" | "_" => self.update(Message::Zoom(-1)),
@@ -7122,7 +7223,7 @@ impl App {
             keyboard::Key::Character(c) if m.control() => match c.to_ascii_lowercase().as_str() {
                 "t" if m.shift() => self.update(Message::ReopenTab),
                 "t" => self.update(Message::NewTab),
-                "w" if m.shift() => self.update(Message::Quit),
+                "w" if m.shift() => self.update(Message::CloseWindow),
                 "w" => self.update(Message::CloseTab(self.active)),
                 "n" => self.update(Message::NewWindow),
                 "r" => self.update(Message::ForceRefresh),
@@ -7153,7 +7254,12 @@ impl App {
         }
     }
 
+    /// 데몬에게 지켜봐 달라고 할 것(보고 있는 프로젝트·열린 작업). 트레이에 숨어 창이 없으면 비운다 —
+    /// 그러면 데몬은 수신함·내 작업만 본다(알림과 트레이의 빨간 점에 필요한 만큼). 다시 열 때 `open_window` 가 화면을 새로 읽는다.
     fn watch_key(&self) -> String {
+        if self.window.is_none() {
+            return String::new();
+        }
         let mut parts = Vec::new();
         if let Page::Project { gid, .. } = &self.tab().page {
             parts.push(format!("project:{gid}"));
@@ -7175,11 +7281,12 @@ impl App {
             } else {
                 notify::subscription()
             },
-            event::listen_with(|ev, status, _| match ev {
+            event::listen_with(|ev, status, id| match ev {
                 Event::Window(window::Event::Opened { size, .. }) => Some(Message::Resized(size)),
+                Event::Window(window::Event::Closed) => Some(Message::WindowClosed(id)),
                 Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
                 Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
-                Event::Window(window::Event::CloseRequested) => Some(Message::Quit),
+                Event::Window(window::Event::CloseRequested) => Some(Message::CloseWindow),
                 Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
                 Event::Keyboard(keyboard::Event::KeyReleased { key: keyboard::Key::Named(keyboard::key::Named::Tab), .. }) => Some(Message::TabKey(false)),
                 Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
