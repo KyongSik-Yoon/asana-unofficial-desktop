@@ -1689,6 +1689,31 @@ pub fn next_sse_backoff(cur_secs: u64) -> u64 {
     }
 }
 
+/// SSE 줄 버퍼에서 완성된 줄을 꺼내 "changed" 이벤트를 UI 로 보낸다. 받는 쪽이 사라졌으면 false.
+/// 버퍼가 차면 기다린다(`send`). `try_send` 로 하면 이벤트가 한꺼번에 몰릴 때(프로젝트 동기화 한 번에 작업 수십 개)
+/// Full 이 나고, 그것을 끊김으로 보고 구독을 끝내 버려 화면을 옮길 때까지 실시간 반영이 죽는다.
+async fn forward_sse_lines(pending: &mut String, event: &mut String, tx: &mut iced::futures::channel::mpsc::Sender<Changed>) -> bool {
+    use iced::futures::SinkExt;
+    while let Some(i) = pending.find('\n') {
+        let line: String = pending.drain(..=i).collect();
+        let line = line.trim_end_matches(['\r', '\n']);
+        if let Some(e) = line.strip_prefix("event:") {
+            *event = e.trim().to_string();
+        } else if let Some(d) = line.strip_prefix("data:")
+            && event == "changed"
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(d.trim())
+        {
+            let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if tx.send(Changed { resource: get("resource"), gid: get("gid") }).await.is_err() {
+                return false;
+            }
+        } else if line.is_empty() {
+            event.clear();
+        }
+    }
+    true
+}
+
 #[allow(clippy::ptr_arg)] // Subscription::run_with 이 fn(&D) 를 요구한다(D = String)
 /// /v1/events SSE 구독. watch 는 "project:GID,task:GID" 형식. 끊기면 지수 백오프(3s→6s→12s→30s)로 재연결.
 pub fn events(watch: &String) -> impl Stream<Item = Changed> + use<> {
@@ -1722,22 +1747,8 @@ pub fn events(watch: &String) -> impl Stream<Item = Changed> + use<> {
                         }
                     };
                     pending.push_str(&String::from_utf8_lossy(&piece));
-                    while let Some(i) = pending.find('\n') {
-                        let line: String = pending.drain(..=i).collect();
-                        let line = line.trim_end_matches(['\r', '\n']);
-                        if let Some(e) = line.strip_prefix("event:") {
-                            event = e.trim().to_string();
-                        } else if let Some(d) = line.strip_prefix("data:")
-                            && event == "changed"
-                            && let Ok(v) = serde_json::from_str::<serde_json::Value>(d.trim())
-                        {
-                            let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-                            if tx.try_send(Changed { resource: get("resource"), gid: get("gid") }).is_err() {
-                                return;
-                            }
-                        } else if line.is_empty() {
-                            event.clear();
-                        }
+                    if !forward_sse_lines(&mut pending, &mut event, &mut tx).await {
+                        return;
                     }
                 }
             }
@@ -1830,6 +1841,41 @@ mod tests {
         assert_eq!(decode_attachment_header("%ED%95%9C%EA%B8%80%20%EB%AC%B8%EC%84%9C.pdf"), "한글 문서.pdf");
         assert_eq!(decode_attachment_header("100%done.txt"), "100%done.txt");
         assert_eq!(decode_attachment_header("%FF%FEinvalid"), "%FF%FEinvalid");
+    }
+
+    /// 데몬은 이벤트를 한꺼번에 여러 개 보낼 수 있다(클라이언트당 32개 버퍼). UI 채널(16)보다 많이 와도
+    /// 하나도 버리지 않고, 구독을 끝내지도 않는다. 받는 쪽이 없어졌을 때만 false.
+    #[test]
+    fn sse_burst_larger_than_channel_waits_instead_of_ending_the_stream() {
+        use iced::futures::{StreamExt, channel::mpsc, executor::block_on, future::join};
+        let (mut tx, mut rx) = mpsc::channel::<Changed>(2);
+        let mut pending: String = (0..50).map(|i| format!("event: changed\ndata: {{\"resource\":\"task\",\"gid\":\"{i}\"}}\n\n")).collect();
+        pending.push_str(": ping\n\nevent: chan"); // 주석 줄은 무시, 덜 온 줄은 다음 조각을 기다린다
+        let ((alive, rest), got) = block_on(join(
+            async move {
+                let mut event = String::new();
+                let alive = forward_sse_lines(&mut pending, &mut event, &mut tx).await;
+                (alive, pending)
+            },
+            async {
+                let mut gids = Vec::new();
+                while let Some(c) = rx.next().await {
+                    assert_eq!(c.resource, "task");
+                    gids.push(c.gid);
+                }
+                gids
+            },
+        ));
+        assert!(alive, "a full channel must not end the subscription");
+        assert_eq!(got, (0..50).map(|i| i.to_string()).collect::<Vec<_>>());
+        assert_eq!(rest, "event: chan");
+
+        // 받는 쪽이 사라지면 끝낸다
+        let (mut tx, rx) = mpsc::channel::<Changed>(2);
+        drop(rx);
+        let mut pending = "event: changed\ndata: {\"resource\":\"inbox\",\"gid\":\"\"}\n\n".to_string();
+        let mut event = String::new();
+        assert!(!block_on(forward_sse_lines(&mut pending, &mut event, &mut tx)));
     }
 
     #[test]
