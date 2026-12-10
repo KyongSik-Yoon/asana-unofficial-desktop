@@ -4039,3 +4039,32 @@ fn ellipsize_budgets_wide_glyphs_by_width_not_char_count() {
     assert_eq!(ellipsize("가나다", 0), "…");
     assert_eq!(ellipsize("", 0), "");
 }
+
+/// AGENTS.md "유휴 작업 0" 을 소스에서 지킨다: 무필터 `event::listen(` 금지(필요한 키만 `event::listen_with`),
+/// 상시 타이머 금지 — `time::every(` 는 편집 중 dirty 일 때만 도는 저장 타이머 한 곳뿐이어야 한다.
+/// 새 타이머·구독이 정말 필요하면 조건부인지 확인한 뒤 이 테스트의 허용 목록을 함께 고친다.
+#[test]
+fn idle_work_invariant_no_unfiltered_listen_or_extra_timers() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut listens = Vec::new();
+    let mut timers = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.ends_with(".rs") || name == "ui_tests.rs" {
+            continue;
+        }
+        for (i, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            if code.contains("event::listen(") {
+                listens.push(format!("{name}:{}", i + 1));
+            }
+            if code.contains("time::every(") {
+                timers.push((name.clone(), code.trim().to_string()));
+            }
+        }
+    }
+    assert!(listens.is_empty(), "unfiltered event::listen( is not allowed (use event::listen_with): {listens:?}");
+    assert_eq!(timers.len(), 1, "only the dirty-draft save timer may use time::every: {timers:?}");
+    assert!(timers[0].0 == "main.rs" && timers[0].1.contains("Message::FlushDraft"), "unexpected timer: {timers:?}");
+}
