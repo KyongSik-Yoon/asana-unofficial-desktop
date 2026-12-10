@@ -261,6 +261,18 @@ pub fn story_deleted_msg(lang: i18n::Lang) -> &'static str {
     if lang == i18n::Lang::Ko { "댓글을 삭제했습니다" } else { "Comment deleted" }
 }
 
+/// 단축키용 키 정규화: 한글·키릴처럼 라틴이 아닌 글자가 오면 물리 키 자리의 라틴 글자로 바꾼다
+/// (두벌식에서 Ctrl+ㅠ → Ctrl+B). 편집기 쪽 단축키(`pane::fmt_shortcut`)와 같은 기준이다.
+pub fn latin_key(key: keyboard::Key, physical: keyboard::key::Physical) -> keyboard::Key {
+    let keyboard::Key::Character(s) = &key else {
+        return key;
+    };
+    match key.to_latin(physical) {
+        Some(c) if s.chars().ne(std::iter::once(c)) => keyboard::Key::Character(c.to_string().as_str().into()),
+        _ => key,
+    }
+}
+
 pub fn task_deleted_msg(lang: i18n::Lang, count: usize) -> String {
     if count <= 1 {
         i18n::strings(lang).task_deleted.to_string()
@@ -7013,8 +7025,9 @@ impl App {
                 Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
                 Event::Keyboard(keyboard::Event::KeyReleased { key: keyboard::Key::Named(keyboard::key::Named::Tab), .. }) => Some(Message::TabKey(false)),
                 Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
-                Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                Event::Keyboard(keyboard::Event::KeyPressed { key, physical_key, modifiers, .. }) => {
                     use keyboard::key::Named;
+                    let key = latin_key(key, physical_key);
                     let captured = status == event::Status::Captured;
                     if matches!(key.as_ref(), keyboard::Key::Named(Named::Tab)) && !modifiers.control() {
                         return Some(Message::TabKey(true));

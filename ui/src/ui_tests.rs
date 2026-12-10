@@ -3984,3 +3984,20 @@ fn inbox_project_bundle_shows_unread_indicators_and_mark_read() {
 
 
 
+
+#[test]
+fn latin_key_maps_non_latin_layout_to_physical_key() {
+    use iced::keyboard::key::{Code, Physical};
+    // 두벌식 ㅠ(물리 B 자리) → 단축키는 b 로 본다
+    assert_eq!(crate::latin_key(Key::Character("ㅠ".into()), Physical::Code(Code::KeyB)), Key::Character("b".into()));
+    // 키릴 и(물리 B 자리)도 같다
+    assert_eq!(crate::latin_key(Key::Character("и".into()), Physical::Code(Code::KeyB)), Key::Character("b".into()));
+    // 라틴 글자·기호·이름 있는 키는 그대로
+    assert_eq!(crate::latin_key(Key::Character("k".into()), Physical::Code(Code::KeyK)), Key::Character("k".into()));
+    assert_eq!(crate::latin_key(Key::Character("K".into()), Physical::Code(Code::KeyK)), Key::Character("K".into()));
+    assert_eq!(crate::latin_key(Key::Character("/".into()), Physical::Code(Code::Slash)), Key::Character("/".into()));
+    assert_eq!(crate::latin_key(Key::Named(Named::Enter), Physical::Code(Code::Enter)), Key::Named(Named::Enter));
+    // 물리 키를 모르면 손대지 않는다
+    let unknown = Physical::Unidentified(keyboard::key::NativeCode::Unidentified);
+    assert_eq!(crate::latin_key(Key::Character("ㅠ".into()), unknown), Key::Character("ㅠ".into()));
+}
