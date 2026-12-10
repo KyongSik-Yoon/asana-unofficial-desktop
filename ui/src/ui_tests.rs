@@ -3928,6 +3928,59 @@ fn skeleton_and_spinner_views_render_in_light_and_dark() {
     }
 }
 
+#[test]
+fn inbox_project_bundle_shows_unread_indicators_and_mark_read() {
+    use crate::ipc::{Notification, ProjectRef, UserRef, WorkObject};
+    let mut app = fixture();
+    let proj = ProjectRef { gid: "p1".into(), name: "JENNIFER5 AI".into(), color: Some("light-red".into()), icon: None };
+    let make = |gid: &str, task: &str, name: &str, read: bool| Notification {
+        gid: gid.into(),
+        created_at: "2026-12-10T01:00:00Z".into(),
+        story_resource_subtype: "added_to_project".into(),
+        is_read: read,
+        created_by: Some(UserRef { gid: "u1".into(), name: "Alice".into(), photo: None }),
+        project: Some(proj.clone()),
+        work_objects: vec![WorkObject { gid: task.into(), name: name.into(), resource_type: "task".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    // 번들 4건(1번째·4번째 안 읽음) + 다른 작업의 별도 댓글 알림 1건(안 읽음)
+    let mut unrelated = make("n_other", "t1", "Task 1", false);
+    unrelated.story_resource_subtype = "comment_added".into();
+    unrelated.story_text = "separate comment".into();
+    app.inbox = Some(vec![
+        make("n1", "t1", "Task 1", false),
+        make("n2", "t2", "Task 2", true),
+        make("n3", "t3", "Task 3", true),
+        make("n4", "t4", "Task 4", false),
+        unrelated,
+    ]);
+    let _ = app.update(Message::Navigate(Page::Inbox));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Show more tasks · 1 unread").is_ok(), "접힌 번들에 안 읽은 작업 수 표시");
+        assert!(ui.find("Mark read").is_err(), "hover 전에는 읽음 표시 버튼 숨김");
+    }
+    let _ = app.update(Message::Hover(Some("n1".into())));
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Mark read").is_ok(), "번들 hover 시 읽음 표시 버튼 노출");
+    }
+    let msgs = press(&app, "Mark read");
+    assert!(msgs.iter().any(|m| matches!(m, Message::InboxMarkRead(g) if g == &vec!["n1".to_string(), "n4".to_string()])), "{msgs:?}");
+    apply(&mut app, msgs);
+    let items = app.inbox.as_ref().unwrap();
+    assert!(items.iter().find(|n| n.gid == "n1").unwrap().is_read);
+    assert!(items.iter().find(|n| n.gid == "n4").unwrap().is_read);
+    assert!(!items.iter().find(|n| n.gid == "n_other").unwrap().is_read, "번들 외 별도 알림은 유지");
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find("Show more tasks · 1 unread").is_err());
+        assert!(ui.find("Show more tasks").is_ok());
+        assert!(ui.find("Mark read").is_err());
+    }
+}
+
+
 
 
 

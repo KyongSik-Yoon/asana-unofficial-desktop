@@ -1158,6 +1158,7 @@ pub enum Message {
     HomePeriod(u8),
     InboxToggleExpand(String),
     InboxLikeStory(String, String),
+    InboxMarkRead(Vec<String>),
     InboxMarkUnread(String),
     DialogStart(String),
     ToggleSettings(bool),
@@ -6369,6 +6370,25 @@ impl App {
                 }
                 let t = task_gid.clone();
                 Task::perform(ipc::patch_story(story_gid, task_gid, serde_json::json!({ "liked": next_liked })), move |r| Message::StoryUpdated(t.clone(), r))
+            }
+            Message::InboxMarkRead(gids) => {
+                let ws = self.workspace();
+                let mut marked = Vec::new();
+                if let Some(items) = self.inbox.as_mut() {
+                    for n in items.iter_mut() {
+                        if marked.len() >= 50 {
+                            break;
+                        }
+                        if !n.is_read && gids.iter().any(|g| g == &n.gid) {
+                            n.is_read = true;
+                            marked.push(n.gid.clone());
+                        }
+                    }
+                }
+                if marked.is_empty() {
+                    return Task::none();
+                }
+                Task::batch([self.sync_tray(), Task::perform(ipc::inbox_read(ws, marked, false), Message::InboxReadDone)])
             }
             Message::InboxMarkUnread(task) => {
                 let ws = self.workspace();

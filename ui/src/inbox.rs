@@ -45,6 +45,8 @@ pub struct InboxCard<'a> {
     pub head: &'a Notification,
     pub count: usize,
     pub unread_count: usize,
+    /// 이 카드에 묶인 읽지 않은 알림 GID 목록(번들 일괄 읽음 처리용)
+    pub unread_gids: Vec<&'a str>,
     /// 카드에 묶인 읽지 않은 댓글 수(웹 "N new comments" 배지용)
     pub unread_comment_count: usize,
     /// 같은 프로젝트에 추가된 작업들("added_to_project", 중복 작업 제외)
@@ -145,8 +147,17 @@ pub fn visible_cards<'a>(v: &View, items: &'a [Notification], me: &str, local: &
                     cards[idx].count += 1;
                     if !n.is_read {
                         cards[idx].unread_count += 1;
+                        cards[idx].unread_gids.push(n.gid.as_str());
                     }
-                    if !cards[idx].bundle.iter().any(|b| b.work_objects.first().map(|x| x.gid.as_str()) == Some(task_gid)) {
+                    if let Some(existing) = cards[idx]
+                        .bundle
+                        .iter_mut()
+                        .find(|b| b.work_objects.first().map(|x| x.gid.as_str()) == Some(task_gid))
+                    {
+                        if existing.is_read && !n.is_read {
+                            *existing = n;
+                        }
+                    } else {
                         cards[idx].bundle.push(n);
                     }
                     continue;
@@ -156,6 +167,7 @@ pub fn visible_cards<'a>(v: &View, items: &'a [Notification], me: &str, local: &
                     head: n,
                     count: 1,
                     unread_count: usize::from(!n.is_read),
+                    unread_gids: if !n.is_read { vec![n.gid.as_str()] } else { Vec::new() },
                     unread_comment_count: 0,
                     bundle: vec![n],
                     thread: Vec::new(),
@@ -191,6 +203,7 @@ pub fn visible_cards<'a>(v: &View, items: &'a [Notification], me: &str, local: &
                 cards[idx].count += 1;
                 if !n.is_read {
                     cards[idx].unread_count += 1;
+                    cards[idx].unread_gids.push(n.gid.as_str());
                 }
                 cards[idx].unread_comment_count += unread_comment;
                 if is_thread {
@@ -203,6 +216,7 @@ pub fn visible_cards<'a>(v: &View, items: &'a [Notification], me: &str, local: &
                 head: n,
                 count: 1,
                 unread_count: usize::from(!n.is_read),
+                unread_gids: if !n.is_read { vec![n.gid.as_str()] } else { Vec::new() },
                 unread_comment_count: unread_comment,
                 bundle: vec![n],
                 thread: if is_thread { vec![n] } else { Vec::new() },
@@ -213,6 +227,7 @@ pub fn visible_cards<'a>(v: &View, items: &'a [Notification], me: &str, local: &
             head: n,
             count: 1,
             unread_count: usize::from(!n.is_read),
+            unread_gids: if !n.is_read { vec![n.gid.as_str()] } else { Vec::new() },
             unread_comment_count: unread_comment,
             bundle: vec![n],
             thread: Vec::new(),
@@ -477,5 +492,25 @@ mod tests {
         assert_eq!(cards[1].unread_comment_count, 1, "counts unread standalone comments");
         assert_eq!(cards[2].head.gid, "pot1");
         assert_eq!(cards[2].bundle.len(), 2, "non-adjacent cross-day added_to_project bundled by project");
+    }
+
+    #[test]
+    fn project_bundle_tracks_unread_and_prefers_unread_on_duplicate_task() {
+        let proj = crate::ipc::ProjectRef { gid: "p1".into(), name: "AI".into(), color: None, icon: None };
+        let mut t1_read = n("n1", "T1", "added_to_project", "u1", true);
+        t1_read.project = Some(proj.clone());
+        let mut t2_unread = n("n2", "T2", "added_to_project", "u2", false);
+        t2_unread.project = Some(proj.clone());
+        let mut t1_unread_older = n("n3", "T1", "added_to_project", "u1", false);
+        t1_unread_older.project = Some(proj);
+
+        let items = vec![t1_read, t2_unread, t1_unread_older];
+        let cards = visible_cards(&View::default(), &items, "me", &crate::localstore::Local::default());
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].unread_count, 2);
+        assert_eq!(cards[0].unread_gids, vec!["n2", "n3"]);
+        assert_eq!(cards[0].bundle.len(), 2);
+        assert!(!cards[0].bundle[0].is_read, "duplicate task keeps unread notification");
+        assert!(!cards[0].bundle[1].is_read);
     }
 }

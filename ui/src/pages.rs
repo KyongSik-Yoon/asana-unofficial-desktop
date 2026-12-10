@@ -904,6 +904,18 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
         }
     };
 
+    let unread_dot = |size: f32, tip: String| -> Element<'a, Message> {
+        widgets::tip_top(
+            pal,
+            container(space()).width(Length::Fixed(size)).height(Length::Fixed(size)).style(move |_| container::Style {
+                background: Some(Background::Color(pal.primary_bg_hover)),
+                border: Border { radius: (size / 2.0).into(), ..Border::default() },
+                ..Default::default()
+            }),
+            tip,
+        )
+    };
+
     // 같은 프로젝트에 여러 작업이 추가된 번들 카드(웹 TaskAddedToPotInboxThread: 기본 3개 + Show more tasks)
     if card.bundle.len() > 1 {
         let proj = n.project.as_ref();
@@ -912,6 +924,8 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
             .map(|p| if !p.gid.is_empty() { p.gid.clone() } else { p.name.clone() })
             .unwrap_or_else(|| n.gid.clone());
         let bundle_expanded = app.inbox_bundle_expanded.contains(&bundle_key);
+        let bundle_has_unread = card.unread_count > 0;
+        let bundle_hovered = app.hovered.as_deref() == Some(n.gid.as_str());
         let mut authors: Vec<&str> = Vec::new();
         for bn in &card.bundle {
             if let Some(u) = bn.created_by.as_ref()
@@ -941,45 +955,134 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
             format!("{who_summary} added new tasks · {when}")
         };
         let mut items_col = column![].spacing(8).width(Length::Fill).max_width(800.0);
-        if let Some(p) = proj {
-            items_col = items_col.push(
-                row![widgets::swatch(p.color.as_deref(), 12.0, 3.0), t(ellipsize(&p.name, 60), (16.0, 24.0), pal.text, theme::medium())]
-                    .spacing(8)
+        let bundle_tip = if card.unread_count == 1 {
+            if ko { "안 읽음".into() } else { "Unread".into() }
+        } else if ko {
+            format!("안 읽음 {}개", card.unread_count)
+        } else {
+            format!("{} unread", card.unread_count)
+        };
+        let mark_read_btn = || {
+            let gids: Vec<String> = card.unread_gids.iter().map(|g| (*g).to_string()).collect();
+            button(
+                row![Icon::Check.view(12.0, pal.icon), t(if ko { "읽음 표시" } else { "Mark read" }, ty::SMALL, pal.text_weak, theme::regular())]
+                    .spacing(4)
                     .align_y(Alignment::Center),
+            )
+            .on_press(Message::InboxMarkRead(gids))
+            .padding([2, 6])
+            .style(widgets::ghost_style(pal, 4.0, pal.text_weak))
+        };
+        if let Some(p) = proj {
+            let mut hdr = row![
+                widgets::swatch(p.color.as_deref(), 12.0, 3.0),
+                t(ellipsize(&p.name, 60), (16.0, 24.0), pal.text, theme::medium()),
+                space::horizontal(),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if bundle_hovered && bundle_has_unread {
+                hdr = hdr.push(mark_read_btn());
+            }
+            if bundle_has_unread {
+                hdr = hdr.push(unread_dot(10.0, bundle_tip));
+            }
+            items_col = items_col.push(hdr);
+            items_col = items_col.push(
+                row![avatar, t(summary, (14.0, 20.0), pal.text_weak, theme::regular())].spacing(10).align_y(Alignment::Center),
             );
+        } else {
+            let mut sum_row = row![avatar, t(summary, (14.0, 20.0), pal.text_weak, theme::regular()), space::horizontal()]
+                .spacing(10)
+                .align_y(Alignment::Center);
+            if bundle_hovered && bundle_has_unread {
+                sum_row = sum_row.push(mark_read_btn());
+            }
+            if bundle_has_unread {
+                sum_row = sum_row.push(unread_dot(10.0, bundle_tip));
+            }
+            items_col = items_col.push(sum_row);
         }
-        items_col = items_col.push(
-            row![avatar, t(summary, (14.0, 20.0), pal.text_weak, theme::regular())].spacing(10).align_y(Alignment::Center),
-        );
         let limit = if bundle_expanded { card.bundle.len() } else { 3 };
         for item_n in card.bundle.iter().take(limit) {
             if let Some(o) = item_n.work_objects.first() {
-                items_col = items_col.push(
-                    button(row![work_obj_icon(pal, o), t(ellipsize(&o.name, 74), ty::BODY, pal.text, theme::regular())].spacing(8).align_y(Alignment::Center))
-                        .on_press(Message::OpenNotification(o.gid.clone()))
-                        .width(Length::Fill)
-                        .padding([4, 8])
-                        .style(widgets::ghost_style(pal, 6.0, pal.text)),
-                );
+                let item_unread = !item_n.is_read;
+                let row_selected = app.tab().selected.as_deref() == Some(o.gid.as_str());
+                let mut task_row = row![
+                    work_obj_icon(pal, o),
+                    t(
+                        ellipsize(&o.name, 74),
+                        ty::BODY,
+                        pal.text,
+                        if item_unread { theme::medium() } else { theme::regular() },
+                    ),
+                    space::horizontal(),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+                if item_unread {
+                    task_row = task_row.push(unread_dot(8.0, if ko { "안 읽음".into() } else { "Unread".into() }));
+                }
+                let mut b = button(task_row)
+                    .on_press(Message::OpenNotification(o.gid.clone()))
+                    .width(Length::Fill)
+                    .padding([4, 8]);
+                b = if row_selected {
+                    b.style(move |_, _| button::Style {
+                        background: Some(Background::Color(pal.selected_bg)),
+                        border: Border { radius: 6.0.into(), ..Border::default() },
+                        text_color: pal.text,
+                        ..Default::default()
+                    })
+                } else {
+                    b.style(widgets::ghost_style(pal, 6.0, pal.text))
+                };
+                items_col = items_col.push(b);
             }
         }
         if card.bundle.len() > 3 {
+            let hidden = card.bundle.len() - 3;
+            let hidden_unread = card.bundle.iter().skip(3).filter(|bn| !bn.is_read).count();
             let more_label = if bundle_expanded {
                 if ko { "작업 접기".into() } else { "Show fewer tasks".into() }
+            } else if hidden_unread > 0 {
+                if ko {
+                    format!("작업 {hidden}개 더 보기 · 안 읽음 {hidden_unread}개")
+                } else {
+                    format!("Show more tasks · {hidden_unread} unread")
+                }
             } else if ko {
-                format!("작업 {}개 더 보기", card.bundle.len() - 3)
+                format!("작업 {hidden}개 더 보기")
             } else {
                 "Show more tasks".into()
             };
+            let more_content: Element<Message> = if !bundle_expanded && hidden_unread > 0 {
+                row![
+                    container(space()).width(Length::Fixed(6.0)).height(Length::Fixed(6.0)).style(move |_| container::Style {
+                        background: Some(Background::Color(pal.primary_bg_hover)),
+                        border: Border { radius: 3.0.into(), ..Border::default() },
+                        ..Default::default()
+                    }),
+                    t(more_label, ty::SMALL, pal.primary_text, theme::medium()),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into()
+            } else {
+                t(more_label, ty::SMALL, pal.primary_text, theme::medium()).into()
+            };
             items_col = items_col.push(
-                button(t(more_label, ty::SMALL, pal.primary_text, theme::medium()))
+                button(more_content)
                     .on_press(Message::InboxToggleBundle(bundle_key))
                     .padding([4, 8])
                     .style(row_style(Color::TRANSPARENT, None)),
             );
         }
         let _ = proj_name;
-        return container(items_col).center_x(Length::Fill).padding([16, 16]).into();
+        return iced::widget::mouse_area(container(items_col).center_x(Length::Fill).padding([16, 16]))
+            .on_enter(Message::Hover(Some(n.gid.clone())))
+            .on_exit(Message::Hover(None))
+            .into();
     }
 
     let obj = n.work_objects.first();
@@ -1355,7 +1458,7 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
             },
             &["W"],
         ));
-        if n.is_read {
+        if card.unread_count == 0 && n.is_read {
             head = head.push(
                 button(row![Icon::Bell.view(12.0, pal.icon), t(if ko { "안 읽음" } else { "Unread" }, ty::SMALL, pal.text_weak, theme::regular())].spacing(4).align_y(Alignment::Center))
                     .on_press(Message::InboxMarkUnread(o.gid.clone()))
@@ -1381,15 +1484,7 @@ fn inbox_card<'a>(app: &'a App, card: &crate::inbox::InboxCard<'a>, me: &str) ->
         ));
     }
     if card.unread_count > 0 || !n.is_read {
-        head = head.push(widgets::tip_top(
-            pal,
-            container(space()).width(Length::Fixed(10.0)).height(Length::Fixed(10.0)).style(move |_| container::Style {
-                background: Some(Background::Color(pal.primary_bg_hover)),
-                border: Border { radius: 5.0.into(), ..Border::default() },
-                ..Default::default()
-            }),
-            if ko { "안 읽음" } else { "Unread" },
-        ));
+        head = head.push(unread_dot(10.0, if ko { "안 읽음".into() } else { "Unread".into() }));
     }
 
     let context_row: Option<Element<Message>> = match (&n.project, &n.parent_task) {
