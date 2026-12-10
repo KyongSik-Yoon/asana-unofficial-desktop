@@ -103,7 +103,7 @@ fn visible_cfs<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Vec<(&'a Cus
         .collect()
 }
 
-fn avail_table_width(app: &App) -> f32 {
+pub(crate) fn avail_table_width(app: &App) -> f32 {
     let side = if app.sidebar_open { crate::shell::panel_w(app) + 1.0 } else { 0.0 };
     let pane = if app.tab().pane.is_some() && !app.pane_fullscreen { crate::shell::pane_w(app) + 1.0 } else { 0.0 };
     (app.width - side - pane - 24.0).max(320.0)
