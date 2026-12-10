@@ -647,41 +647,110 @@ pub fn due_text<'a>(app: &'a App, due: Option<&str>) -> Element<'a, Message> {
     }
 }
 
-/// 마감일 칸(폭 `col_w`)에 들어가는 글자 수. 칸 안쪽 여백 8+8, 버튼 여백 4+4 를 뺀 폭을 라틴 평균 7.5px 로 나눈다.
-pub(crate) fn due_chars(col_w: f32) -> usize {
-    chars_for(col_w, 24.0, 7.5, 4, 200)
+/// 마감일 칸의 모양. 웹에서 잰 곳(목록 줄·보드 카드 — docs/PARITY.md §9)만 웹 값으로 그리고, 못 잰 곳은 예전 모양을 둔다.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DueLook {
+    /// 목록의 마감일 열(열 폭). 12px, 한 줄에 안 들어가는 범위는 두 줄로 접는다.
+    List(f32),
+    /// 보드 카드. 12px 한 줄.
+    Card,
+    /// 패널의 하위 작업 줄(웹 미측정 — 14px, 약한 글자색, 시각 항상).
+    PaneSubtask,
 }
 
-/// 마감일 칸: 누르면 날짜·시각 선택 팝오버(웹: 빈 마감일에만 "Add due date" 툴팁)
-pub fn due_cell<'a>(app: &'a App, task: &'a TaskRow, anchor: crate::picker::Anchor) -> Element<'a, Message> {
-    due_cell_in(app, task, anchor, None)
+/// 목록 마감일 열에서 글자가 쓸 수 있는 폭을 뺀 나머지: 왼쪽 8(칸 4 + 버튼 4), 오른쪽 6(버튼 4 + 칸 2).
+/// 웹은 120px 칸에서 글자가 왼쪽 8.6px 에서 시작하고 최대 106px 까지 쓴다.
+const DUE_INSET: f32 = 14.0;
+
+/// 12px 날짜 글의 대략 폭(px). 날짜에는 좁은 글자(공백·쉼표·콜론)가 많아 글자 수 평균(`widgets::fits`)으로는
+/// 한 줄/두 줄 경계가 어긋난다. 글자 종류별 폭은 웹 실측 폭에 맞췄다: "Today" 32, "Tomorrow 10:00am" 103,
+/// "Nov 28 – Dec 16" 89, "Dec 7 – Today 11:50pm" 126, "Dec 20, 2025 – Today" 117 (오차 ±3px).
+pub(crate) fn due_text_px(s: &str) -> f32 {
+    s.chars()
+        .map(|c| match c {
+            ' ' | ',' | '.' | ':' => 3.3,
+            '–' | '…' => 6.6,
+            '0'..='9' => 6.9,
+            'i' | 'j' | 'l' | 't' | 'f' | 'r' => 4.0,
+            'm' | 'w' => 9.5,
+            'M' | 'W' => 11.0,
+            'A'..='Z' => 7.6,
+            c if (c as u32) >= 0x1100 => 12.0,
+            _ => 6.2,
+        })
+        .sum()
 }
 
-/// 목록의 마감일 열처럼 폭이 정해진 칸. 범위("Dec 12 – Wednesday")나 시각이 붙어 칸보다 길면 글자 중간에서
-/// 잘리지 않게 `…` 로 줄이고 전체 글은 툴팁으로 보여 준다(웹이 긴 날짜를 어떻게 줄이는지는 실측하지 못했다).
-pub fn due_cell_in<'a>(app: &'a App, task: &'a TaskRow, anchor: crate::picker::Anchor, col_w: Option<f32>) -> Element<'a, Message> {
+/// 마감일 열(폭 `col_w`)에 한 줄로 들어가는가.
+/// 기본 폭에서는 웹처럼 "Tomorrow 10:00am"·"Nov 28 – Dec 16" 은 한 줄, "Dec 7 – Today 11:50pm" 은 두 줄이 된다.
+pub(crate) fn due_fits(s: &str, col_w: f32) -> bool {
+    due_text_px(s) <= col_w - DUE_INSET
+}
+
+/// 안 들어가는 글의 끝을 `…` 로 줄인다(들어가면 그대로).
+pub(crate) fn due_ellipsize(s: &str, col_w: f32) -> String {
+    if due_fits(s, col_w) {
+        return s.to_string();
+    }
+    let budget = col_w - DUE_INSET - due_text_px("…");
+    let mut used = 0.0;
+    let mut out = String::new();
+    for c in s.chars() {
+        used += due_text_px(c.encode_utf8(&mut [0; 4]));
+        if used > budget {
+            break;
+        }
+        out.push(c);
+    }
+    out.truncate(out.trim_end().len());
+    out.push('…');
+    out
+}
+
+/// 마감일 칸: 누르면 날짜·시각 선택 팝오버(웹: 빈 마감일에만 "Add due date" 툴팁).
+/// 목록 열에서 한 줄에 안 들어가는 범위는 웹처럼 시작 날짜 / `– 끝` 두 줄로 접고, 그 한 줄조차 안 들어가는
+/// 좁은 열에서만 `…` 로 줄이고 전체를 툴팁에 둔다.
+pub fn due_cell<'a>(app: &'a App, task: &'a TaskRow, anchor: crate::picker::Anchor, look: DueLook) -> Element<'a, Message> {
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
     let open = app.due_picker.as_ref().filter(|p| p.gid == task.gid && p.anchor == anchor);
-    let range = dates::range_label(task.start_on.as_deref(), task.due_on.as_deref(), task.due_at.as_deref(), app.s, app.lang, dates::today());
-    let has_date = range.is_some();
+    let time = if look == DueLook::PaneSubtask { dates::TimeShown::Always } else { dates::TimeShown::TodayTomorrow };
+    let due = dates::due_parts(task.start_on.as_deref(), task.due_on.as_deref(), task.due_at.as_deref(), app.s, app.lang, dates::now(), time);
+    let has_date = due.is_some();
     let mut cut_full: Option<String> = None;
-    let label: Element<Message> = match range {
-        Some((lbl, tone)) => {
-            let color = match tone {
+    let label: Element<Message> = match due {
+        Some(due) => {
+            let color = match due.tone {
                 DueTone::Overdue => pal.danger_text,
                 DueTone::Soon => pal.success_text,
-                DueTone::Normal => pal.text_weak,
+                // 웹 목록·보드: 기본 글자색(--color-text)
+                DueTone::Normal if look == DueLook::PaneSubtask => pal.text_weak,
+                DueTone::Normal => pal.text,
             };
-            let shown = match col_w.map(due_chars) {
-                Some(n) if !widgets::fits(&lbl, n) => {
-                    let short = widgets::ellipsize(&lbl, n);
-                    cut_full = Some(lbl);
-                    short
+            let full = due.one_line();
+            match look {
+                DueLook::PaneSubtask => t(full, ty::BODY, color, theme::regular()).into(),
+                DueLook::Card => t(full, ty::SMALL, color, theme::regular()).into(),
+                DueLook::List(w) => {
+                    let mut fit = |line: String| {
+                        if due_fits(&line, w) {
+                            line
+                        } else {
+                            cut_full = Some(full.clone());
+                            due_ellipsize(&line, w)
+                        }
+                    };
+                    match &due.start {
+                        Some(start) if !due_fits(&full, w) => {
+                            // 줄 높이 14px × 2 — 36px 줄 안에 들어간다(웹도 14px)
+                            let lh = (ty::SMALL.0, 14.0);
+                            let (first, second) = (fit(start.clone()), fit(due.second_line()));
+                            column![t(first, lh, color, theme::regular()), t(second, lh, color, theme::regular())].into()
+                        }
+                        _ => t(fit(full.clone()), ty::SMALL, color, theme::regular()).into(),
+                    }
                 }
-                _ => lbl,
-            };
-            t(shown, ty::BODY, color, theme::regular()).into()
+            }
         }
         None => Icon::DueEmpty.view_hover(24.0, pal.icon, pal.icon_hover).into(),
     };
@@ -700,6 +769,17 @@ pub fn due_cell_in<'a>(app: &'a App, task: &'a TaskRow, anchor: crate::picker::A
         Message::CloseDuePicker,
     )
     .into()
+}
+
+/// 마감일 열의 칸. 글자가 웹처럼 칸 왼쪽 8px 에서 시작하도록 다른 칸(8)보다 여백이 좁다(버튼 여백 4 가 더해진다).
+fn due_col_cell<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
+    container(content)
+        .width(Length::Fixed(width))
+        .height(Length::Fill)
+        .padding(iced::Padding { top: 0.0, right: 2.0, bottom: 0.0, left: 4.0 })
+        .center_y(Length::Fill)
+        .clip(true)
+        .into()
 }
 
 fn cell<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
@@ -1067,7 +1147,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
             Col::CreatedOn => date_cell(Some(task.created_at.as_str()), true),
             Col::Modified => date_cell(Some(task.modified_at.as_str()), true),
             Col::CompletedOn => date_cell(task.completed_at.as_deref(), false),
-            Col::Due => due_cell_in(app, task, crate::picker::Anchor::Row, Some(w)),
+            Col::Due => due_cell(app, task, crate::picker::Anchor::Row, DueLook::List(w)),
             Col::Collab => {
                 let mut av = row![].spacing(-3.0);
                 // 웹: 담당자(보통 나)를 뺀 협업자만, 묶음 전체에 이름을 한 줄에 하나씩 툴팁
@@ -1180,7 +1260,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
             }
         };
         r = r.push(widgets::vline(pal.border, ROW_H));
-        r = r.push(cell(content, w));
+        r = r.push(if c == Col::Due { due_col_cell(content, w) } else { cell(content, w) });
     }
     for &(cf, w) in &layout.cfs {
         let val = task.custom_fields.iter().find(|x| x.gid == cf.gid);
@@ -1256,11 +1336,11 @@ fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, layout: &TableLayout<'a>)
         let mut r = row![container(name).width(layout.subtask_name_len).height(Length::Fill).center_y(Length::Fill).clip(true)];
         for &(c, w) in &layout.cols {
             let content: Element<Message> = match c {
-                Col::Due => due_cell_in(app, st, crate::picker::Anchor::Row, Some(w)),
+                Col::Due => due_cell(app, st, crate::picker::Anchor::Row, DueLook::List(w)),
                 _ => space().into(),
             };
             r = r.push(widgets::vline(pal.border, ROW_H));
-            r = r.push(cell(content, w));
+            r = r.push(if c == Col::Due { due_col_cell(content, w) } else { cell(content, w) });
         }
         for &(_, w) in &layout.cfs {
             r = r.push(widgets::vline(pal.border, ROW_H));
@@ -1561,7 +1641,7 @@ fn card<'a>(app: &'a App, task: &'a TaskRow) -> Element<'a, Message> {
     let has_due = task.due_on.is_some() || task.due_at.is_some();
     let picker_open = app.due_picker.as_ref().is_some_and(|p| p.gid == task.gid);
     if has_due || hovered || picker_open {
-        meta = meta.push(due_cell(app, task, crate::picker::Anchor::Row));
+        meta = meta.push(due_cell(app, task, crate::picker::Anchor::Row, DueLook::Card));
     }
     meta = meta.push(space::horizontal());
     if task.num_likes > 0 || hovered || task.liked {

@@ -1066,7 +1066,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         border: Border { radius: 12.0.into(), width: 1.0, color: pal.border_hover },
         ..Default::default()
     });
-    let due_label: Element<Message> = match dates::range_label(d.row.start_on.as_deref(), d.row.due_on.as_deref(), d.row.due_at.as_deref(), app.s, app.lang, dates::today()) {
+    let due_label: Element<Message> = match dates::range_label(d.row.start_on.as_deref(), d.row.due_on.as_deref(), d.row.due_at.as_deref(), app.s, app.lang, dates::now()) {
         Some((lbl, tone)) => {
             let color = match tone {
                 dates::DueTone::Overdue => pal.danger_text,
@@ -1548,7 +1548,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         .align_y(Alignment::Center)
         .height(Length::Fixed(36.0));
         if hov || picking_this || st.due_on.is_some() || st.due_at.is_some() || st.start_on.is_some() {
-            st_row = st_row.push(list::due_cell(app, st, crate::picker::Anchor::Subtask));
+            st_row = st_row.push(list::due_cell(app, st, crate::picker::Anchor::Subtask, list::DueLook::PaneSubtask));
         }
         if hov || picking_this || st.assignee.is_some() {
             st_row = st_row.push(button(st_avatar).on_press(Message::OpenAssigneePicker(st.gid.clone())).padding(0).style(row_style(Color::TRANSPARENT, None)));

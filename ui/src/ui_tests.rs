@@ -4110,38 +4110,60 @@ fn narrow_list_keeps_name_column_and_scrolls_sideways() {
 
 /// 이름 칸이 최소 폭(NAME_MIN)일 때도 이름 뒤 숫자·하위 작업 담당자가 칸 안에 들어간다
 /// (글자당 7.5px 로 잡은 예산 기준. 예전에는 바닥 10자가 칸보다 넓어 댓글 아이콘·얼굴이 잘렸다).
-/// 마감일 칸보다 긴 날짜(범위·시각)는 글자 중간에서 잘리지 않고 `…` 로 끝난다. 짧은 날짜는 그대로다.
+/// 목록의 마감일 열(웹 실측 2026-12-10, docs/PARITY.md §9): 한 줄에 들어가는 글은 그대로, 긴 범위는 웹처럼
+/// 시작 날짜 / `– 끝` 두 줄로 접는다. 그 한 줄도 안 들어가는 좁은 열에서만 `…` 로 줄인다(글자 중간에서 잘리지 않는다).
 #[test]
-fn due_cell_ellipsizes_long_ranges_instead_of_clipping_mid_word() {
-    use crate::widgets::{ellipsize, fits};
-    // 기본 마감일 열(119px): 흔한 한 날짜 라벨은 줄이지 않는다
-    let n = list::due_chars(119.0);
-    for ok in ["Today", "Tomorrow", "Wednesday", "Dec 12", "Dec 31, 2027", "Today 11:30", "12월 31일", "내일 11:30"] {
-        assert!(fits(ok, n), "{ok:?} must be shown in full in the default due column");
+fn due_cell_wraps_long_ranges_like_the_web_and_ellipsizes_only_when_narrow() {
+    // 글자 폭 추정이 웹 실측 폭(12px)과 3px 안에서 맞는다
+    for (text, web_px) in [("Today", 32.0), ("Tomorrow", 53.0), ("Yesterday", 53.0), ("Dec 17", 38.0), ("Jan 19, 2027", 69.0), ("Today 5:00pm", 75.0),
+        ("Tomorrow 10:00am", 103.0), ("Nov 28 – Dec 16", 89.0), ("Dec 7 – Today 11:50pm", 126.0), ("Dec 20, 2025 – Today", 117.0), ("Today – Dec 11 10:00am", 133.0)]
+    {
+        let got = list::due_text_px(text);
+        assert!((got - web_px).abs() <= 3.0, "{text:?}: estimated {got}px, web {web_px}px");
     }
-    // 범위는 넘친다 → `…` 로 끝나고, 보이는 글은 칸 안쪽 폭(119 - 24)을 넘지 않는다(라틴 7.5px, 한글 12.75px 기준)
-    for long in ["Dec 12 – Wednesday", "Nov 28, 2026 – Jan 3, 2027", "11월 28일 – 수요일", "Wednesday 11:30"] {
-        assert!(!fits(long, n), "{long:?} does not fit 119px");
-        let shown = ellipsize(long, n);
-        assert!(shown.ends_with('…') && shown.chars().count() < long.chars().count(), "{long:?} -> {shown:?}");
-        assert!(fits(&shown, n), "{shown:?} must fit the cell");
+    // 기본 마감일 열(119px): 웹이 한 줄로 그리는 글은 한 줄에 들어간다
+    let w = 119.0;
+    for ok in ["Today", "Wednesday", "Dec 31, 2027", "Tomorrow 10:00am", "Nov 28 – Dec 16", "Dec 12 – 16", "Today – Dec 14", "내일 오전 10:00", "12월 12일 – 16일"] {
+        assert!(list::due_fits(ok, w), "{ok:?} is one line at 120px");
     }
-    // 열을 넓히면 전체가 보인다
-    assert!(fits("Dec 12 – Wednesday", list::due_chars(170.0)));
+    // 웹이 두 줄로 접는 글은 한 줄에 안 들어가고, 접은 각 줄은 들어간다
+    for (first, second) in [("Dec 7", "– Today 11:50pm"), ("Oct 31, 2026", "– Jan 19, 2027"), ("Dec 20, 2025", "– Today"), ("Today", "– Dec 11 10:00am"), ("11월 28일", "– 12월 16일"), ("2026년 10월 31일", "– 2027년 1월 9일")] {
+        assert!(!list::due_fits(&format!("{first} {second}"), w), "{first} {second} wraps at 120px");
+        assert!(list::due_fits(first, w) && list::due_fits(second, w), "{first:?} / {second:?} each fit one line");
+    }
 
-    // 화면: 기본 폭에서는 줄인 글이, 넓힌 열에서는 전체 글이 그려진다
+    // 화면: 기본 폭에서 긴 범위는 두 줄(시작 / – 끝)로 그려지고, 한 줄짜리 전체 글은 그려지지 않는다
     let mut app = fixture();
     app.width = 1600.0;
     let today = crate::dates::today();
     let l = app.my_tasks.as_mut().unwrap();
-    l.tasks[0].start_on = Some((today - chrono::Duration::days(40)).format("%Y-%m-%d").to_string());
-    l.tasks[0].due_on = Some((today + chrono::Duration::days(40)).format("%Y-%m-%d").to_string());
+    l.tasks[0].start_on = Some((today - chrono::Duration::days(400)).format("%Y-%m-%d").to_string());
+    l.tasks[0].due_on = Some((today + chrono::Duration::days(400)).format("%Y-%m-%d").to_string());
     l.tasks[0].due_at = None;
-    let full = crate::dates::range_label(l.tasks[0].start_on.as_deref(), l.tasks[0].due_on.as_deref(), None, app.s, app.lang, today).unwrap().0;
-    assert!(!fits(&full, n), "test setup: {full:?} must be longer than the cell");
+    let due = crate::dates::due_parts(l.tasks[0].start_on.as_deref(), l.tasks[0].due_on.as_deref(), None, app.s, app.lang, crate::dates::now(), crate::dates::TimeShown::TodayTomorrow)
+        .unwrap();
+    let (full, first, second) = (due.one_line(), due.start.clone().unwrap(), due.second_line());
+    assert!(!list::due_fits(&full, w), "test setup: {full:?} must be longer than the cell");
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find(full.as_str()).is_err(), "the one-line range {full:?} must not be drawn in a 119px cell (it would be clipped)");
+        assert!(ui.find(first.as_str()).is_ok(), "first line {first:?}");
+        assert!(ui.find(second.as_str()).is_ok(), "second line {second:?}");
+    }
+
+    // 열을 최소 폭(COL_MIN)까지 좁히면 각 줄을 `…` 로 줄인다
+    use crate::viewopts::{ColId, ColWidthTarget};
+    let _ = app.update(Message::ColResizeStart(ColWidthTarget::Col(ColId::Due), 119.0));
+    let _ = app.update(Message::ColResizeMove(300.0));
+    let _ = app.update(Message::ColResizeMove(50.0));
+    let _ = app.update(Message::ColResizeEnd);
+    let m = list::COL_MIN - 1.0;
+    assert!(!list::due_fits(&second, m), "test setup: {second:?} must not fit the narrowest column");
+    let cut = list::due_ellipsize(&second, m);
+    assert!(cut.ends_with('…') && list::due_fits(&cut, m), "{cut:?} must fit the narrowest column");
     let mut ui = sim(&app);
-    assert!(ui.find(full.as_str()).is_err(), "the full range {full:?} must not be drawn in a 119px cell (it would be clipped)");
-    assert!(ui.find(ellipsize(&full, n).as_str()).is_ok(), "the ellipsized range must be drawn");
+    assert!(ui.find(second.as_str()).is_err(), "the full second line must not be drawn in the narrowest column");
+    assert!(ui.find(cut.as_str()).is_ok(), "the ellipsized second line {cut:?} must be drawn");
 }
 
 #[test]
