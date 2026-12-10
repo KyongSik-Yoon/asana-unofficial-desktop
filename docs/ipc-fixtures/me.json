@@ -1,0 +1,16 @@
+{
+  "gid": "gid",
+  "name": "name",
+  "email": "email",
+  "photo": "photo",
+  "workspaces": [
+    {
+      "gid": "workspaces[0].gid",
+      "name": "workspaces[0].name"
+    }
+  ],
+  "workspace": {
+    "gid": "workspace.gid",
+    "name": "workspace.name"
+  }
+}

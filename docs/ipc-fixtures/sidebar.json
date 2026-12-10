@@ -1,0 +1,32 @@
+{
+  "favorites": [
+    {
+      "gid": "favorites[0].gid",
+      "name": "favorites[0].name",
+      "color": "favorites[0].color",
+      "icon": "favorites[0].icon"
+    }
+  ],
+  "projects": [
+    {
+      "gid": "projects[0].gid",
+      "name": "projects[0].name",
+      "color": "projects[0].color",
+      "icon": "projects[0].icon"
+    }
+  ],
+  "teams": [
+    {
+      "gid": "teams[0].gid",
+      "name": "teams[0].name"
+    }
+  ],
+  "portfolios": [
+    {
+      "gid": "portfolios[0].gid",
+      "name": "portfolios[0].name",
+      "color": "portfolios[0].color",
+      "icon": "portfolios[0].icon"
+    }
+  ]
+}

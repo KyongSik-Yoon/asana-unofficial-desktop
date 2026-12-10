@@ -1,0 +1,38 @@
+{
+  "gid": "gid",
+  "name": "name",
+  "description": "description",
+  "html_description": "html_description",
+  "visibility": "visibility",
+  "permalink_url": "permalink_url",
+  "members": [
+    {
+      "gid": "members[0].gid",
+      "name": "members[0].name",
+      "photo": "members[0].photo"
+    }
+  ],
+  "projects": [
+    {
+      "gid": "projects[0].gid",
+      "name": "projects[0].name",
+      "color": "projects[0].color",
+      "icon": "projects[0].icon",
+      "owner": {
+        "gid": "projects[0].owner.gid",
+        "name": "projects[0].owner.name",
+        "photo": "projects[0].owner.photo"
+      },
+      "team": {
+        "gid": "projects[0].team.gid",
+        "name": "projects[0].team.name"
+      },
+      "privacy_setting": "projects[0].privacy_setting",
+      "modified_at": "projects[0].modified_at",
+      "status": {
+        "status_type": "projects[0].status.status_type",
+        "title": "projects[0].status.title"
+      }
+    }
+  ]
+}

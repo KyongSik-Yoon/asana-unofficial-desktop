@@ -1890,6 +1890,73 @@ mod tests {
         assert_eq!(decode_attachment_header("%FF%FEinvalid"), "%FF%FEinvalid");
     }
 
+    /// `{:#?}` 출력에서 기본값("", None, 0, false, [], {})으로 남은 필드의 경로를 모은다.
+    /// 모든 키를 채운 본보기를 읽었는데 기본값이면, 데몬이 그 키를 보내지 않거나 이름이 다르다는 뜻이다
+    /// (serde 는 모르는 키를 버리고 `#[serde(default)]` 는 없는 키를 채우므로 "읽힌다"만으로는 아무것도 증명하지 못한다).
+    fn unfilled_fields<T: std::fmt::Debug>(v: &T) -> Vec<String> {
+        let text = format!("{v:#?}");
+        let mut stack: Vec<(usize, &str)> = Vec::new();
+        let mut out = Vec::new();
+        for line in text.lines() {
+            let indent = line.len() - line.trim_start().len();
+            let Some((field, rest)) = line.trim_start().split_once(": ") else { continue };
+            if field.is_empty() || !field.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+                continue;
+            }
+            while stack.last().is_some_and(|(i, _)| *i >= indent) {
+                stack.pop();
+            }
+            stack.push((indent, field));
+            if matches!(rest, "\"\"," | "None," | "0," | "0.0," | "false," | "[]," | "{},") {
+                out.push(stack.iter().map(|(_, f)| *f).collect::<Vec<_>>().join("."));
+            }
+        }
+        out
+    }
+
+    /// docs/ipc-fixtures/*.json 은 데몬 응답 타입의 모든 필드를 채워 만든 본보기다(internal/localapi/contract_test.go 가 고정).
+    /// UI 타입이 읽는 필드 가운데 본보기에 없는 것이 있으면 실패한다 — 데몬 쪽 json 태그를 바꾸고 UI 를 안 고친 경우다.
+    #[test]
+    fn ipc_contract_fixtures_fill_every_field_the_ui_reads() {
+        fn check<T: serde::de::DeserializeOwned + std::fmt::Debug>(name: &str, json: &str, allowed: &[&str]) -> T {
+            let v: T = serde_json::from_str(json).unwrap_or_else(|e| panic!("{name}: the UI type cannot read the daemon fixture: {e}"));
+            let missing: Vec<String> = unfilled_fields(&v).into_iter().filter(|p| !allowed.contains(&p.as_str())).collect();
+            assert!(
+                missing.is_empty(),
+                "{name}: the UI reads these fields but the daemon fixture does not fill them (renamed or dropped json tag?): {missing:?}"
+            );
+            v
+        }
+        let me: Me = check("me", include_str!("../../docs/ipc-fixtures/me.json"), &[]);
+        assert_eq!((me.workspace.gid.as_str(), me.workspaces[0].name.as_str()), ("workspace.gid", "workspaces[0].name"));
+        check::<Sidebar>("sidebar", include_str!("../../docs/ipc-fixtures/sidebar.json"), &[]);
+        // 내 작업은 프로젝트 전용 필드를 보내지 않는다(TaskList 가 두 응답을 함께 받는다)
+        let my: TaskList = check(
+            "my_tasks",
+            include_str!("../../docs/ipc-fixtures/my_tasks.json"),
+            &[
+                "name", "color", "icon", "permalink_url", "notes", "due_on", "start_on", "owner", "team", "privacy_setting", "members", "status",
+                "custom_field_settings", "default_custom_type",
+            ],
+        );
+        assert_eq!(my.gid, "list_gid", "my tasks sends its id as list_gid");
+        check::<TaskList>("project", include_str!("../../docs/ipc-fixtures/project.json"), &[]);
+        // 상세 응답의 tags·custom_fields 는 TaskDetail 쪽 필드가 받는다(flatten 한 row 쪽은 비어 있다)
+        let task: TaskDetail = check("task", include_str!("../../docs/ipc-fixtures/task.json"), &["row.tags", "row.custom_fields"]);
+        assert_eq!(task.row.followers[0].gid, "followers[0].gid");
+        assert_eq!(task.inline_images.get("k").map(String::as_str), Some("inline_images.k"));
+        check::<InboxPage>("inbox", include_str!("../../docs/ipc-fixtures/inbox.json"), &[]);
+        check::<ProjectOverview>("project_overview", include_str!("../../docs/ipc-fixtures/project_overview.json"), &[]);
+        check::<PortfolioDetail>("portfolio", include_str!("../../docs/ipc-fixtures/portfolio.json"), &[]);
+        check::<TeamDetail>("team", include_str!("../../docs/ipc-fixtures/team.json"), &[]);
+        check::<UserProfile>("user_profile", include_str!("../../docs/ipc-fixtures/user_profile.json"), &[]);
+        check::<ProjectCustomize>("project_customize", include_str!("../../docs/ipc-fixtures/project_customize.json"), &[]);
+
+        // 검사기 자체: 빠진 키는 경로로 잡힌다(중첩·목록 안 포함)
+        let partial: Me = serde_json::from_str(r#"{"gid":"1","name":"n","email":"e","photo":"p","workspaces":[{"gid":"w"}],"workspace":{"gid":"w","name":"W"}}"#).unwrap();
+        assert_eq!(unfilled_fields(&partial), vec!["workspaces.name".to_string()]);
+    }
+
     #[test]
     fn daemon_log_is_private_appends_and_rotates() {
         use std::io::Write;

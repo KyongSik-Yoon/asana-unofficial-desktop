@@ -5,6 +5,11 @@
 
 시각은 RFC3339 문자열, 날짜는 `YYYY-MM-DD`. 빈 값은 필드 생략이 아니라 `null`/`""`/`[]`.
 
+이 계약은 시험으로 묶여 있다. `docs/ipc-fixtures/*.json` 은 데몬 응답 타입의 모든 필드를 채운 본보기이고,
+데몬 시험(`TestIPCContractFixtures`)은 데몬이 보내는 JSON 이 본보기와 같은지, UI 시험(`ipc_contract_fixtures_fill_every_field_the_ui_reads`)은
+UI 가 읽는 필드가 본보기에 다 있는지 본다. 응답 모양을 바꾸면 이 문서와 UI 타입(`ui/src/ipc.rs`)을 함께 고치고
+`UPDATE_IPC_FIXTURES=1 go test ./internal/localapi -run TestIPCContractFixtures` 로 본보기를 다시 만든다.
+
 ## 공통 타입
 
 ```

@@ -1,0 +1,288 @@
+{
+  "gid": "gid",
+  "name": "name",
+  "completed": true,
+  "completed_at": "completed_at",
+  "due_on": "due_on",
+  "due_at": "due_at",
+  "start_on": "start_on",
+  "resource_subtype": "resource_subtype",
+  "assignee": {
+    "gid": "assignee.gid",
+    "name": "assignee.name",
+    "photo": "assignee.photo"
+  },
+  "section_gid": "section_gid",
+  "my_section_gid": "my_section_gid",
+  "projects": [
+    {
+      "gid": "projects[0].gid",
+      "name": "projects[0].name",
+      "color": "projects[0].color",
+      "icon": "projects[0].icon"
+    }
+  ],
+  "parent_projects": [
+    {
+      "gid": "parent_projects[0].gid",
+      "name": "parent_projects[0].name",
+      "color": "parent_projects[0].color",
+      "icon": "parent_projects[0].icon"
+    }
+  ],
+  "visibility": "visibility",
+  "num_subtasks": 7,
+  "num_likes": 7,
+  "liked": true,
+  "parent": {
+    "gid": "parent.gid",
+    "name": "parent.name"
+  },
+  "custom_status": {
+    "gid": "custom_status.gid",
+    "name": "custom_status.name",
+    "color": "custom_status.color",
+    "abbr": "custom_status.abbr"
+  },
+  "created_at": "created_at",
+  "modified_at": "modified_at",
+  "created_by": {
+    "gid": "created_by.gid",
+    "name": "created_by.name",
+    "photo": "created_by.photo"
+  },
+  "notes": "notes",
+  "html_notes": "html_notes",
+  "approval_status": "approval_status",
+  "followers": [
+    {
+      "gid": "followers[0].gid",
+      "name": "followers[0].name",
+      "photo": "followers[0].photo"
+    }
+  ],
+  "custom_type": {
+    "gid": "custom_type.gid",
+    "name": "custom_type.name"
+  },
+  "custom_status_options": [
+    {
+      "gid": "custom_status_options[0].gid",
+      "name": "custom_status_options[0].name",
+      "color": "custom_status_options[0].color",
+      "abbr": "custom_status_options[0].abbr"
+    }
+  ],
+  "permalink_url": "permalink_url",
+  "memberships": [
+    {
+      "project": {
+        "gid": "memberships[0].project.gid",
+        "name": "memberships[0].project.name",
+        "color": "memberships[0].project.color",
+        "icon": "memberships[0].project.icon"
+      },
+      "section": {
+        "gid": "memberships[0].section.gid",
+        "name": "memberships[0].section.name"
+      }
+    }
+  ],
+  "tags": [
+    {
+      "gid": "tags[0].gid",
+      "name": "tags[0].name",
+      "color": "tags[0].color"
+    }
+  ],
+  "custom_fields": [
+    {
+      "gid": "custom_fields[0].gid",
+      "name": "custom_fields[0].name",
+      "description": "custom_fields[0].description",
+      "type": "custom_fields[0].type",
+      "display_value": "custom_fields[0].display_value",
+      "enum_color": "custom_fields[0].enum_color",
+      "enum_value_gid": "custom_fields[0].enum_value_gid",
+      "multi_enum_values": [
+        {
+          "gid": "custom_fields[0].multi_enum_values[0].gid",
+          "name": "custom_fields[0].multi_enum_values[0].name",
+          "color": "custom_fields[0].multi_enum_values[0].color",
+          "enabled": true
+        }
+      ],
+      "enum_options": [
+        {
+          "gid": "custom_fields[0].enum_options[0].gid",
+          "name": "custom_fields[0].enum_options[0].name",
+          "color": "custom_fields[0].enum_options[0].color",
+          "enabled": true
+        }
+      ],
+      "number_value": 1.5,
+      "text_value": "custom_fields[0].text_value",
+      "date_value": "custom_fields[0].date_value",
+      "enabled": true
+    }
+  ],
+  "dependencies": [
+    {
+      "gid": "dependencies[0].gid",
+      "name": "dependencies[0].name",
+      "completed": true
+    }
+  ],
+  "dependents": [
+    {
+      "gid": "dependents[0].gid",
+      "name": "dependents[0].name",
+      "completed": true
+    }
+  ],
+  "attachments": [
+    {
+      "gid": "attachments[0].gid",
+      "name": "attachments[0].name",
+      "host": "attachments[0].host",
+      "view_url": "attachments[0].view_url",
+      "download_url": "attachments[0].download_url",
+      "created_at": "attachments[0].created_at",
+      "size": 7
+    }
+  ],
+  "inline_images": {
+    "k": "inline_images.k"
+  },
+  "subtasks": [
+    {
+      "gid": "subtasks[0].gid",
+      "name": "subtasks[0].name",
+      "completed": true,
+      "completed_at": "subtasks[0].completed_at",
+      "due_on": "subtasks[0].due_on",
+      "due_at": "subtasks[0].due_at",
+      "start_on": "subtasks[0].start_on",
+      "resource_subtype": "subtasks[0].resource_subtype",
+      "assignee": {
+        "gid": "subtasks[0].assignee.gid",
+        "name": "subtasks[0].assignee.name",
+        "photo": "subtasks[0].assignee.photo"
+      },
+      "section_gid": "subtasks[0].section_gid",
+      "my_section_gid": "subtasks[0].my_section_gid",
+      "projects": [
+        {
+          "gid": "subtasks[0].projects[0].gid",
+          "name": "subtasks[0].projects[0].name",
+          "color": "subtasks[0].projects[0].color",
+          "icon": "subtasks[0].projects[0].icon"
+        }
+      ],
+      "parent_projects": [
+        {
+          "gid": "subtasks[0].parent_projects[0].gid",
+          "name": "subtasks[0].parent_projects[0].name",
+          "color": "subtasks[0].parent_projects[0].color",
+          "icon": "subtasks[0].parent_projects[0].icon"
+        }
+      ],
+      "visibility": "subtasks[0].visibility",
+      "num_subtasks": 7,
+      "num_likes": 7,
+      "liked": true,
+      "parent": {
+        "gid": "subtasks[0].parent.gid",
+        "name": "subtasks[0].parent.name"
+      },
+      "custom_status": {
+        "gid": "subtasks[0].custom_status.gid",
+        "name": "subtasks[0].custom_status.name",
+        "color": "subtasks[0].custom_status.color",
+        "abbr": "subtasks[0].custom_status.abbr"
+      },
+      "followers": [
+        {
+          "gid": "subtasks[0].followers[0].gid",
+          "name": "subtasks[0].followers[0].name",
+          "photo": "subtasks[0].followers[0].photo"
+        }
+      ],
+      "tags": [
+        {
+          "gid": "subtasks[0].tags[0].gid",
+          "name": "subtasks[0].tags[0].name",
+          "color": "subtasks[0].tags[0].color"
+        }
+      ],
+      "custom_fields": [
+        {
+          "gid": "subtasks[0].custom_fields[0].gid",
+          "name": "subtasks[0].custom_fields[0].name",
+          "description": "subtasks[0].custom_fields[0].description",
+          "type": "subtasks[0].custom_fields[0].type",
+          "display_value": "subtasks[0].custom_fields[0].display_value",
+          "enum_color": "subtasks[0].custom_fields[0].enum_color",
+          "enum_value_gid": "subtasks[0].custom_fields[0].enum_value_gid",
+          "multi_enum_values": [
+            {
+              "gid": "subtasks[0].custom_fields[0].multi_enum_values[0].gid",
+              "name": "subtasks[0].custom_fields[0].multi_enum_values[0].name",
+              "color": "subtasks[0].custom_fields[0].multi_enum_values[0].color",
+              "enabled": true
+            }
+          ],
+          "enum_options": [
+            {
+              "gid": "subtasks[0].custom_fields[0].enum_options[0].gid",
+              "name": "subtasks[0].custom_fields[0].enum_options[0].name",
+              "color": "subtasks[0].custom_fields[0].enum_options[0].color",
+              "enabled": true
+            }
+          ],
+          "number_value": 1.5,
+          "text_value": "subtasks[0].custom_fields[0].text_value",
+          "date_value": "subtasks[0].custom_fields[0].date_value",
+          "enabled": true
+        }
+      ],
+      "created_at": "subtasks[0].created_at",
+      "modified_at": "subtasks[0].modified_at",
+      "created_by": {
+        "gid": "subtasks[0].created_by.gid",
+        "name": "subtasks[0].created_by.name",
+        "photo": "subtasks[0].created_by.photo"
+      }
+    }
+  ],
+  "stories": [
+    {
+      "gid": "stories[0].gid",
+      "type": "stories[0].type",
+      "resource_subtype": "stories[0].resource_subtype",
+      "text": "stories[0].text",
+      "html_text": "stories[0].html_text",
+      "created_at": "stories[0].created_at",
+      "created_by": {
+        "gid": "stories[0].created_by.gid",
+        "name": "stories[0].created_by.name",
+        "photo": "stories[0].created_by.photo"
+      },
+      "num_likes": 7,
+      "liked": true,
+      "is_pinned": true,
+      "is_editable": true,
+      "is_edited": true,
+      "permalink_url": "stories[0].permalink_url",
+      "comment_gid": "stories[0].comment_gid",
+      "anchor_gid": "stories[0].anchor_gid",
+      "reaction_summary": [
+        {
+          "emoji_base": "stories[0].reaction_summary[0].emoji_base",
+          "count": 7,
+          "reacted": true
+        }
+      ]
+    }
+  ]
+}
