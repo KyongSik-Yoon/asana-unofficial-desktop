@@ -939,6 +939,9 @@ mod comment_markup_tests {
     fn formatting_survives_edit() {
         for (html, md) in [
             ("<body>a <strong>b</strong> <em>i</em> <u>u</u> <s>s</s> <code>c</code></body>", "a **b** *i* __u__ ~~s~~ `c`"),
+            // 한글에 바로 붙은 서식(닫는 표식 앞이 괄호, 뒤가 글자) — CommonMark 는 이 꼴에서 굵게를 놓친다
+            ("<body><strong>텍스트(괄호)</strong>입니다</body>", "**텍스트(괄호)**입니다"),
+            ("<body>가<em>나(다)</em>라</body>", "가*나(다)*라"),
             ("<body>see <a href=\"https://x.com/a\">link</a> now</body>", "see [link](https://x.com/a) now"),
             ("<body>check <a href=\"https://x.com/a_b__c\">https://x.com/a_b__c</a> now</body>", "check https://x.com/a_b__c now"),
             ("<body><ul><li>a</li><li>b <strong>b2</strong></li></ul>after</body>", "- a\n- b **b2**\nafter"),
