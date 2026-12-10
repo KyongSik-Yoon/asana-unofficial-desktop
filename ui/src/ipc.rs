@@ -917,15 +917,27 @@ pub fn daemon_log_path(state_home: Option<std::ffi::OsString>, home: Option<std:
 
 const DAEMON_LOG_MAX: u64 = 1 << 20;
 
+/// 로그가 1MiB 를 넘으면 `.old` 로 복사하고 원본을 비운다. 이름을 바꾸지 않고 비우는 이유: 데몬은 UI 보다 오래 살고
+/// 이 파일을 이어 쓰기(O_APPEND)로 쥐고 있어서, 비우면 그 자리에서 계속 쓰지만 이름을 바꾸면 옛 파일에 끝없이 쓴다.
+/// UI 가 켜질 때마다 부른다(데몬이 이미 떠 있어도) — 데몬은 UI 가 붙어 있을 때만 폴링하므로 이걸로 크기가 묶인다.
+pub fn rotate_daemon_log(path: &std::path::Path) {
+    if !std::fs::metadata(path).is_ok_and(|m| m.len() > DAEMON_LOG_MAX) {
+        return;
+    }
+    if std::fs::copy(path, path.with_extension("log.old")).is_ok()
+        && let Ok(f) = std::fs::OpenOptions::new().write(true).open(path)
+    {
+        let _ = f.set_len(0);
+    }
+}
+
 /// 로그 파일을 이어 쓰기로 연다. 사용자 전용(디렉터리 0700, 파일 0600)이고, 1MiB 를 넘으면 `.old` 로 넘기고 새로 쓴다.
 pub fn open_daemon_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     if let Some(dir) = path.parent() {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     }
-    if std::fs::metadata(path).is_ok_and(|m| m.len() > DAEMON_LOG_MAX) {
-        let _ = std::fs::rename(path, path.with_extension("log.old"));
-    }
+    rotate_daemon_log(path);
     let f = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path)?;
     // 예전에 다른 권한으로 만들어진 파일도 사용자 전용으로 맞춘다
     f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
@@ -1190,6 +1202,9 @@ pub(crate) fn enc(s: &str) -> String {
 
 /// 데몬에 연결하고, 안 되면 한 번 띄운 뒤 최대 5초 기다린다.
 pub async fn ensure_daemon() -> Result<Me, String> {
+    if let Some(p) = daemon_log_path(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME")) {
+        rotate_daemon_log(&p);
+    }
     if let Ok(me) = json::<Me>("GET", "/v1/me", None).await {
         return Ok(me);
     }
@@ -1895,11 +1910,19 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "first\nsecond\n", "append, not truncate");
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
-        // 1MiB 를 넘으면 .old 로 넘기고 새 파일로 시작한다
-        std::fs::write(&path, vec![b'x'; (DAEMON_LOG_MAX + 1) as usize]).unwrap();
-        drop(open_daemon_log(&path).unwrap());
+        // 1MiB 를 넘으면 .old 로 넘기고 비운다. 살아 있는 데몬(이어 쓰기로 쥔 핸들)은 비운 파일에 계속 쓴다.
+        std::fs::remove_file(&path).unwrap();
+        let mut daemon = open_daemon_log(&path).unwrap();
+        daemon.write_all(&vec![b'x'; (DAEMON_LOG_MAX + 1) as usize]).unwrap();
+        rotate_daemon_log(&path);
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
         assert_eq!(std::fs::metadata(path.with_extension("log.old")).unwrap().len(), DAEMON_LOG_MAX + 1);
+        writeln!(daemon, "after").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n", "the running daemon keeps writing to the emptied file, not to .old");
+        assert_eq!(std::fs::metadata(path.with_extension("log.old")).unwrap().len(), DAEMON_LOG_MAX + 1);
+        // 작은 파일은 건드리지 않는다
+        rotate_daemon_log(&path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
         let _ = std::fs::remove_dir_all(&root);
     }
 
