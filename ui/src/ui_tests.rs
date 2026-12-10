@@ -2131,24 +2131,118 @@ fn section_rename_outside_click_exits_and_saves_when_changed() {
     assert_eq!(app.my_tasks.as_ref().unwrap().sections[0].name, "In progress");
 }
 
+/// 글자를 치고 결과가 오기 전에 Enter 를 누르면, 이전 검색어의 목록에서 고르지 않고 새 결과가 온 뒤에 고른다.
+/// (옛 목록의 첫 사람이 담당자가 되거나, 엉뚱한 사람이 협업자로 붙거나, 다른 사람이 멘션되지 않게)
+#[test]
+fn enter_before_results_arrive_waits_for_the_results_of_what_was_typed() {
+    use crate::ipc::{Typeahead, TypeaheadUser};
+    let user = |gid: &str, name: &str| TypeaheadUser { gid: gid.into(), name: name.into(), ..Default::default() };
+    let users = |v: &[(&str, &str)]| Typeahead { users: v.iter().map(|(g, n)| user(g, n)).collect(), ..Default::default() };
+
+    // 담당자 고르기
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let before = app.find_row("t1").unwrap().assignee.as_ref().map(|u| u.gid.clone());
+    let _ = app.update(Message::OpenAssigneePicker("t1".into()));
+    let seq = app.assignee_picker.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::AssigneeResults(seq, Ok(users(&[("u1", "Aiden"), ("u2", "David")]))));
+    let _ = app.update(Message::AssigneeQuery("dav".into()));
+    let _ = app.update(Message::AssigneeSubmit);
+    assert!(app.assignee_picker.is_some(), "Enter while the lookup is in flight must not pick yet");
+    assert_eq!(app.find_row("t1").unwrap().assignee.as_ref().map(|u| u.gid.clone()), before, "nobody from the old list gets assigned");
+    // 늦게 온 옛 조회 결과는 무시된다
+    let _ = app.update(Message::AssigneeResults(seq, Ok(users(&[("u9", "Stale")]))));
+    assert!(app.assignee_picker.is_some());
+    let seq = app.assignee_picker.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::AssigneeResults(seq, Ok(users(&[("u2", "David")]))));
+    assert!(app.assignee_picker.is_none(), "the pending Enter picks once the right results are in");
+    assert_eq!(app.find_row("t1").unwrap().assignee.as_ref().map(|u| u.gid.as_str()), Some("u2"));
+
+    // 더 치면 기다리던 Enter 는 취소된다. 조회가 실패하면 아무도 고르지 않고 옛 목록도 지운다.
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let _ = app.update(Message::OpenAssigneePicker("t1".into()));
+    let seq = app.assignee_picker.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::AssigneeResults(seq, Ok(users(&[("u1", "Aiden")]))));
+    let _ = app.update(Message::AssigneeQuery("d".into()));
+    let _ = app.update(Message::AssigneeSubmit);
+    let _ = app.update(Message::AssigneeQuery("da".into()));
+    let seq = app.assignee_picker.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::AssigneeResults(seq, Ok(users(&[("u2", "David")]))));
+    assert!(app.assignee_picker.is_some(), "typing again cancels the pending Enter");
+    let _ = app.update(Message::AssigneeQuery("dax".into()));
+    let _ = app.update(Message::AssigneeSubmit);
+    let seq = app.assignee_picker.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::AssigneeResults(seq, Err("offline".into())));
+    assert!(app.assignee_picker.as_ref().is_some_and(|p| p.results.is_none()), "a failed lookup picks nobody and drops the old list");
+
+    // 패널 고르기(협업자)
+    let mut app = with_pane("default_task");
+    let _ = app.update(Message::OpenPanePicker(crate::PickKind::Followers));
+    let seq = app.pane_picker.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::PanePickerResults(seq, Ok(users(&[("u1", "Aiden"), ("u2", "David")]))));
+    let _ = app.update(Message::PanePickerQuery("dav".into()));
+    let waited = app.update(Message::PanePickerSubmit);
+    // 고르면 고르기가 닫히고 추가 요청이 나간다 — 조회 중에는 둘 다 일어나지 않는다
+    assert!(app.pane_picker.is_some() && waited.units() == 0, "nobody from the old list is added");
+    let seq = app.pane_picker.as_ref().unwrap().seq_for_test();
+    let added = app.update(Message::PanePickerResults(seq, Ok(users(&[("u2", "David")]))));
+    assert!(app.pane_picker.is_none() && added.units() > 0, "the pending Enter adds the person that was typed");
+
+    // 멘션
+    let mut app = with_pane("default_task");
+    let _ = app.update(Message::InsertAt);
+    let seq = app.mention.as_ref().unwrap().seq_for_test();
+    assert!(app.mention.as_ref().unwrap().waiting());
+    let _ = app.update(Message::MentionResults(seq, Ok(users(&[("u1", "Aiden")]))));
+    assert!(!app.mention.as_ref().unwrap().waiting());
+    let typed: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(iced::widget::Id::new(pane::COMMENT_ID)).expect("comment editor");
+        ui.typewrite("Al");
+        ui.into_messages().collect()
+    };
+    apply(&mut app, typed);
+    assert_eq!(app.mention.as_ref().map(|m| m.query.as_str()), Some("Al"));
+    assert!(app.mention.as_ref().unwrap().waiting(), "the list on screen is still the one for the old query");
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(iced::widget::Id::new(pane::COMMENT_ID)).expect("comment editor");
+        ui.tap_key(Key::Named(Named::Enter));
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::MentionPickWhenReady)), "Enter during the lookup waits: {msgs:?}");
+    assert!(!msgs.iter().any(|m| matches!(m, Message::PickMention(..))), "and does not pick from the old list: {msgs:?}");
+    apply(&mut app, msgs);
+    assert_eq!(app.mention.as_ref().map(|m| m.query.as_str()), Some("Al"));
+    let seq = app.mention.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::MentionResults(seq, Ok(users(&[("u7", "Alvin")]))));
+    let d = app.draft.as_ref().unwrap();
+    assert_eq!(d.comment.text().trim_end(), "@Alvin");
+    assert_eq!(d.mentions, vec![("Alvin".to_string(), "u7".to_string())]);
+}
+
 #[test]
 fn assignee_picker_arrow_keys_navigate_popup_not_task_list() {
     let mut app = fixture();
     let _ = app.update(Message::OpenTask("t1".into()));
     let _ = app.update(Message::OpenAssigneePicker("t1".into()));
-    app.assignee_picker.as_mut().unwrap().results = Some(vec![
+    let seq = app.assignee_picker.as_ref().unwrap().seq_for_test();
+    let users = vec![
         crate::ipc::TypeaheadUser { gid: "u1".into(), name: "Aiden".into(), email: Some("aiden@example.com".into()), photo: None },
         crate::ipc::TypeaheadUser { gid: "u2".into(), name: "David".into(), email: Some("david@example.com".into()), photo: None },
-    ]);
+    ];
+    let _ = app.update(Message::AssigneeResults(seq, Ok(crate::ipc::Typeahead { users, ..Default::default() })));
     // 아래 방향키를 눌러도 좌측 태스크 목록 선택(t1)과 패널이 이동하지 않고 피커 내부 항목만 이동한다
     key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::empty());
     assert_eq!(app.tab().selected.as_deref(), Some("t1"));
     assert_eq!(app.tab().pane.as_deref(), Some("t1"));
     assert_eq!(app.assignee_picker.as_ref().unwrap().selected, 1);
-    // Enter 로 선택된 담당자(David)가 바로 배정된다
+    // Enter 로 선택된 담당자(둘째 줄 — 검색어가 비면 "나"가 맨 앞에 온다)가 바로 배정된다
+    let second = app.assignee_picker.as_ref().unwrap().results.as_ref().unwrap()[1].gid.clone();
     let _ = app.update(Message::AssigneeSubmit);
     assert!(app.assignee_picker.is_none());
-    assert_eq!(app.find_row("t1").unwrap().assignee.as_ref().map(|u| u.gid.as_str()), Some("u2"));
+    assert_eq!(app.find_row("t1").unwrap().assignee.as_ref().map(|u| u.gid.clone()), Some(second));
 }
 
 #[test]

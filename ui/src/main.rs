@@ -375,6 +375,17 @@ pub struct Mention {
     pub results: Option<Vec<ipc::TypeaheadUser>>,
     pub selected: usize,
     seq: u64,
+    /// 지금 보이는 결과가 속한 조회 순번. `seq` 와 다르면 그 결과는 이전 검색어의 것이다(조회 중).
+    results_seq: u64,
+    /// 결과가 오기 전에 Enter/Tab 을 눌렀다 — 결과가 오면 맨 위를 고른다.
+    pick_pending: bool,
+}
+
+impl Mention {
+    /// 조회 중: 보이는 목록은 지금 검색어의 것이 아니다.
+    pub fn waiting(&self) -> bool {
+        self.results_seq != self.seq
+    }
 }
 
 #[cfg(test)]
@@ -523,6 +534,10 @@ pub struct PanePicker {
     pub results: Option<ipc::Typeahead>,
     pub selected: usize,
     seq: u64,
+    /// 지금 보이는 결과가 속한 조회 순번(`seq` 와 다르면 조회 중)
+    results_seq: u64,
+    /// 결과가 오기 전에 Enter 를 눌렀다 — 결과가 오면 고른다
+    submit_pending: bool,
 }
 
 #[cfg(test)]
@@ -539,6 +554,17 @@ pub struct AssigneePicker {
     pub results: Option<Vec<ipc::TypeaheadUser>>,
     pub selected: usize,
     seq: u64,
+    /// 지금 보이는 결과가 속한 조회 순번(`seq` 와 다르면 조회 중)
+    results_seq: u64,
+    /// 결과가 오기 전에 Enter 를 눌렀다 — 결과가 오면 고른다
+    submit_pending: bool,
+}
+
+#[cfg(test)]
+impl AssigneePicker {
+    pub fn seq_for_test(&self) -> u64 {
+        self.seq
+    }
 }
 
 pub struct App {
@@ -1028,6 +1054,7 @@ pub enum Message {
     /// 수신함 탭: false = Activity, true = @Mentioned
     InboxTab(bool),
     MentionResults(u64, Result<ipc::Typeahead, String>),
+    MentionPickWhenReady,
     MentionMove(i32),
     /// 멘션 고르기(gid, 이름)
     PickMention(String, String),
@@ -2015,6 +2042,7 @@ impl App {
                 }
                 m.seq += 1;
                 m.query = q.clone();
+                m.pick_pending = false;
                 let seq = m.seq;
                 self.typeahead_task(ipc::TypeCh::Mention, true, "user", q, move |r| Message::MentionResults(seq, r))
             }
@@ -3141,11 +3169,27 @@ impl App {
                 }
                 Task::batch([iced::widget::operation::focus(pane::COMMENT_ID), self.refresh_mention_for(MentionTarget::Comment)])
             }
+            // 결과가 오기 전의 Enter/Tab: 이전 검색어의 목록에서 고르지 않고 기다린다
+            Message::MentionPickWhenReady => {
+                if let Some(m) = self.mention.as_mut() {
+                    m.pick_pending = m.waiting();
+                }
+                Task::none()
+            }
             Message::MentionResults(seq, r) => {
                 if let Some(m) = self.mention.as_mut()
                     && m.seq == seq
-                    && let Ok(t) = r
                 {
+                    m.results_seq = seq;
+                    let pick = std::mem::take(&mut m.pick_pending);
+                    let Ok(t) = r else {
+                        // 조회 실패: 이전 검색어의 목록을 지금 것처럼 두지 않는다
+                        m.results = None;
+                        return Task::none();
+                    };
+                    if pick && let Some(u) = t.users.first() {
+                        return self.update(Message::PickMention(u.gid.clone(), u.name.clone()));
+                    }
                     let target = m.target;
                     let was_empty = m.results.as_ref().is_none_or(Vec::is_empty);
                     let has_items = !t.users.is_empty();
@@ -4551,17 +4595,26 @@ impl App {
                 if self.tab().pane.is_none() {
                     return Task::none();
                 }
-                self.pane_picker = Some(PanePicker { kind, query: String::new(), results: None, selected: 0, seq: 0 });
+                self.pane_picker = Some(PanePicker { kind, query: String::new(), results: None, selected: 0, seq: 0, results_seq: 0, submit_pending: false });
                 Task::batch([self.fetch_pane_picker(false), iced::widget::operation::focus(pane::PICKER_ID)])
             }
             Message::PanePickerQuery(q) => {
                 if let Some(p) = self.pane_picker.as_mut() {
                     p.query = q;
                     p.selected = 0;
+                    p.submit_pending = false;
                 }
                 self.fetch_pane_picker(true)
             }
             Message::PanePickerSubmit => {
+                // 조회 중(보이는 목록은 이전 검색어의 것)이면 지금 고르지 않고, 결과가 오면 고른다 —
+                // 옛 목록의 첫 항목이 붙거나 이미 있는 태그를 또 만들지 않게
+                if let Some(p) = self.pane_picker.as_mut()
+                    && p.results_seq != p.seq
+                {
+                    p.submit_pending = true;
+                    return Task::none();
+                }
                 let picked = self.tab().pane.as_deref()
                     .and_then(|g| self.details.get(g))
                     .and_then(|d| {
@@ -4577,12 +4630,22 @@ impl App {
             Message::PanePickerResults(seq, r) => {
                 if let Some(p) = self.pane_picker.as_mut()
                     && p.seq == seq
-                    && let Ok(t) = r
                 {
+                    p.results_seq = seq;
+                    let submit = std::mem::take(&mut p.submit_pending);
+                    let Ok(t) = r else {
+                        // 조회 실패: 이전 검색어의 목록을 지금 것처럼 두지 않는다
+                        p.results = None;
+                        return Task::none();
+                    };
                     let photos: Vec<Option<String>> = t.users.iter().map(|u| u.photo.clone()).collect();
                     p.results = Some(t);
                     p.selected = 0;
-                    return self.want_images(photos.iter().map(|x| x.as_deref()));
+                    let imgs = self.want_images(photos.iter().map(|x| x.as_deref()));
+                    if submit {
+                        return Task::batch([imgs, self.update(Message::PanePickerSubmit)]);
+                    }
+                    return imgs;
                 }
                 Task::none()
             }
@@ -5280,10 +5343,19 @@ impl App {
                 if let Some(p) = self.assignee_picker.as_mut() {
                     p.query = q;
                     p.selected = 0;
+                    p.submit_pending = false;
                 }
                 self.fetch_assignees(true)
             }
             Message::AssigneeSubmit => {
+                // 조회 중(보이는 목록은 이전 검색어의 것)이면 지금 고르지 않고, 결과가 오면 고른다 —
+                // 옛 목록의 첫 사람이 담당자가 되지 않게
+                if let Some(p) = self.assignee_picker.as_mut()
+                    && p.results_seq != p.seq
+                {
+                    p.submit_pending = true;
+                    return Task::none();
+                }
                 let picked = self.assignee_picker.as_ref().and_then(|p| {
                     let users = p.results.as_ref()?;
                     let count = users.len().min(8);
@@ -5301,8 +5373,14 @@ impl App {
             Message::AssigneeResults(seq, r) => {
                 if let Some(p) = self.assignee_picker.as_mut()
                     && p.seq == seq
-                    && let Ok(t) = r
                 {
+                    p.results_seq = seq;
+                    let submit = std::mem::take(&mut p.submit_pending);
+                    let Ok(t) = r else {
+                        // 조회 실패: 이전 검색어의 목록을 지금 것처럼 두지 않는다
+                        p.results = None;
+                        return Task::none();
+                    };
                     let mut users = t.users;
                     // 웹: 검색어가 비면 나를 맨 앞에
                     if p.query.trim().is_empty()
@@ -5314,7 +5392,11 @@ impl App {
                     let photos: Vec<Option<String>> = users.iter().map(|u| u.photo.clone()).collect();
                     p.results = Some(users);
                     p.selected = 0;
-                    return self.want_images(photos.iter().map(|x| x.as_deref()));
+                    let imgs = self.want_images(photos.iter().map(|x| x.as_deref()));
+                    if submit {
+                        return Task::batch([imgs, self.update(Message::AssigneeSubmit)]);
+                    }
+                    return imgs;
                 }
                 Task::none()
             }
