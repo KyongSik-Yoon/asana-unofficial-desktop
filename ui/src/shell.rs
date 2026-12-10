@@ -93,7 +93,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let body: Element<Message> = match &app.conn {
         Conn::Connecting => crate::loading::connecting(pal, app.loading_phase, app.s.connecting),
         Conn::NoToken => no_token_view(app),
-        Conn::Failed(e) => center_note(app, e, Some(Message::Retry)),
+        Conn::Failed(e) => center_note(app, connect_failure_headline(app.s, e), e, Some(Message::Retry)),
         Conn::Ready => {
             let mut main = row![];
             if app.sidebar_open {
@@ -140,12 +140,27 @@ pub fn view(app: &App) -> Element<'_, Message> {
     stack(layers).into()
 }
 
-fn center_note<'a>(app: &'a App, msg: &'a str, retry: Option<Message>) -> Element<'a, Message> {
+/// 시작 화면의 실패 사유를 사람이 읽을 문장으로 고른다. 오류 원문(소켓 경로·업스트림 오류)은 그 아래에 작게 보인다 —
+/// 원문만 보이면 "daemon socket …: No such file or directory" 같은 글에서 무엇을 해야 할지 알 수 없다.
+pub(crate) fn connect_failure_headline(s: &crate::i18n::S, err: &str) -> &'static str {
+    if err.starts_with("daemon socket") {
+        s.daemon_unreachable
+    } else if err.starts_with("timeout:") || matches!(crate::ipc::error_status(err), Some(500..=599)) {
+        s.server_unreachable
+    } else {
+        s.connect_failed
+    }
+}
+
+fn center_note<'a>(app: &'a App, headline: &'a str, detail: &'a str, retry: Option<Message>) -> Element<'a, Message> {
     let pal = app.pal;
-    let mut col = column![t(msg, ty::BODY, pal.text_weak, theme::regular()).wrapping(iced::widget::text::Wrapping::Word)]
-        .spacing(12)
-        .align_x(Alignment::Center)
-        .max_width(560);
+    let mut col = column![
+        t(headline, ty::BODY, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word).center(),
+        t(detail, ty::SMALL, pal.text_weak, theme::regular()).wrapping(iced::widget::text::Wrapping::WordOrGlyph).center(),
+    ]
+    .spacing(12)
+    .align_x(Alignment::Center)
+    .max_width(560);
     if let Some(m) = retry {
         col = col.push(
             button(t(app.s.retry, ty::BODY, pal.text, theme::medium()))

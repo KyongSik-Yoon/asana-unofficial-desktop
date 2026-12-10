@@ -3071,6 +3071,30 @@ fn flush_draft_failure_restores_dirty_and_orig() {
     assert!(!app.draft.as_ref().unwrap().save_failed);
 }
 
+/// 시작 화면의 실패 문장: 데몬에 못 붙음 / Asana 에서 답이 없음(5xx·시간 초과) / 그 밖 — 오류 원문이 아니라 무엇을 할지 말한다.
+#[test]
+fn start_screen_failure_says_what_to_do_instead_of_only_the_raw_error() {
+    use crate::i18n::{EN, KO};
+    use crate::shell::connect_failure_headline as h;
+    let no_daemon = "daemon socket /run/user/1000/asana-desktop/daemon.sock: No such file or directory (os error 2)";
+    let offline = "Get \"https://app.asana.com/api/1.0/users/me\": dial tcp: lookup app.asana.com: no such host (502)";
+    assert_eq!(h(&KO, no_daemon), KO.daemon_unreachable);
+    assert_eq!(h(&KO, "daemon socket /tmp/a.sock timed out"), KO.daemon_unreachable);
+    assert_eq!(h(&KO, offline), KO.server_unreachable);
+    assert_eq!(h(&EN, "upstream timeout (504)"), EN.server_unreachable);
+    assert_eq!(h(&EN, "Service Unavailable (503)"), EN.server_unreachable);
+    assert_eq!(h(&EN, "timeout: GET /v1/me"), EN.server_unreachable);
+    // 4xx 는 인터넷 문제가 아니다 — 일반 문장 + 원문
+    assert_eq!(h(&KO, "Forbidden (403)"), KO.connect_failed);
+    assert_eq!(h(&EN, "decode /v1/me: missing field `gid`"), EN.connect_failed);
+    // 두 언어 모두 문장이 비어 있지 않고 서로 다르다
+    for s in [&KO, &EN] {
+        assert!(!s.daemon_unreachable.is_empty() && !s.server_unreachable.is_empty() && !s.connect_failed.is_empty());
+        assert_ne!(s.daemon_unreachable, s.server_unreachable);
+    }
+    assert!(KO.daemon_unreachable.contains("asanad") && EN.daemon_unreachable.contains("asanad"));
+}
+
 /// 고친 글이 저장되기 전에 끄면(Ctrl+Q·창 닫기·트레이 종료) 먼저 저장을 보내고, 그 결과를 받은 뒤에 끈다.
 #[test]
 fn quit_sends_an_unsaved_edit_first_and_waits_for_the_result() {

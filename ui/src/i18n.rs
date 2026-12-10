@@ -119,6 +119,12 @@ pub struct S {
     pub recents: &'static str,
     pub loading: &'static str,
     pub retry: &'static str,
+    /// 시작 화면: 데몬(asanad)에 붙지 못했다
+    pub daemon_unreachable: &'static str,
+    /// 시작 화면: 데몬은 떴지만 Asana 에서 답을 받지 못했다(오프라인·서버 장애·시간 초과)
+    pub server_unreachable: &'static str,
+    /// 시작 화면: 그 밖의 실패
+    pub connect_failed: &'static str,
     pub rich_notes_hint: &'static str,
     pub work: &'static str,
     pub starred: &'static str,
@@ -208,6 +214,9 @@ pub static KO: S = S {
     recents: "최근 항목",
     loading: "불러오는 중...",
     retry: "다시 시도",
+    daemon_unreachable: "백그라운드 프로그램(asanad)에 연결하지 못했습니다. 설치되어 있는지 확인한 뒤 다시 시도하세요.",
+    server_unreachable: "Asana 에서 응답을 받지 못했습니다. 인터넷 연결을 확인한 뒤 다시 시도하세요.",
+    connect_failed: "연결하지 못했습니다.",
     rich_notes_hint: "표·이미지가 포함된 설명은 브라우저에서 편집합니다",
     work: "업무",
     starred: "즐겨찾기",
@@ -297,6 +306,9 @@ pub static EN: S = S {
     recents: "Recents",
     loading: "Loading...",
     retry: "Retry",
+    daemon_unreachable: "Couldn't reach the background service (asanad). Check that it's installed, then retry.",
+    server_unreachable: "Couldn't get a response from Asana. Check your internet connection, then try again.",
+    connect_failed: "Couldn't connect.",
     rich_notes_hint: "Descriptions with tables or images are edited in the browser",
     work: "Work",
     starred: "Starred",
