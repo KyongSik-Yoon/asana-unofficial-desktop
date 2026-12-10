@@ -4121,13 +4121,18 @@ fn due_cell_wraps_long_ranges_like_the_web_and_ellipsizes_only_when_narrow() {
         let got = list::due_text_px(text);
         assert!((got - web_px).abs() <= 3.0, "{text:?}: estimated {got}px, web {web_px}px");
     }
+    // 한국어는 웹을 못 재서 앱 캡처에서 잰 폭과 맞춘다(한글 한 글자 약 10.4px)
+    for (text, app_px) in [("일요일", 31.0), ("2026년 10월 31일", 95.0), ("– 2027년 1월 9일", 91.0)] {
+        let got = list::due_text_px(text);
+        assert!((got - app_px).abs() <= 4.0, "{text:?}: estimated {got}px, captured {app_px}px");
+    }
     // 기본 마감일 열(119px): 웹이 한 줄로 그리는 글은 한 줄에 들어간다
     let w = 119.0;
     for ok in ["Today", "Wednesday", "Dec 31, 2027", "Tomorrow 10:00am", "Nov 28 – Dec 16", "Dec 12 – 16", "Today – Dec 14", "내일 오전 10:00", "12월 12일 – 16일"] {
         assert!(list::due_fits(ok, w), "{ok:?} is one line at 120px");
     }
     // 웹이 두 줄로 접는 글은 한 줄에 안 들어가고, 접은 각 줄은 들어간다
-    for (first, second) in [("Dec 7", "– Today 11:50pm"), ("Oct 31, 2026", "– Jan 19, 2027"), ("Dec 20, 2025", "– Today"), ("Today", "– Dec 11 10:00am"), ("11월 28일", "– 12월 16일"), ("2026년 10월 31일", "– 2027년 1월 9일")] {
+    for (first, second) in [("Dec 7", "– Today 11:50pm"), ("Oct 31, 2026", "– Jan 19, 2027"), ("Dec 20, 2025", "– Today"), ("Today", "– Dec 11 10:00am"), ("11월 28일", "– 12월 16일"), ("2026년 10월 31일", "– 2027년 12월 19일")] {
         assert!(!list::due_fits(&format!("{first} {second}"), w), "{first} {second} wraps at 120px");
         assert!(list::due_fits(first, w) && list::due_fits(second, w), "{first:?} / {second:?} each fit one line");
     }
