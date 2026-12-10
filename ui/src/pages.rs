@@ -1786,7 +1786,7 @@ pub fn home(app: &App) -> Element<'_, Message> {
         space::horizontal(),
         row![
             period_btn,
-            stat(Icon::Check, if ko { format!("완료한 작업 {completed_count}개") } else { format!("{completed_count} tasks completed") }),
+            stat(Icon::Check, if ko { format!("완료한 작업 {completed_count}개") } else { format!("{completed_count} {} completed", crate::i18n::en_plural(completed_count, "task", "tasks")) }),
             stat(Icon::Users, collab_lbl),
             button(row![Icon::Plus.view(12.0, pal.text), t(if ko { "위젯 추가" } else { "Add widgets" }, ty::SMALL, pal.text, theme::medium())].spacing(4).align_y(Alignment::Center).height(Length::Fill))
                 .on_press(Message::OpenUrl("https://app.asana.com/0/home".into()))
@@ -2043,7 +2043,7 @@ pub fn search<'a>(app: &'a App, title: &'a str, query: &'a str, created_by_me: b
     let web_url = crate::search::web_url(query, created_by_me);
     let count_badge: Element<Message> = match &app.search_page_tasks {
         Some(l) => t(
-            if ko { format!("{}건", l.tasks.len()) } else { format!("{} results", l.tasks.len()) },
+            if ko { format!("{}건", l.tasks.len()) } else { format!("{} {}", l.tasks.len(), crate::i18n::en_plural(l.tasks.len(), "result", "results")) },
             ty::SMALL,
             pal.text_weak,
             theme::regular(),
@@ -2131,7 +2131,7 @@ pub fn projects<'a>(app: &'a App) -> Element<'a, Message> {
     let count_badge: Element<Message> = match &app.projects_list {
         Some(all) => {
             let label = if q.is_empty() {
-                if ko { format!("{}개", all.len()) } else { format!("{} projects", all.len()) }
+                if ko { format!("{}개", all.len()) } else { format!("{} {}", all.len(), crate::i18n::en_plural(all.len(), "project", "projects")) }
             } else if ko {
                 format!("{} / {}개", filtered.len(), all.len())
             } else {
@@ -2361,7 +2361,7 @@ pub fn portfolios(app: &App) -> Element<'_, Message> {
 
     let count_badge: Element<Message> = match &app.portfolios_list {
         Some(all) => {
-            let label = if ko { format!("{}개", all.len()) } else { format!("{} portfolios", all.len()) };
+            let label = if ko { format!("{}개", all.len()) } else { format!("{} {}", all.len(), crate::i18n::en_plural(all.len(), "portfolio", "portfolios")) };
             t(label, ty::SMALL, pal.text_weak, theme::regular()).into()
         }
         None => space().width(0).into(),

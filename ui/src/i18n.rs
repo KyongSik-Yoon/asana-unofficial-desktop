@@ -320,6 +320,11 @@ pub fn strings(lang: Lang) -> &'static S {
     }
 }
 
+/// 영어 개수 표기의 단·복수("1 task" / "2 tasks"). 한국어는 수에 따라 바뀌지 않아 쓰지 않는다.
+pub fn en_plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 { one } else { many }
+}
+
 /// Asana 시스템 활동 문구(영어로만 온다)를 한국어로. 행위자 이름을 뺀 나머지("completed this task" 등)를 받는다.
 /// 모르는 문구는 그대로 둔다.
 pub fn activity(lang: Lang, rest: &str) -> String {

@@ -5486,7 +5486,7 @@ impl App {
                     let msg = if ko {
                         format!("{}개 작업을 가져왔습니다", res.created)
                     } else {
-                        format!("Imported {} tasks", res.created)
+                        format!("Imported {} {}", res.created, i18n::en_plural(res.created, "task", "tasks"))
                     };
                     let toast_t = self.set_toast(msg, 3);
                     Task::batch([toast_t, self.load_page()])

@@ -289,7 +289,7 @@ fn search_page_and_created_by_me_and_fallback() {
     {
         let mut ui = sim(&app);
         assert!(ui.find("Review pricing page design").is_ok());
-        assert!(ui.find("1 results").is_ok());
+        assert!(ui.find("1 result").is_ok());
     }
     let _ = app.update(Message::RowClick("t_s1".into()));
     assert_eq!(app.tab().pane.as_deref(), Some("t_s1"));
@@ -4000,4 +4000,21 @@ fn latin_key_maps_non_latin_layout_to_physical_key() {
     // 물리 키를 모르면 손대지 않는다
     let unknown = Physical::Unidentified(keyboard::key::NativeCode::Unidentified);
     assert_eq!(crate::latin_key(Key::Character("ㅠ".into()), unknown), Key::Character("ㅠ".into()));
+}
+
+#[test]
+fn english_counts_use_singular_for_one() {
+    assert_eq!(crate::i18n::en_plural(0, "task", "tasks"), "tasks");
+    assert_eq!(crate::i18n::en_plural(1, "task", "tasks"), "task");
+    assert_eq!(crate::i18n::en_plural(2, "task", "tasks"), "tasks");
+    // 홈 머리글: 완료 1개일 때 "1 task completed"
+    let mut app = fixture();
+    let now = chrono::Local::now().to_rfc3339();
+    if let Some(l) = app.my_tasks.as_mut() {
+        l.tasks[0].completed = true;
+        l.tasks[0].completed_at = Some(now);
+    }
+    let _ = app.navigate(Page::Home);
+    let mut ui = sim(&app);
+    assert!(ui.find("1 task completed").is_ok());
 }
