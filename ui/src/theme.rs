@@ -189,8 +189,9 @@ impl Palette {
         nav_search_bg: rgb(0x333333),
         omni_bg: rgb(0x333333),
         omni_hover: rgb(0x6d0505),
-        creation: rgb(0xffffff),
-        creation_icon: rgb(0x1e1e1e),
+        // 웹 다크 실측(2026-12-10): 만들기 버튼은 다크에서도 산호색 바탕(#ff584a)에 밝은 +(#f3f3f3)
+        creation: rgb(0xff584a),
+        creation_icon: rgb(0xf3f3f3),
         invite_border: rgb(0x424242),
         bg: rgb(0x1e1e1e),
         bg_medium: rgb(0x262626),
@@ -222,7 +223,7 @@ impl Palette {
         btn2_bg: rgb(0x1e1e1e),
         btn2_hover: rgb(0x262626),
         btn2_border: rgb(0x424242),
-        shadow: rgba(0, 0, 0, 0.5),
+        shadow: rgba(0, 0, 0, 0.26), // 웹 다크 #00000042
         completion: rgb(0x46a75a),
     };
 
