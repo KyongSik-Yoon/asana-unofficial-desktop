@@ -647,13 +647,25 @@ pub fn due_text<'a>(app: &'a App, due: Option<&str>) -> Element<'a, Message> {
     }
 }
 
+/// 마감일 칸(폭 `col_w`)에 들어가는 글자 수. 칸 안쪽 여백 8+8, 버튼 여백 4+4 를 뺀 폭을 라틴 평균 7.5px 로 나눈다.
+pub(crate) fn due_chars(col_w: f32) -> usize {
+    chars_for(col_w, 24.0, 7.5, 4, 200)
+}
+
 /// 마감일 칸: 누르면 날짜·시각 선택 팝오버(웹: 빈 마감일에만 "Add due date" 툴팁)
 pub fn due_cell<'a>(app: &'a App, task: &'a TaskRow, anchor: crate::picker::Anchor) -> Element<'a, Message> {
+    due_cell_in(app, task, anchor, None)
+}
+
+/// 목록의 마감일 열처럼 폭이 정해진 칸. 범위("Dec 12 – Wednesday")나 시각이 붙어 칸보다 길면 글자 중간에서
+/// 잘리지 않게 `…` 로 줄이고 전체 글은 툴팁으로 보여 준다(웹이 긴 날짜를 어떻게 줄이는지는 실측하지 못했다).
+pub fn due_cell_in<'a>(app: &'a App, task: &'a TaskRow, anchor: crate::picker::Anchor, col_w: Option<f32>) -> Element<'a, Message> {
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
     let open = app.due_picker.as_ref().filter(|p| p.gid == task.gid && p.anchor == anchor);
     let range = dates::range_label(task.start_on.as_deref(), task.due_on.as_deref(), task.due_at.as_deref(), app.s, app.lang, dates::today());
     let has_date = range.is_some();
+    let mut cut_full: Option<String> = None;
     let label: Element<Message> = match range {
         Some((lbl, tone)) => {
             let color = match tone {
@@ -661,7 +673,15 @@ pub fn due_cell<'a>(app: &'a App, task: &'a TaskRow, anchor: crate::picker::Anch
                 DueTone::Soon => pal.success_text,
                 DueTone::Normal => pal.text_weak,
             };
-            t(lbl, ty::BODY, color, theme::regular()).into()
+            let shown = match col_w.map(due_chars) {
+                Some(n) if !widgets::fits(&lbl, n) => {
+                    let short = widgets::ellipsize(&lbl, n);
+                    cut_full = Some(lbl);
+                    short
+                }
+                _ => lbl,
+            };
+            t(shown, ty::BODY, color, theme::regular()).into()
         }
         None => Icon::DueEmpty.view_hover(24.0, pal.icon, pal.icon_hover).into(),
     };
@@ -669,10 +689,10 @@ pub fn due_cell<'a>(app: &'a App, task: &'a TaskRow, anchor: crate::picker::Anch
         .on_press(Message::OpenDuePicker(task.gid.clone(), anchor))
         .padding([2, 4])
         .style(widgets::ghost_style(pal, 4.0, pal.text_weak));
-    let trigger: Element<Message> = if open.is_some() || has_date {
-        base.into()
-    } else {
-        widgets::tip_top(pal, base, if ko { "마감일 추가" } else { "Add due date" })
+    let trigger: Element<Message> = match cut_full {
+        Some(full) if open.is_none() => widgets::tip_top(pal, base, full),
+        _ if open.is_some() || has_date => base.into(),
+        _ => widgets::tip_top(pal, base, if ko { "마감일 추가" } else { "Add due date" }),
     };
     crate::popover::popover(
         trigger,
@@ -1047,7 +1067,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
             Col::CreatedOn => date_cell(Some(task.created_at.as_str()), true),
             Col::Modified => date_cell(Some(task.modified_at.as_str()), true),
             Col::CompletedOn => date_cell(task.completed_at.as_deref(), false),
-            Col::Due => due_cell(app, task, crate::picker::Anchor::Row),
+            Col::Due => due_cell_in(app, task, crate::picker::Anchor::Row, Some(w)),
             Col::Collab => {
                 let mut av = row![].spacing(-3.0);
                 // 웹: 담당자(보통 나)를 뺀 협업자만, 묶음 전체에 이름을 한 줄에 하나씩 툴팁
@@ -1236,7 +1256,7 @@ fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, layout: &TableLayout<'a>)
         let mut r = row![container(name).width(layout.subtask_name_len).height(Length::Fill).center_y(Length::Fill).clip(true)];
         for &(c, w) in &layout.cols {
             let content: Element<Message> = match c {
-                Col::Due => due_cell(app, st, crate::picker::Anchor::Row),
+                Col::Due => due_cell_in(app, st, crate::picker::Anchor::Row, Some(w)),
                 _ => space().into(),
             };
             r = r.push(widgets::vline(pal.border, ROW_H));

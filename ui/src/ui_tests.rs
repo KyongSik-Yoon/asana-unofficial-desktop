@@ -4110,6 +4110,40 @@ fn narrow_list_keeps_name_column_and_scrolls_sideways() {
 
 /// 이름 칸이 최소 폭(NAME_MIN)일 때도 이름 뒤 숫자·하위 작업 담당자가 칸 안에 들어간다
 /// (글자당 7.5px 로 잡은 예산 기준. 예전에는 바닥 10자가 칸보다 넓어 댓글 아이콘·얼굴이 잘렸다).
+/// 마감일 칸보다 긴 날짜(범위·시각)는 글자 중간에서 잘리지 않고 `…` 로 끝난다. 짧은 날짜는 그대로다.
+#[test]
+fn due_cell_ellipsizes_long_ranges_instead_of_clipping_mid_word() {
+    use crate::widgets::{ellipsize, fits};
+    // 기본 마감일 열(119px): 흔한 한 날짜 라벨은 줄이지 않는다
+    let n = list::due_chars(119.0);
+    for ok in ["Today", "Tomorrow", "Wednesday", "Dec 12", "Dec 31, 2027", "Today 11:30", "12월 31일", "내일 11:30"] {
+        assert!(fits(ok, n), "{ok:?} must be shown in full in the default due column");
+    }
+    // 범위는 넘친다 → `…` 로 끝나고, 보이는 글은 칸 안쪽 폭(119 - 24)을 넘지 않는다(라틴 7.5px, 한글 12.75px 기준)
+    for long in ["Dec 12 – Wednesday", "Nov 28, 2026 – Jan 3, 2027", "11월 28일 – 수요일", "Wednesday 11:30"] {
+        assert!(!fits(long, n), "{long:?} does not fit 119px");
+        let shown = ellipsize(long, n);
+        assert!(shown.ends_with('…') && shown.chars().count() < long.chars().count(), "{long:?} -> {shown:?}");
+        assert!(fits(&shown, n), "{shown:?} must fit the cell");
+    }
+    // 열을 넓히면 전체가 보인다
+    assert!(fits("Dec 12 – Wednesday", list::due_chars(170.0)));
+
+    // 화면: 기본 폭에서는 줄인 글이, 넓힌 열에서는 전체 글이 그려진다
+    let mut app = fixture();
+    app.width = 1600.0;
+    let today = crate::dates::today();
+    let l = app.my_tasks.as_mut().unwrap();
+    l.tasks[0].start_on = Some((today - chrono::Duration::days(40)).format("%Y-%m-%d").to_string());
+    l.tasks[0].due_on = Some((today + chrono::Duration::days(40)).format("%Y-%m-%d").to_string());
+    l.tasks[0].due_at = None;
+    let full = crate::dates::range_label(l.tasks[0].start_on.as_deref(), l.tasks[0].due_on.as_deref(), None, app.s, app.lang, today).unwrap().0;
+    assert!(!fits(&full, n), "test setup: {full:?} must be longer than the cell");
+    let mut ui = sim(&app);
+    assert!(ui.find(full.as_str()).is_err(), "the full range {full:?} must not be drawn in a 119px cell (it would be clipped)");
+    assert!(ui.find(ellipsize(&full, n).as_str()).is_ok(), "the ellipsized range must be drawn");
+}
+
 #[test]
 fn name_budget_leaves_room_for_counts_and_assignee_at_min_width() {
     let w = list::NAME_MIN;
