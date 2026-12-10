@@ -1,0 +1,83 @@
+{
+  "notifications": [
+    {
+      "gid": "notifications[0].gid",
+      "created_at": "notifications[0].created_at",
+      "is_read": true,
+      "created_by": {
+        "gid": "notifications[0].created_by.gid",
+        "name": "notifications[0].created_by.name",
+        "photo": "notifications[0].created_by.photo"
+      },
+      "story_resource_subtype": "notifications[0].story_resource_subtype",
+      "story_gid": "notifications[0].story_gid",
+      "story_comment_gid": "notifications[0].story_comment_gid",
+      "story_anchor_gid": "notifications[0].story_anchor_gid",
+      "story_is_edited": true,
+      "story_target_gid": "notifications[0].story_target_gid",
+      "story_target_anchor_gid": "notifications[0].story_target_anchor_gid",
+      "story_target_comment_gid": "notifications[0].story_target_comment_gid",
+      "story_target_text": "notifications[0].story_target_text",
+      "story_target_html_text": "notifications[0].story_target_html_text",
+      "thread_parent": {
+        "gid": "notifications[0].thread_parent.gid",
+        "created_at": "notifications[0].thread_parent.created_at",
+        "created_by": {
+          "gid": "notifications[0].thread_parent.created_by.gid",
+          "name": "notifications[0].thread_parent.created_by.name",
+          "photo": "notifications[0].thread_parent.created_by.photo"
+        },
+        "text": "notifications[0].thread_parent.text",
+        "html_text": "notifications[0].thread_parent.html_text"
+      },
+      "work_objects": [
+        {
+          "gid": "notifications[0].work_objects[0].gid",
+          "name": "notifications[0].work_objects[0].name",
+          "resource_type": "notifications[0].work_objects[0].resource_type",
+          "completed": true,
+          "resource_subtype": "notifications[0].work_objects[0].resource_subtype",
+          "custom_status": {
+            "gid": "notifications[0].work_objects[0].custom_status.gid",
+            "name": "notifications[0].work_objects[0].custom_status.name",
+            "color": "notifications[0].work_objects[0].custom_status.color",
+            "abbr": "notifications[0].work_objects[0].custom_status.abbr"
+          },
+          "num_likes": 7
+        }
+      ],
+      "story_text": "notifications[0].story_text",
+      "story_html_text": "notifications[0].story_html_text",
+      "story_num_likes": 7,
+      "story_liked": true,
+      "story_reactions": [
+        {
+          "emoji_base": "notifications[0].story_reactions[0].emoji_base",
+          "count": 7,
+          "reacted": true
+        }
+      ],
+      "project": {
+        "gid": "notifications[0].project.gid",
+        "name": "notifications[0].project.name",
+        "color": "notifications[0].project.color",
+        "icon": "notifications[0].project.icon"
+      },
+      "parent_task": {
+        "gid": "notifications[0].parent_task.gid",
+        "name": "notifications[0].parent_task.name",
+        "resource_type": "notifications[0].parent_task.resource_type",
+        "completed": true,
+        "resource_subtype": "notifications[0].parent_task.resource_subtype",
+        "custom_status": {
+          "gid": "notifications[0].parent_task.custom_status.gid",
+          "name": "notifications[0].parent_task.custom_status.name",
+          "color": "notifications[0].parent_task.custom_status.color",
+          "abbr": "notifications[0].parent_task.custom_status.abbr"
+        },
+        "num_likes": 7
+      }
+    }
+  ],
+  "next_offset": "next_offset"
+}

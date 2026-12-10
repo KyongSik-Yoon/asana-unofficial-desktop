@@ -80,6 +80,27 @@ fn chars_for(w: f32, reserved: f32, per_char: f32, min: usize, max: usize) -> us
     (((w - reserved) / per_char).floor().max(min as f32) as usize).min(max)
 }
 
+/// 이름 뒤 숫자 묶음(👍 · 💬 · ⧉ · 📎)의 폭. 한 개 = 숫자(12px, 자리당 약 7.3) + 2 + 아이콘 12, 사이 8. 0 인 것은 안 그린다.
+pub(crate) fn counts_width(nums: &[u32]) -> f32 {
+    let shown: Vec<f32> = nums.iter().filter(|n| **n > 0).map(|n| 14.0 + 7.3 * n.to_string().len() as f32).collect();
+    match shown.len() {
+        0 => 0.0,
+        n => shown.iter().sum::<f32>() + 8.0 * (n - 1) as f32,
+    }
+}
+
+/// 행 이름의 글자 예산. 이름 칸 = 72(들여쓰기·펼침·체크·간격) + 이름 + 8 + 숫자 묶음.
+/// 숫자가 하나쯤이면 예전처럼 120 을 비우고, 더 많으면 그만큼 이름을 더 줄인다
+/// (좁은 칸에서 댓글·첨부 숫자가 칸 밖으로 잘리지 않게). 바닥이 높으면 최소 폭 칸에서 넘친다.
+pub(crate) fn row_name_chars(name_w: f32, counts_w: f32) -> usize {
+    chars_for(name_w, (84.0 + counts_w).max(120.0), 7.5, 4, 200)
+}
+
+/// 하위 작업 이름의 글자 예산. 칸(이름 칸 + GUTTER) = 126(들여쓰기·체크·간격) + 이름 + 담당자 24 + 12.
+pub(crate) fn subtask_name_chars(name_w: f32) -> usize {
+    chars_for(name_w, 150.0, 7.5, 6, 180)
+}
+
 /// 보기 설정의 열(Options → Show/hide columns)과 실제 적용 너비
 fn columns(app: &App, kind: Kind) -> Vec<(Col, f32)> {
     let opts = app.view_opts();
@@ -103,10 +124,17 @@ fn visible_cfs<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Vec<(&'a Cus
         .collect()
 }
 
-fn avail_table_width(app: &App) -> f32 {
+pub(crate) fn avail_table_width(app: &App) -> f32 {
     let side = if app.sidebar_open { crate::shell::panel_w(app) + 1.0 } else { 0.0 };
     let pane = if app.tab().pane.is_some() && !app.pane_fullscreen { crate::shell::pane_w(app) + 1.0 } else { 0.0 };
     (app.width - side - pane - 24.0).max(320.0)
+}
+
+/// 테스트용: (이름 칸 폭, 고정 폭 배치인가, 가로 스크롤 테이블 폭).
+#[cfg(test)]
+pub fn layout_probe(app: &App, list: &TaskList, kind: Kind) -> (f32, bool, Option<f32>) {
+    let l = table_layout(app, list, kind);
+    (l.name_w, matches!(l.name_len, Length::Fixed(_)), l.scroll_table_w)
 }
 
 struct TableLayout<'a> {
@@ -133,9 +161,13 @@ fn table_layout<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> TableLayout
         + PLUS_COL
         + trail;
     let avail = avail_table_width(app);
-    let auto_name_w = (avail - fixed_others).max(NAME_MIN);
-    let has_custom_w = opts.name_width.is_some() || !opts.col_widths.is_empty() || !opts.cf_widths.is_empty();
-    let use_fixed = opts.name_width.is_some() || (has_custom_w && NAME_MIN + fixed_others > avail);
+    // 이름 칸 최소 폭조차 안 나오면(기본 크기 창에서 상세 패널을 연 경우 등) 고정 폭 + 가로 스크롤로 간다.
+    // 채움(Fill) 그대로 두면 이름 칸이 0 으로 접혀 작업 이름이 통째로 사라진다.
+    // 이때 이름 칸은 최소 폭으로 둔다: 자리가 딱 맞는 경계(이름 = NAME_MIN)와 이어져 창 폭을 줄일 때 칸이 튀지 않는다.
+    // (웹이 이 상황에서 어떻게 그리는지는 실측하지 못했다.)
+    let has_room = NAME_MIN + fixed_others <= avail;
+    let auto_name_w = if has_room { avail - fixed_others } else { NAME_MIN };
+    let use_fixed = opts.name_width.is_some() || !has_room;
     let name_w = opts.name_width.map(|w| w.clamp(NAME_MIN, NAME_MAX)).unwrap_or(auto_name_w);
     let total_w = name_w + fixed_others;
     let extra_right = if use_fixed { (avail - total_w).max(0.0) } else { 0.0 };
@@ -615,21 +647,113 @@ pub fn due_text<'a>(app: &'a App, due: Option<&str>) -> Element<'a, Message> {
     }
 }
 
-/// 마감일 칸: 누르면 날짜·시각 선택 팝오버(웹: 빈 마감일에만 "Add due date" 툴팁)
-pub fn due_cell<'a>(app: &'a App, task: &'a TaskRow, anchor: crate::picker::Anchor) -> Element<'a, Message> {
+/// 마감일 칸의 모양. 웹에서 잰 곳(목록 줄·보드 카드 — docs/PARITY.md §9)만 웹 값으로 그리고, 못 잰 곳은 예전 모양을 둔다.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DueLook {
+    /// 목록의 마감일 열(열 폭). 12px, 한 줄에 안 들어가는 범위는 두 줄로 접는다.
+    List(f32),
+    /// 보드 카드. 12px 한 줄.
+    Card,
+    /// 패널의 하위 작업 줄(웹 미측정 — 14px, 약한 글자색, 시각 항상).
+    PaneSubtask,
+}
+
+/// 목록 마감일 열에서 글자가 쓸 수 있는 폭을 뺀 나머지: 왼쪽 8(칸 4 + 버튼 4), 오른쪽 6(버튼 4 + 칸 2).
+/// 웹은 120px 칸에서 글자가 왼쪽 8.6px 에서 시작하고 최대 106px 까지 쓴다.
+const DUE_INSET: f32 = 14.0;
+
+/// 12px 날짜 글의 대략 폭(px). 날짜에는 좁은 글자(공백·쉼표·콜론)가 많아 글자 수 평균(`widgets::fits`)으로는
+/// 한 줄/두 줄 경계가 어긋난다. 글자 종류별 폭은 웹 실측 폭에 맞췄다: "Today" 32, "Tomorrow 10:00am" 103,
+/// "Nov 28 – Dec 16" 89, "Dec 7 – Today 11:50pm" 126, "Dec 20, 2025 – Today" 117 (오차 ±3px).
+/// 앱 글꼴은 웹보다 약 4% 넓다(캡처 실측: "Tomorrow 10:00am" 107px). 칸 끝까지는 111px 라 한 줄 판정(105px 이하)을
+/// 통과한 글은 잘리지 않는다 — `DUE_INSET` 이나 칸 여백을 바꾸면 이 여유를 다시 캡처로 확인한다.
+pub(crate) fn due_text_px(s: &str) -> f32 {
+    s.chars()
+        .map(|c| match c {
+            ' ' | ',' | '.' | ':' => 3.3,
+            '–' | '…' => 6.6,
+            '0'..='9' => 6.9,
+            'i' | 'j' | 'l' | 't' | 'f' | 'r' => 4.0,
+            'm' | 'w' => 9.5,
+            'M' | 'W' => 11.0,
+            'A'..='Z' => 7.6,
+            // 한글: 앱 캡처 실측("일요일" 31px, "2026년 10월 31일" 95px)
+            c if (c as u32) >= 0x1100 => 10.5,
+            _ => 6.2,
+        })
+        .sum()
+}
+
+/// 마감일 열(폭 `col_w`)에 한 줄로 들어가는가.
+/// 기본 폭에서는 웹처럼 "Tomorrow 10:00am"·"Nov 28 – Dec 16" 은 한 줄, "Dec 7 – Today 11:50pm" 은 두 줄이 된다.
+pub(crate) fn due_fits(s: &str, col_w: f32) -> bool {
+    due_text_px(s) <= col_w - DUE_INSET
+}
+
+/// 안 들어가는 글의 끝을 `…` 로 줄인다(들어가면 그대로).
+pub(crate) fn due_ellipsize(s: &str, col_w: f32) -> String {
+    if due_fits(s, col_w) {
+        return s.to_string();
+    }
+    let budget = col_w - DUE_INSET - due_text_px("…");
+    let mut used = 0.0;
+    let mut out = String::new();
+    for c in s.chars() {
+        used += due_text_px(c.encode_utf8(&mut [0; 4]));
+        if used > budget {
+            break;
+        }
+        out.push(c);
+    }
+    out.truncate(out.trim_end().len());
+    out.push('…');
+    out
+}
+
+/// 마감일 칸: 누르면 날짜·시각 선택 팝오버(웹: 빈 마감일에만 "Add due date" 툴팁).
+/// 목록 열에서 한 줄에 안 들어가는 범위는 웹처럼 시작 날짜 / `– 끝` 두 줄로 접고, 그 한 줄조차 안 들어가는
+/// 좁은 열에서만 `…` 로 줄이고 전체를 툴팁에 둔다.
+pub fn due_cell<'a>(app: &'a App, task: &'a TaskRow, anchor: crate::picker::Anchor, look: DueLook) -> Element<'a, Message> {
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
     let open = app.due_picker.as_ref().filter(|p| p.gid == task.gid && p.anchor == anchor);
-    let range = dates::range_label(task.start_on.as_deref(), task.due_on.as_deref(), task.due_at.as_deref(), app.s, app.lang, dates::today());
-    let has_date = range.is_some();
-    let label: Element<Message> = match range {
-        Some((lbl, tone)) => {
-            let color = match tone {
+    let time = if look == DueLook::PaneSubtask { dates::TimeShown::Always } else { dates::TimeShown::TodayTomorrow };
+    let due = dates::due_parts(task.start_on.as_deref(), task.due_on.as_deref(), task.due_at.as_deref(), app.s, app.lang, dates::now(), time);
+    let has_date = due.is_some();
+    let mut cut_full: Option<String> = None;
+    let label: Element<Message> = match due {
+        Some(due) => {
+            let color = match due.tone {
                 DueTone::Overdue => pal.danger_text,
                 DueTone::Soon => pal.success_text,
-                DueTone::Normal => pal.text_weak,
+                // 웹 목록·보드: 기본 글자색(--color-text)
+                DueTone::Normal if look == DueLook::PaneSubtask => pal.text_weak,
+                DueTone::Normal => pal.text,
             };
-            t(lbl, ty::BODY, color, theme::regular()).into()
+            let full = due.one_line();
+            match look {
+                DueLook::PaneSubtask => t(full, ty::BODY, color, theme::regular()).into(),
+                DueLook::Card => t(full, ty::SMALL, color, theme::regular()).into(),
+                DueLook::List(w) => {
+                    let mut fit = |line: String| {
+                        if due_fits(&line, w) {
+                            line
+                        } else {
+                            cut_full = Some(full.clone());
+                            due_ellipsize(&line, w)
+                        }
+                    };
+                    match &due.start {
+                        Some(start) if !due_fits(&full, w) => {
+                            // 줄 높이 14px × 2 — 36px 줄 안에 들어간다(웹도 14px)
+                            let lh = (ty::SMALL.0, 14.0);
+                            let (first, second) = (fit(start.clone()), fit(due.second_line()));
+                            column![t(first, lh, color, theme::regular()), t(second, lh, color, theme::regular())].into()
+                        }
+                        _ => t(fit(full.clone()), ty::SMALL, color, theme::regular()).into(),
+                    }
+                }
+            }
         }
         None => Icon::DueEmpty.view_hover(24.0, pal.icon, pal.icon_hover).into(),
     };
@@ -637,10 +761,10 @@ pub fn due_cell<'a>(app: &'a App, task: &'a TaskRow, anchor: crate::picker::Anch
         .on_press(Message::OpenDuePicker(task.gid.clone(), anchor))
         .padding([2, 4])
         .style(widgets::ghost_style(pal, 4.0, pal.text_weak));
-    let trigger: Element<Message> = if open.is_some() || has_date {
-        base.into()
-    } else {
-        widgets::tip_top(pal, base, if ko { "마감일 추가" } else { "Add due date" })
+    let trigger: Element<Message> = match cut_full {
+        Some(full) if open.is_none() => widgets::tip_top(pal, base, full),
+        _ if open.is_some() || has_date => base.into(),
+        _ => widgets::tip_top(pal, base, if ko { "마감일 추가" } else { "Add due date" }),
     };
     crate::popover::popover(
         trigger,
@@ -648,6 +772,17 @@ pub fn due_cell<'a>(app: &'a App, task: &'a TaskRow, anchor: crate::picker::Anch
         Message::CloseDuePicker,
     )
     .into()
+}
+
+/// 마감일 열의 칸. 글자가 웹처럼 칸 왼쪽 8px 에서 시작하도록 다른 칸(8)보다 여백이 좁다(버튼 여백 4 가 더해진다).
+fn due_col_cell<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
+    container(content)
+        .width(Length::Fixed(width))
+        .height(Length::Fill)
+        .padding(iced::Padding { top: 0.0, right: 2.0, bottom: 0.0, left: 4.0 })
+        .center_y(Length::Fill)
+        .clip(true)
+        .into()
 }
 
 fn cell<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
@@ -867,7 +1002,12 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
     ]
     .align_y(Alignment::Center);
     // 웹: 이름을 누르면 그 자리에서 편집, Enter 저장 + 아래 새 줄
-    let name_max = chars_for(layout.name_w, 120.0, 7.5, 10, 200);
+    let known = app.counts.get(&task.gid);
+    let subs = known.map(|c| c.open_subtasks).unwrap_or(task.num_subtasks);
+    let name_max = row_name_chars(
+        layout.name_w,
+        counts_width(&[task.num_likes, known.map_or(0, |c| c.comments), subs, known.map_or(0, |c| c.attachments)]),
+    );
     let name_el: Element<Message> = match renaming {
         Some(value) => text_input("", value)
             .id(RENAME_ID)
@@ -902,11 +1042,9 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
     if task.num_likes > 0 {
         counts = counts.push(like_count(app, task));
     }
-    let known = app.counts.get(&task.gid);
     if let Some(c) = known.filter(|c| c.comments > 0) {
         counts = counts.push(count(app, c.comments, Icon::Comment2));
     }
-    let subs = known.map(|c| c.open_subtasks).unwrap_or(task.num_subtasks);
     if subs > 0 {
         counts = counts.push(count_tip(app, subs, Icon::Subtask, if ko { "하위 작업 보기" } else { "View subtasks" }));
     }
@@ -1012,7 +1150,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
             Col::CreatedOn => date_cell(Some(task.created_at.as_str()), true),
             Col::Modified => date_cell(Some(task.modified_at.as_str()), true),
             Col::CompletedOn => date_cell(task.completed_at.as_deref(), false),
-            Col::Due => due_cell(app, task, crate::picker::Anchor::Row),
+            Col::Due => due_cell(app, task, crate::picker::Anchor::Row, DueLook::List(w)),
             Col::Collab => {
                 let mut av = row![].spacing(-3.0);
                 // 웹: 담당자(보통 나)를 뺀 협업자만, 묶음 전체에 이름을 한 줄에 하나씩 툴팁
@@ -1125,7 +1263,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
             }
         };
         r = r.push(widgets::vline(pal.border, ROW_H));
-        r = r.push(cell(content, w));
+        r = r.push(if c == Col::Due { due_col_cell(content, w) } else { cell(content, w) });
     }
     for &(cf, w) in &layout.cfs {
         let val = task.custom_fields.iter().find(|x| x.gid == cf.gid);
@@ -1180,7 +1318,7 @@ fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, layout: &TableLayout<'a>)
             .padding(Padding { left: 102.0, top: 8.0, bottom: 8.0, ..Padding::ZERO })
             .into();
     };
-    let sub_name_max = chars_for(layout.name_w, 150.0, 7.5, 10, 180);
+    let sub_name_max = subtask_name_chars(layout.name_w);
     // 웹(내 작업 기본 필터: 미완료)처럼 완료된 하위 작업은 숨긴다(이번 세션에 완료한 것은 남김)
     for st in d.subtasks.iter().filter(|s| !s.completed || app.session_completed.contains(&s.gid)) {
         let selected = app.tab().pane.as_deref() == Some(st.gid.as_str()) || app.tab().selected.as_deref() == Some(st.gid.as_str());
@@ -1201,11 +1339,11 @@ fn subtask_rows<'a>(app: &'a App, parent: &'a TaskRow, layout: &TableLayout<'a>)
         let mut r = row![container(name).width(layout.subtask_name_len).height(Length::Fill).center_y(Length::Fill).clip(true)];
         for &(c, w) in &layout.cols {
             let content: Element<Message> = match c {
-                Col::Due => due_cell(app, st, crate::picker::Anchor::Row),
+                Col::Due => due_cell(app, st, crate::picker::Anchor::Row, DueLook::List(w)),
                 _ => space().into(),
             };
             r = r.push(widgets::vline(pal.border, ROW_H));
-            r = r.push(cell(content, w));
+            r = r.push(if c == Col::Due { due_col_cell(content, w) } else { cell(content, w) });
         }
         for &(_, w) in &layout.cfs {
             r = r.push(widgets::vline(pal.border, ROW_H));
@@ -1506,7 +1644,7 @@ fn card<'a>(app: &'a App, task: &'a TaskRow) -> Element<'a, Message> {
     let has_due = task.due_on.is_some() || task.due_at.is_some();
     let picker_open = app.due_picker.as_ref().is_some_and(|p| p.gid == task.gid);
     if has_due || hovered || picker_open {
-        meta = meta.push(due_cell(app, task, crate::picker::Anchor::Row));
+        meta = meta.push(due_cell(app, task, crate::picker::Anchor::Row, DueLook::Card));
     }
     meta = meta.push(space::horizontal());
     if task.num_likes > 0 || hovered || task.liked {

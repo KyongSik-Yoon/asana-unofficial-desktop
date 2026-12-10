@@ -73,6 +73,8 @@ pub struct Palette {
     pub nav_active: Color,        // --color-navigation-background-active
     pub nav_border: Color,        // --color-navigation-border
     pub nav_border_strong: Color, // --color-navigation-border-strong
+    pub nav_border_hover: Color,  // --color-navigation-border-hover
+    pub nav_bg_strong: Color,     // --color-navigation-background-strong
     pub nav_text: Color,          // --color-navigation-text
     pub nav_text_weak: Color,     // --color-navigation-text-weak
     pub nav_icon: Color,          // --color-navigation-icon
@@ -129,6 +131,8 @@ impl Palette {
         nav_active: rgba(38, 38, 38, 0.08),
         nav_border: rgb(0xe1e1e1),
         nav_border_strong: rgb(0xc6c6c6),
+        nav_border_hover: rgb(0xaaaaaa),
+        nav_bg_strong: rgb(0xeaeaea),
         nav_text: rgb(0x1e1e1e),
         nav_text_weak: rgb(0x767676),
         nav_icon: rgb(0x767676),
@@ -182,6 +186,8 @@ impl Palette {
         nav_active: rgba(255, 255, 255, 0.11),
         nav_border: rgb(0x333333),
         nav_border_strong: rgb(0x505050),
+        nav_border_hover: rgb(0x505050),
+        nav_bg_strong: rgb(0x333333),
         nav_text: rgb(0xf3f3f3),
         nav_text_weak: rgb(0xa0a0a0),
         nav_icon: rgb(0xa0a0a0),
@@ -189,8 +195,9 @@ impl Palette {
         nav_search_bg: rgb(0x333333),
         omni_bg: rgb(0x333333),
         omni_hover: rgb(0x6d0505),
-        creation: rgb(0xffffff),
-        creation_icon: rgb(0x1e1e1e),
+        // 웹 다크 실측(2026-12-10): 만들기 버튼은 다크에서도 산호색 바탕(#ff584a)에 밝은 +(#f3f3f3)
+        creation: rgb(0xff584a),
+        creation_icon: rgb(0xf3f3f3),
         invite_border: rgb(0x424242),
         bg: rgb(0x1e1e1e),
         bg_medium: rgb(0x262626),
@@ -220,9 +227,10 @@ impl Palette {
         pinned_bg: rgb(0x2f2600),
         pinned_bar: rgb(0xaf9300),
         btn2_bg: rgb(0x1e1e1e),
-        btn2_hover: rgb(0x262626),
+        // 웹 다크 실측(2026-12-10): 보조 버튼은 올려도 바탕이 그대로고 테두리만 밝아진다(border_hover #505050)
+        btn2_hover: rgb(0x1e1e1e),
         btn2_border: rgb(0x424242),
-        shadow: rgba(0, 0, 0, 0.5),
+        shadow: rgba(0, 0, 0, 0.26), // 웹 다크 #00000042
         completion: rgb(0x46a75a),
     };
 
@@ -333,6 +341,21 @@ pub fn avatar_color(seed: &str) -> Color {
 
 #[cfg(test)]
 mod tests {
+    /// 웹 다크 실측(2026-12-10, docs/PARITY.md §10): 보조 버튼은 올려도 바탕이 그대로고 테두리만 밝아진다.
+    /// 라이트는 바탕도 바뀐다. 호버 표시가 양쪽 테마에서 사라지지 않는지 본다.
+    #[test]
+    fn secondary_button_hover_is_visible_in_both_themes() {
+        use iced::widget::button::Status;
+        for pal in [super::Palette::LIGHT, super::Palette::DARK] {
+            let style = crate::widgets::secondary_style(pal);
+            let theme = pal.iced_theme();
+            let (rest, hover) = (style(&theme, Status::Active), style(&theme, Status::Hovered));
+            assert_ne!(rest.border.color, hover.border.color, "dark={}: the border must change on hover", pal.dark);
+            assert_eq!(hover.border.color, pal.border_hover);
+            assert_eq!(rest.background == hover.background, pal.dark, "dark={}: only the dark theme keeps the background", pal.dark);
+        }
+    }
+
     use super::*;
     #[test]
     fn legacy_colors_resolve() {

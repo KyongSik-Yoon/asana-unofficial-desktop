@@ -2,7 +2,7 @@
 //! 규칙 출처: docs/INTERACTION.md, docs/SHORTCUTS.md
 
 use crate::ipc::{Me, Ref, TaskDetail, TaskList, TaskRow};
-use crate::{App, Conn, Message, Page, list, pane, shell};
+use crate::{App, Conn, Leave, Message, Page, list, pane, shell};
 use iced::keyboard::{self, Key, key::Named};
 use iced_test::simulator::Simulator;
 
@@ -289,7 +289,7 @@ fn search_page_and_created_by_me_and_fallback() {
     {
         let mut ui = sim(&app);
         assert!(ui.find("Review pricing page design").is_ok());
-        assert!(ui.find("1 results").is_ok());
+        assert!(ui.find("1 result").is_ok());
     }
     let _ = app.update(Message::RowClick("t_s1".into()));
     assert_eq!(app.tab().pane.as_deref(), Some("t_s1"));
@@ -412,6 +412,10 @@ fn expand_subtasks_shows_rows_and_add_subtask() {
 #[test]
 fn ctrl_click_multi_select_and_bulk_actions() {
     let mut app = fixture();
+    // 창 폭을 시뮬레이터(1600)와 맞추고 패널을 최소 폭으로 둔다: 패널이 열려도 공개 범위 칸이 화면 안에 있다
+    // (자리가 모자라면 그 칸은 가로 스크롤 밖으로 나간다 — narrow_list_keeps_name_column_and_scrolls_sideways).
+    app.width = 1600.0;
+    app.local.pane_w = Some(shell::PANE_MIN);
     let _ = app.update(Message::RowClick("t1".into())); // 일반 클릭: 패널 열림
     assert_eq!(app.tab().pane.as_deref(), Some("t1"));
     app.mods = keyboard::Modifiers::CTRL;
@@ -2127,24 +2131,118 @@ fn section_rename_outside_click_exits_and_saves_when_changed() {
     assert_eq!(app.my_tasks.as_ref().unwrap().sections[0].name, "In progress");
 }
 
+/// 글자를 치고 결과가 오기 전에 Enter 를 누르면, 이전 검색어의 목록에서 고르지 않고 새 결과가 온 뒤에 고른다.
+/// (옛 목록의 첫 사람이 담당자가 되거나, 엉뚱한 사람이 협업자로 붙거나, 다른 사람이 멘션되지 않게)
+#[test]
+fn enter_before_results_arrive_waits_for_the_results_of_what_was_typed() {
+    use crate::ipc::{Typeahead, TypeaheadUser};
+    let user = |gid: &str, name: &str| TypeaheadUser { gid: gid.into(), name: name.into(), ..Default::default() };
+    let users = |v: &[(&str, &str)]| Typeahead { users: v.iter().map(|(g, n)| user(g, n)).collect(), ..Default::default() };
+
+    // 담당자 고르기
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let before = app.find_row("t1").unwrap().assignee.as_ref().map(|u| u.gid.clone());
+    let _ = app.update(Message::OpenAssigneePicker("t1".into()));
+    let seq = app.assignee_picker.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::AssigneeResults(seq, Ok(users(&[("u1", "Aiden"), ("u2", "David")]))));
+    let _ = app.update(Message::AssigneeQuery("dav".into()));
+    let _ = app.update(Message::AssigneeSubmit);
+    assert!(app.assignee_picker.is_some(), "Enter while the lookup is in flight must not pick yet");
+    assert_eq!(app.find_row("t1").unwrap().assignee.as_ref().map(|u| u.gid.clone()), before, "nobody from the old list gets assigned");
+    // 늦게 온 옛 조회 결과는 무시된다
+    let _ = app.update(Message::AssigneeResults(seq, Ok(users(&[("u9", "Stale")]))));
+    assert!(app.assignee_picker.is_some());
+    let seq = app.assignee_picker.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::AssigneeResults(seq, Ok(users(&[("u2", "David")]))));
+    assert!(app.assignee_picker.is_none(), "the pending Enter picks once the right results are in");
+    assert_eq!(app.find_row("t1").unwrap().assignee.as_ref().map(|u| u.gid.as_str()), Some("u2"));
+
+    // 더 치면 기다리던 Enter 는 취소된다. 조회가 실패하면 아무도 고르지 않고 옛 목록도 지운다.
+    let mut app = fixture();
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let _ = app.update(Message::OpenAssigneePicker("t1".into()));
+    let seq = app.assignee_picker.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::AssigneeResults(seq, Ok(users(&[("u1", "Aiden")]))));
+    let _ = app.update(Message::AssigneeQuery("d".into()));
+    let _ = app.update(Message::AssigneeSubmit);
+    let _ = app.update(Message::AssigneeQuery("da".into()));
+    let seq = app.assignee_picker.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::AssigneeResults(seq, Ok(users(&[("u2", "David")]))));
+    assert!(app.assignee_picker.is_some(), "typing again cancels the pending Enter");
+    let _ = app.update(Message::AssigneeQuery("dax".into()));
+    let _ = app.update(Message::AssigneeSubmit);
+    let seq = app.assignee_picker.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::AssigneeResults(seq, Err("offline".into())));
+    assert!(app.assignee_picker.as_ref().is_some_and(|p| p.results.is_none()), "a failed lookup picks nobody and drops the old list");
+
+    // 패널 고르기(협업자)
+    let mut app = with_pane("default_task");
+    let _ = app.update(Message::OpenPanePicker(crate::PickKind::Followers));
+    let seq = app.pane_picker.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::PanePickerResults(seq, Ok(users(&[("u1", "Aiden"), ("u2", "David")]))));
+    let _ = app.update(Message::PanePickerQuery("dav".into()));
+    let waited = app.update(Message::PanePickerSubmit);
+    // 고르면 고르기가 닫히고 추가 요청이 나간다 — 조회 중에는 둘 다 일어나지 않는다
+    assert!(app.pane_picker.is_some() && waited.units() == 0, "nobody from the old list is added");
+    let seq = app.pane_picker.as_ref().unwrap().seq_for_test();
+    let added = app.update(Message::PanePickerResults(seq, Ok(users(&[("u2", "David")]))));
+    assert!(app.pane_picker.is_none() && added.units() > 0, "the pending Enter adds the person that was typed");
+
+    // 멘션
+    let mut app = with_pane("default_task");
+    let _ = app.update(Message::InsertAt);
+    let seq = app.mention.as_ref().unwrap().seq_for_test();
+    assert!(app.mention.as_ref().unwrap().waiting());
+    let _ = app.update(Message::MentionResults(seq, Ok(users(&[("u1", "Aiden")]))));
+    assert!(!app.mention.as_ref().unwrap().waiting());
+    let typed: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(iced::widget::Id::new(pane::COMMENT_ID)).expect("comment editor");
+        ui.typewrite("Al");
+        ui.into_messages().collect()
+    };
+    apply(&mut app, typed);
+    assert_eq!(app.mention.as_ref().map(|m| m.query.as_str()), Some("Al"));
+    assert!(app.mention.as_ref().unwrap().waiting(), "the list on screen is still the one for the old query");
+    let msgs: Vec<Message> = {
+        let mut ui = sim(&app);
+        ui.click(iced::widget::Id::new(pane::COMMENT_ID)).expect("comment editor");
+        ui.tap_key(Key::Named(Named::Enter));
+        ui.into_messages().collect()
+    };
+    assert!(msgs.iter().any(|m| matches!(m, Message::MentionPickWhenReady)), "Enter during the lookup waits: {msgs:?}");
+    assert!(!msgs.iter().any(|m| matches!(m, Message::PickMention(..))), "and does not pick from the old list: {msgs:?}");
+    apply(&mut app, msgs);
+    assert_eq!(app.mention.as_ref().map(|m| m.query.as_str()), Some("Al"));
+    let seq = app.mention.as_ref().unwrap().seq_for_test();
+    let _ = app.update(Message::MentionResults(seq, Ok(users(&[("u7", "Alvin")]))));
+    let d = app.draft.as_ref().unwrap();
+    assert_eq!(d.comment.text().trim_end(), "@Alvin");
+    assert_eq!(d.mentions, vec![("Alvin".to_string(), "u7".to_string())]);
+}
+
 #[test]
 fn assignee_picker_arrow_keys_navigate_popup_not_task_list() {
     let mut app = fixture();
     let _ = app.update(Message::OpenTask("t1".into()));
     let _ = app.update(Message::OpenAssigneePicker("t1".into()));
-    app.assignee_picker.as_mut().unwrap().results = Some(vec![
+    let seq = app.assignee_picker.as_ref().unwrap().seq_for_test();
+    let users = vec![
         crate::ipc::TypeaheadUser { gid: "u1".into(), name: "Aiden".into(), email: Some("aiden@example.com".into()), photo: None },
         crate::ipc::TypeaheadUser { gid: "u2".into(), name: "David".into(), email: Some("david@example.com".into()), photo: None },
-    ]);
+    ];
+    let _ = app.update(Message::AssigneeResults(seq, Ok(crate::ipc::Typeahead { users, ..Default::default() })));
     // 아래 방향키를 눌러도 좌측 태스크 목록 선택(t1)과 패널이 이동하지 않고 피커 내부 항목만 이동한다
     key(&mut app, Key::Named(Named::ArrowDown), keyboard::Modifiers::empty());
     assert_eq!(app.tab().selected.as_deref(), Some("t1"));
     assert_eq!(app.tab().pane.as_deref(), Some("t1"));
     assert_eq!(app.assignee_picker.as_ref().unwrap().selected, 1);
-    // Enter 로 선택된 담당자(David)가 바로 배정된다
+    // Enter 로 선택된 담당자(둘째 줄 — 검색어가 비면 "나"가 맨 앞에 온다)가 바로 배정된다
+    let second = app.assignee_picker.as_ref().unwrap().results.as_ref().unwrap()[1].gid.clone();
     let _ = app.update(Message::AssigneeSubmit);
     assert!(app.assignee_picker.is_none());
-    assert_eq!(app.find_row("t1").unwrap().assignee.as_ref().map(|u| u.gid.as_str()), Some("u2"));
+    assert_eq!(app.find_row("t1").unwrap().assignee.as_ref().map(|u| u.gid.clone()), Some(second));
 }
 
 #[test]
@@ -2971,6 +3069,226 @@ fn flush_draft_failure_restores_dirty_and_orig() {
     assert!(app.draft.as_ref().unwrap().save_failed);
     let _ = app.update(Message::FlushDraft);
     assert!(!app.draft.as_ref().unwrap().save_failed);
+}
+
+/// 시작 화면의 실패 문장: 데몬에 못 붙음 / Asana 에서 답이 없음(5xx·시간 초과) / 그 밖 — 오류 원문이 아니라 무엇을 할지 말한다.
+#[test]
+fn start_screen_failure_says_what_to_do_instead_of_only_the_raw_error() {
+    use crate::i18n::{EN, KO};
+    use crate::shell::connect_failure_headline as h;
+    let no_daemon = "daemon socket /run/user/1000/asana-desktop/daemon.sock: No such file or directory (os error 2)";
+    let offline = "Get \"https://app.asana.com/api/1.0/users/me\": dial tcp: lookup app.asana.com: no such host (502)";
+    assert_eq!(h(&KO, no_daemon), KO.daemon_unreachable);
+    assert_eq!(h(&KO, "daemon socket /tmp/a.sock timed out"), KO.daemon_unreachable);
+    assert_eq!(h(&KO, offline), KO.server_unreachable);
+    assert_eq!(h(&EN, "upstream timeout (504)"), EN.server_unreachable);
+    assert_eq!(h(&EN, "Service Unavailable (503)"), EN.server_unreachable);
+    assert_eq!(h(&EN, "timeout: GET /v1/me"), EN.server_unreachable);
+    // 4xx 는 인터넷 문제가 아니다 — 일반 문장 + 원문
+    assert_eq!(h(&KO, "Forbidden (403)"), KO.connect_failed);
+    assert_eq!(h(&EN, "decode /v1/me: missing field `gid`"), EN.connect_failed);
+    // 두 언어 모두 문장이 비어 있지 않고 서로 다르다
+    for s in [&KO, &EN] {
+        assert!(!s.daemon_unreachable.is_empty() && !s.server_unreachable.is_empty() && !s.connect_failed.is_empty());
+        assert_ne!(s.daemon_unreachable, s.server_unreachable);
+    }
+    assert!(KO.daemon_unreachable.contains("asanad") && EN.daemon_unreachable.contains("asanad"));
+}
+
+/// 고친 글이 저장되기 전에 끄면(Ctrl+Q·트레이 종료, 트레이가 없을 때의 창 닫기) 먼저 저장을 보내고, 그 결과를 받은 뒤에 끈다.
+#[test]
+fn quit_sends_an_unsaved_edit_first_and_waits_for_the_result() {
+    let open_and_edit = || {
+        let mut app = fixture();
+        let _ = app.update(Message::OpenTask("t1".into()));
+        let _ = app.update(Message::TaskLoaded("t1".into(), Ok(crate::ipc::TaskDetail { row: row("t1", "Write spec"), ..Default::default() })));
+        let _ = app.update(Message::TitleEdited("Write updated spec".into()));
+        app
+    };
+    // 고친 것이 없으면 바로 끈다
+    let mut app = fixture();
+    assert!(app.leave_requested(Leave::Quit).0);
+
+    // 고친 것이 있으면 저장을 보내고 기다린다
+    let mut app = open_and_edit();
+    let (now, wait) = app.leave_requested(Leave::Quit);
+    assert!(!now && wait.units() > 0, "an unsaved edit must be sent before quitting");
+    assert!(app.draft.as_ref().is_some_and(|d| d.saving_title.as_deref() == Some("Write spec")), "the save went out");
+    // 저장됐다 → 끈다
+    let _ = app.update(Message::Patched("t1".into(), Ok(crate::ipc::TaskDetail { row: row("t1", "Write updated spec"), ..Default::default() })));
+    assert!(app.leave_after_save(Leave::Quit), "saved: quit now");
+
+    // 기다리는 중에 한 번 더 끄면 기다리지 않고 끈다
+    let mut app = open_and_edit();
+    assert!(!app.leave_requested(Leave::Quit).0);
+    assert!(app.leave_requested(Leave::Quit).0, "a second quit request must never be blocked");
+
+    // 저장 실패 → 끄지 않고 남는다(고친 글과 오류가 그대로). 그 상태에서 다시 끄면 끈다.
+    let mut app = open_and_edit();
+    assert!(!app.leave_requested(Leave::Quit).0);
+    let _ = app.update(Message::Patched("t1".into(), Err("upstream timeout (504)".into())));
+    assert!(!app.leave_after_save(Leave::Quit), "a failed save must not be thrown away silently");
+    let d = app.draft.as_ref().unwrap();
+    assert!(d.title_dirty && d.title == "Write updated spec");
+    assert!(app.toast.as_deref().is_some_and(|s| s.contains("504")));
+    assert!(app.leave_requested(Leave::Quit).0, "after seeing the error, quitting again exits");
+}
+
+/// 창 닫기(닫기 버튼·Ctrl+Shift+W)는 트레이 아이콘이 떠 있을 때만 "트레이로 숨기"다. 숨으면 창만 없어지고 앱은 남는다.
+/// 트레이가 없거나(다시 열 길이 없다) 연결 전 화면이면 지금처럼 끈다. Ctrl+Q·트레이 종료는 언제나 끈다.
+#[test]
+fn closing_the_window_hides_to_the_tray_only_when_the_tray_is_there() {
+    // 트레이 없음 → 숨지 않는다(끄기 길로 간다 — 창 상태는 그대로)
+    let mut app = fixture();
+    assert!(app.window.is_some() && !app.hides_on_close());
+    let _ = app.update(Message::CloseWindow);
+    assert!(app.window.is_some(), "without a tray, closing must quit, not leave a windowless app behind");
+
+    // 트레이 있음 → 창만 닫는다
+    let mut app = fixture();
+    app.tray_online = true;
+    assert!(app.hides_on_close());
+    let _ = app.update(Message::CloseWindow);
+    assert!(app.window.is_none(), "with a tray, closing hides the window");
+
+    // 연결 전 화면(시작 실패·토큰 입력)은 뒤에 남길 것이 없다 → 끈다
+    for conn in [Conn::Connecting, Conn::NoToken, Conn::Failed("daemon socket: connection refused".into())] {
+        let mut app = fixture();
+        app.tray_online = true;
+        app.conn = conn;
+        assert!(!app.hides_on_close());
+        let _ = app.update(Message::CloseWindow);
+        assert!(app.window.is_some());
+    }
+
+    // 바가 사라지면(트레이 오프라인) 숨지 않고, 돌아오면 다시 숨는다
+    let mut app = fixture();
+    app.tray_online = true;
+    let _ = app.update(Message::Tray(crate::tray::Event::Offline));
+    assert!(!app.hides_on_close());
+    let _ = app.update(Message::Tray(crate::tray::Event::Online));
+    assert!(app.hides_on_close());
+}
+
+/// 키: Ctrl+Q 는 끄기(숨지 않는다), Ctrl+Shift+W 는 창 닫기(트레이가 있으면 숨기).
+#[test]
+fn ctrl_q_quits_and_ctrl_shift_w_closes_the_window() {
+    let mut app = fixture();
+    app.tray_online = true;
+    key(&mut app, Key::Character("q".into()), keyboard::Modifiers::CTRL);
+    assert!(app.window.is_some(), "Ctrl+Q quits; it must not turn into hiding");
+    key(&mut app, Key::Character("W".into()), keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT);
+    assert!(app.window.is_none(), "Ctrl+Shift+W closes the window to the tray");
+}
+
+/// 숨어 있던 앱은 트레이 메뉴·알림 누르기·앱 다시 실행 어느 길로든 창을 다시 연다. 트레이 "종료"는 창을 열지 않는다.
+#[test]
+fn a_hidden_app_reopens_its_window_from_every_way_back_in() {
+    let hidden = || {
+        let mut app = fixture();
+        app.tray_online = true;
+        let _ = app.update(Message::CloseWindow);
+        assert!(app.window.is_none());
+        app
+    };
+    let mut app = hidden();
+    let _ = app.update(Message::Tray(crate::tray::Event::Open));
+    assert!(app.window.is_some(), "tray: open window");
+
+    let mut app = hidden();
+    let _ = app.update(Message::Tray(crate::tray::Event::Inbox));
+    assert!(app.window.is_some() && app.tab().page == Page::Inbox, "tray: inbox");
+
+    let mut app = hidden();
+    let _ = app.update(Message::Tray(crate::tray::Event::NewTask));
+    assert!(app.window.is_some() && app.tab().page == Page::MyTasks, "tray: new task");
+
+    let mut app = hidden();
+    let _ = app.update(Message::ExternalOpen(None));
+    assert!(app.window.is_some(), "launching the app again brings the window back");
+
+    let mut app = hidden();
+    let _ = app.update(Message::NotifyActivated(crate::notify::Action::Inbox));
+    assert!(app.window.is_some() && app.tab().page == Page::Inbox, "clicking a desktop notification");
+
+    // 종료는 창을 다시 열지 않는다(열었다고만 적고 끄면 상태가 어긋난다)
+    let mut app = hidden();
+    let _ = app.update(Message::Tray(crate::tray::Event::Quit));
+    assert!(app.window.is_none());
+
+    // 이미 열려 있으면 새 창을 만들지 않는다
+    let mut app = fixture();
+    let before = app.window;
+    let _ = app.update(Message::Tray(crate::tray::Event::Open));
+    assert_eq!(app.window, before);
+
+    // 앱이 닫지 않은 창이 닫혔다는 소식: 지금 창이면 상태를 맞추고, 옛 창이면 무시한다
+    let mut app = fixture();
+    app.tray_online = true;
+    let old = app.window.unwrap();
+    let _ = app.update(Message::CloseWindow);
+    let _ = app.update(Message::Tray(crate::tray::Event::Open));
+    let now = app.window.unwrap();
+    assert_ne!(old, now);
+    let _ = app.update(Message::WindowClosed(old));
+    assert_eq!(app.window, Some(now), "a late close notice for the previous window must not drop the new one");
+    let _ = app.update(Message::WindowClosed(now));
+    assert!(app.window.is_none());
+}
+
+/// 숨어 있는 동안에는 보던 프로젝트·열린 작업을 데몬에게 지켜봐 달라고 하지 않는다(수신함·내 작업만 남는다).
+/// 다시 열면 지켜보기가 돌아오고, 그 사이 못 받은 변경을 메우려 지금 화면을 새로 읽는다.
+#[test]
+fn a_hidden_app_stops_watching_what_was_on_screen_and_rereads_it_when_reopened() {
+    let mut app = fixture();
+    app.tray_online = true;
+    let _ = app.update(Message::Navigate(Page::Project { gid: "p1".into(), name: "Website".into() }));
+    let _ = app.update(Message::OpenTask("t1".into()));
+    assert_eq!(app.watch_key(), "project:p1,task:t1");
+    let _ = app.update(Message::CloseWindow);
+    assert_eq!(app.watch_key(), "", "nothing on screen to keep fresh while hidden");
+    let reopen = app.update(Message::Tray(crate::tray::Event::Open));
+    assert_eq!(app.watch_key(), "project:p1,task:t1");
+    // 창 열기 1 + 다시 읽기(현재 화면·수신함·열린 작업) — 다시 읽기가 빠지면 몇 시간 묵은 목록이 보인다
+    assert!(reopen.units() > 1, "reopening must also re-read the current screen");
+}
+
+/// 고친 글이 남은 채 창을 닫으면 먼저 저장을 보내고, 저장된 뒤에 숨는다. 저장이 실패하면 창을 열어 둔 채 오류를 보인다.
+#[test]
+fn closing_with_an_unsaved_edit_saves_before_hiding() {
+    let open_and_edit = || {
+        let mut app = fixture();
+        app.tray_online = true;
+        let _ = app.update(Message::OpenTask("t1".into()));
+        let _ = app.update(Message::TaskLoaded("t1".into(), Ok(crate::ipc::TaskDetail { row: row("t1", "Write spec"), ..Default::default() })));
+        let _ = app.update(Message::TitleEdited("Write updated spec".into()));
+        app
+    };
+    // 저장을 보내고 기다린다 → 저장되면 숨는다
+    let mut app = open_and_edit();
+    let wait = app.update(Message::CloseWindow);
+    assert!(app.window.is_some() && wait.units() > 0, "the edit goes out first; the window stays until the result");
+    assert!(app.draft.as_ref().is_some_and(|d| d.saving_title.as_deref() == Some("Write spec")), "the save went out");
+    let _ = app.update(Message::Patched("t1".into(), Ok(crate::ipc::TaskDetail { row: row("t1", "Write updated spec"), ..Default::default() })));
+    let _ = app.update(Message::LeaveAfterSave(Leave::Hide));
+    assert!(app.window.is_none(), "saved: hide now");
+
+    // 저장 실패 → 숨지 않는다(고친 글과 오류가 보인다). 그 상태에서 다시 닫으면 숨는다 — 앱이 살아 있어 글은 남는다.
+    let mut app = open_and_edit();
+    let _ = app.update(Message::CloseWindow);
+    let _ = app.update(Message::Patched("t1".into(), Err("upstream timeout (504)".into())));
+    let _ = app.update(Message::LeaveAfterSave(Leave::Hide));
+    assert!(app.window.is_some(), "a failed save must be seen, not hidden");
+    assert!(app.toast.as_deref().is_some_and(|s| s.contains("504")));
+    let _ = app.update(Message::CloseWindow);
+    assert!(app.window.is_none());
+    assert!(app.draft.as_ref().is_some_and(|d| d.title_dirty && d.title == "Write updated spec"), "the edit is still there");
+
+    // 기다리는 중에 끄기(Ctrl+Q)를 누르면 숨기 결과가 뒤늦게 와도 아무 일도 하지 않는다
+    let mut app = open_and_edit();
+    let _ = app.update(Message::CloseWindow);
+    assert!(app.leave_requested(Leave::Quit).0, "a second request leaves at once");
+    assert!(!app.leave_after_save(Leave::Hide), "the stale hide result is ignored");
 }
 
 #[test]
@@ -3984,3 +4302,222 @@ fn inbox_project_bundle_shows_unread_indicators_and_mark_read() {
 
 
 
+
+#[test]
+fn latin_key_maps_non_latin_layout_to_physical_key() {
+    use iced::keyboard::key::{Code, Physical};
+    // 두벌식 ㅠ(물리 B 자리) → 단축키는 b 로 본다
+    assert_eq!(crate::latin_key(Key::Character("ㅠ".into()), Physical::Code(Code::KeyB)), Key::Character("b".into()));
+    // 키릴 и(물리 B 자리)도 같다
+    assert_eq!(crate::latin_key(Key::Character("и".into()), Physical::Code(Code::KeyB)), Key::Character("b".into()));
+    // 라틴 글자·기호·이름 있는 키는 그대로
+    assert_eq!(crate::latin_key(Key::Character("k".into()), Physical::Code(Code::KeyK)), Key::Character("k".into()));
+    assert_eq!(crate::latin_key(Key::Character("K".into()), Physical::Code(Code::KeyK)), Key::Character("K".into()));
+    assert_eq!(crate::latin_key(Key::Character("/".into()), Physical::Code(Code::Slash)), Key::Character("/".into()));
+    assert_eq!(crate::latin_key(Key::Named(Named::Enter), Physical::Code(Code::Enter)), Key::Named(Named::Enter));
+    // 물리 키를 모르면 손대지 않는다
+    let unknown = Physical::Unidentified(keyboard::key::NativeCode::Unidentified);
+    assert_eq!(crate::latin_key(Key::Character("ㅠ".into()), unknown), Key::Character("ㅠ".into()));
+}
+
+#[test]
+fn english_counts_use_singular_for_one() {
+    assert_eq!(crate::i18n::en_plural(0, "task", "tasks"), "tasks");
+    assert_eq!(crate::i18n::en_plural(1, "task", "tasks"), "task");
+    assert_eq!(crate::i18n::en_plural(2, "task", "tasks"), "tasks");
+    // 홈 머리글: 완료 1개일 때 "1 task completed"
+    let mut app = fixture();
+    let now = chrono::Local::now().to_rfc3339();
+    if let Some(l) = app.my_tasks.as_mut() {
+        l.tasks[0].completed = true;
+        l.tasks[0].completed_at = Some(now);
+    }
+    let _ = app.navigate(Page::Home);
+    let mut ui = sim(&app);
+    assert!(ui.find("1 task completed").is_ok());
+}
+
+#[test]
+fn ellipsize_budgets_wide_glyphs_by_width_not_char_count() {
+    use crate::widgets::{ellipsize, fits};
+    // 라틴: 예전과 같다(예산 = 글자 수)
+    assert_eq!(ellipsize("abcdef", 6), "abcdef");
+    assert_eq!(ellipsize("abcdefg", 6), "abcde…");
+    // 한글은 한 글자가 라틴 1.7글자 폭: 예산 10 이면 5글자(8.5)까지 들어가고 6글자(10.2)는 줄인다
+    assert!(fits("가나다라마", 10));
+    assert!(!fits("가나다라마바", 10));
+    assert_eq!(ellipsize("가나다라마", 10), "가나다라마");
+    assert_eq!(ellipsize("가나다라마바사아자차", 10), "가나다라마…");
+    // 섞인 제목: 줄인 결과의 폭이 예산을 넘지 않는다
+    let out = ellipsize("[asana-desktop 테스트] 릴리즈 노트 작성 및 배포 일정 확인", 24);
+    assert!(out.ends_with('…'), "{out}");
+    assert!(fits(out.trim_end_matches('…'), 23), "{out}");
+    // 예산 0·1 에서도 패닉 없이 줄임표만
+    assert_eq!(ellipsize("가나다", 1), "…");
+    assert_eq!(ellipsize("가나다", 0), "…");
+    assert_eq!(ellipsize("", 0), "");
+}
+
+/// AGENTS.md "유휴 작업 0" 을 소스에서 지킨다: 무필터 `event::listen(` 금지(필요한 키만 `event::listen_with`),
+/// 상시 타이머 금지 — `time::every(` 는 편집 중 dirty 일 때만 도는 저장 타이머 한 곳뿐이어야 한다.
+/// 새 타이머·구독이 정말 필요하면 조건부인지 확인한 뒤 이 테스트의 허용 목록을 함께 고친다.
+#[test]
+fn idle_work_invariant_no_unfiltered_listen_or_extra_timers() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut listens = Vec::new();
+    let mut timers = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.ends_with(".rs") || name == "ui_tests.rs" {
+            continue;
+        }
+        for (i, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            if code.contains("event::listen(") {
+                listens.push(format!("{name}:{}", i + 1));
+            }
+            if code.contains("time::every(") {
+                timers.push((name.clone(), code.trim().to_string()));
+            }
+        }
+    }
+    assert!(listens.is_empty(), "unfiltered event::listen( is not allowed (use event::listen_with): {listens:?}");
+    assert_eq!(timers.len(), 1, "only the dirty-draft save timer may use time::every: {timers:?}");
+    assert!(timers[0].0 == "main.rs" && timers[0].1.contains("Message::FlushDraft"), "unexpected timer: {timers:?}");
+}
+
+/// 기본 크기 창(1280)에서 상세 패널을 열면 목록 폭이 열 합계보다 좁아진다.
+/// 이름 칸이 0 으로 접혀 작업 이름이 사라지면 안 되고(고정 폭), 나머지 열은 가로 스크롤로 넘어가야 한다.
+#[test]
+fn narrow_list_keeps_name_column_and_scrolls_sideways() {
+    let mut app = fixture();
+    app.width = 1280.0;
+    let list = app.my_tasks.clone().unwrap();
+    // 패널이 닫혀 있으면 자리가 넉넉하다: 이름 칸이 남는 폭을 채우고 가로 스크롤은 없다
+    let (name_w, fixed, scroll_w) = list::layout_probe(&app, &list, list::Kind::MyTasks);
+    assert!(!fixed && scroll_w.is_none(), "wide list: name fills, no sideways scroll");
+    assert!(name_w >= list::NAME_MIN);
+
+    let _ = app.update(Message::RowClick("t2".into()));
+    assert_eq!(app.tab().pane.as_deref(), Some("t2"));
+    let (name_w, fixed, scroll_w) = list::layout_probe(&app, &list, list::Kind::MyTasks);
+    assert!(fixed, "narrow list: the name column must get a fixed width instead of collapsing to zero");
+    assert!(name_w >= list::NAME_MIN, "name column width {name_w}");
+    assert!(scroll_w.is_some_and(|w| w > name_w), "the other columns scroll sideways: {scroll_w:?}");
+
+    // 창 폭을 1px 씩 줄여 가도 이름 칸 폭은 튀지 않는다(채움 → 고정 폭으로 넘어가는 경계 포함)
+    let mut prev: Option<f32> = None;
+    let mut switched = false;
+    for w in (1100..=2400).rev() {
+        app.width = w as f32;
+        let (name_w, fixed, _) = list::layout_probe(&app, &list, list::Kind::MyTasks);
+        assert!(name_w >= list::NAME_MIN - 0.01, "width {w}: name column {name_w}");
+        if let Some(p) = prev {
+            assert!((p - name_w).abs() <= 1.01, "width {w}: name column jumped {p} -> {name_w}");
+        }
+        switched |= fixed;
+        prev = Some(name_w);
+    }
+    assert!(switched, "the sweep must cross the fill -> fixed switch point");
+}
+
+/// 이름 칸이 최소 폭(NAME_MIN)일 때도 이름 뒤 숫자·하위 작업 담당자가 칸 안에 들어간다
+/// (글자당 7.5px 로 잡은 예산 기준. 예전에는 바닥 10자가 칸보다 넓어 댓글 아이콘·얼굴이 잘렸다).
+/// 목록의 마감일 열(웹 실측 2026-12-10, docs/PARITY.md §9): 한 줄에 들어가는 글은 그대로, 긴 범위는 웹처럼
+/// 시작 날짜 / `– 끝` 두 줄로 접는다. 그 한 줄도 안 들어가는 좁은 열에서만 `…` 로 줄인다(글자 중간에서 잘리지 않는다).
+#[test]
+fn due_cell_wraps_long_ranges_like_the_web_and_ellipsizes_only_when_narrow() {
+    // 글자 폭 추정이 웹 실측 폭(12px)과 3px 안에서 맞는다
+    for (text, web_px) in [("Today", 32.0), ("Tomorrow", 53.0), ("Yesterday", 53.0), ("Dec 17", 38.0), ("Jan 19, 2027", 69.0), ("Today 5:00pm", 75.0),
+        ("Tomorrow 10:00am", 103.0), ("Nov 28 – Dec 16", 89.0), ("Dec 7 – Today 11:50pm", 126.0), ("Dec 20, 2025 – Today", 117.0), ("Today – Dec 11 10:00am", 133.0)]
+    {
+        let got = list::due_text_px(text);
+        assert!((got - web_px).abs() <= 3.0, "{text:?}: estimated {got}px, web {web_px}px");
+    }
+    // 한국어는 웹을 못 재서 앱 캡처에서 잰 폭과 맞춘다(한글 한 글자 약 10.4px)
+    for (text, app_px) in [("일요일", 31.0), ("2026년 10월 31일", 95.0), ("– 2027년 1월 9일", 91.0)] {
+        let got = list::due_text_px(text);
+        assert!((got - app_px).abs() <= 4.0, "{text:?}: estimated {got}px, captured {app_px}px");
+    }
+    // 기본 마감일 열(119px): 웹이 한 줄로 그리는 글은 한 줄에 들어간다
+    let w = 119.0;
+    for ok in ["Today", "Wednesday", "Dec 31, 2027", "Tomorrow 10:00am", "Nov 28 – Dec 16", "Dec 12 – 16", "Today – Dec 14", "내일 오전 10:00", "12월 12일 – 16일"] {
+        assert!(list::due_fits(ok, w), "{ok:?} is one line at 120px");
+    }
+    // 웹이 두 줄로 접는 글은 한 줄에 안 들어가고, 접은 각 줄은 들어간다
+    for (first, second) in [("Dec 7", "– Today 11:50pm"), ("Oct 31, 2026", "– Jan 19, 2027"), ("Dec 20, 2025", "– Today"), ("Today", "– Dec 11 10:00am"), ("11월 28일", "– 12월 16일"), ("2026년 10월 31일", "– 2027년 12월 19일")] {
+        assert!(!list::due_fits(&format!("{first} {second}"), w), "{first} {second} wraps at 120px");
+        assert!(list::due_fits(first, w) && list::due_fits(second, w), "{first:?} / {second:?} each fit one line");
+    }
+
+    // 화면: 기본 폭에서 긴 범위는 두 줄(시작 / – 끝)로 그려지고, 한 줄짜리 전체 글은 그려지지 않는다
+    let mut app = fixture();
+    app.width = 1600.0;
+    let today = crate::dates::today();
+    let l = app.my_tasks.as_mut().unwrap();
+    l.tasks[0].start_on = Some((today - chrono::Duration::days(400)).format("%Y-%m-%d").to_string());
+    l.tasks[0].due_on = Some((today + chrono::Duration::days(400)).format("%Y-%m-%d").to_string());
+    l.tasks[0].due_at = None;
+    let due = crate::dates::due_parts(l.tasks[0].start_on.as_deref(), l.tasks[0].due_on.as_deref(), None, app.s, app.lang, crate::dates::now(), crate::dates::TimeShown::TodayTomorrow)
+        .unwrap();
+    let (full, first, second) = (due.one_line(), due.start.clone().unwrap(), due.second_line());
+    assert!(!list::due_fits(&full, w), "test setup: {full:?} must be longer than the cell");
+    {
+        let mut ui = sim(&app);
+        assert!(ui.find(full.as_str()).is_err(), "the one-line range {full:?} must not be drawn in a 119px cell (it would be clipped)");
+        assert!(ui.find(first.as_str()).is_ok(), "first line {first:?}");
+        assert!(ui.find(second.as_str()).is_ok(), "second line {second:?}");
+    }
+
+    // 열을 최소 폭(COL_MIN)까지 좁히면 각 줄을 `…` 로 줄인다
+    use crate::viewopts::{ColId, ColWidthTarget};
+    let _ = app.update(Message::ColResizeStart(ColWidthTarget::Col(ColId::Due), 119.0));
+    let _ = app.update(Message::ColResizeMove(300.0));
+    let _ = app.update(Message::ColResizeMove(50.0));
+    let _ = app.update(Message::ColResizeEnd);
+    let m = list::COL_MIN - 1.0;
+    assert!(!list::due_fits(&second, m), "test setup: {second:?} must not fit the narrowest column");
+    let cut = list::due_ellipsize(&second, m);
+    assert!(cut.ends_with('…') && list::due_fits(&cut, m), "{cut:?} must fit the narrowest column");
+    let mut ui = sim(&app);
+    assert!(ui.find(second.as_str()).is_err(), "the full second line must not be drawn in the narrowest column");
+    assert!(ui.find(cut.as_str()).is_ok(), "the ellipsized second line {cut:?} must be drawn");
+}
+
+/// 실시간 연결이 다시 붙으면(`resync`) 지금 보이는 화면·수신함·열린 작업을 다시 읽는다. 모르는 알림은 아무것도 하지 않는다.
+#[test]
+fn resync_after_reconnect_reloads_what_is_on_screen() {
+    let mut app = fixture();
+    let unknown = app.update(Message::Changed(crate::ipc::Changed { resource: "something-new".into(), gid: String::new() }));
+    assert_eq!(unknown.units(), 0, "unknown change kinds are ignored");
+    let page_only = app.update(Message::Changed(crate::ipc::Changed { resource: crate::ipc::RESYNC.into(), gid: String::new() }));
+    assert!(page_only.units() >= 2, "resync reloads the page and the inbox badge: {}", page_only.units());
+    let _ = app.update(Message::OpenTask("t1".into()));
+    let with_pane = app.update(Message::Changed(crate::ipc::Changed { resource: crate::ipc::RESYNC.into(), gid: String::new() }));
+    assert!(with_pane.units() > page_only.units(), "resync also reloads the open task: {} vs {}", with_pane.units(), page_only.units());
+}
+
+#[test]
+fn name_budget_leaves_room_for_counts_and_assignee_at_min_width() {
+    let w = list::NAME_MIN;
+    // 숫자 0~1개: 예전과 같은 예산(120 을 비움)
+    assert_eq!(list::counts_width(&[0, 0, 0, 0]), 0.0);
+    assert_eq!(list::row_name_chars(w, 0.0), 10);
+    assert_eq!(list::row_name_chars(w, list::counts_width(&[3, 0, 0, 0])), 10);
+    assert_eq!(list::row_name_chars(800.0, list::counts_width(&[3, 0, 0, 0])), 90);
+    // 숫자가 늘면 그만큼 이름을 줄여 72 + 이름 + 8 + 숫자가 칸을 넘지 않는다
+    for nums in [[2, 2, 0, 0], [2, 2, 3, 0], [12, 34, 5, 1]] {
+        let cw = list::counts_width(&nums);
+        let chars = list::row_name_chars(w, cw);
+        assert!(chars >= 4);
+        if chars > 4 {
+            assert!(72.0 + chars as f32 * 7.5 + 8.0 + cw <= w, "{nums:?}: {chars} chars + counts {cw} overflow {w}");
+        }
+    }
+    assert!(list::row_name_chars(w, list::counts_width(&[2, 2, 0, 0])) < 10, "two counts must shorten the name at min width");
+    // 하위 작업: 126 + 이름 + 담당자 24 + 12 가 (이름 칸 + 24) 안에
+    let sub = list::subtask_name_chars(w);
+    assert!(126.0 + sub as f32 * 7.5 + 24.0 + 12.0 <= w + 24.0, "subtask name {sub} chars overflow");
+    assert_eq!(list::subtask_name_chars(600.0), 60);
+}

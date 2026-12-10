@@ -122,7 +122,7 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
 
     let bar = container(
         row![
-            t(if ko { format!("작업 {n}개 선택됨") } else { format!("{n} tasks selected") }, ty::BODY, fg, theme::regular()),
+            t(if ko { format!("작업 {n}개 선택됨") } else { format!("{n} {} selected", crate::i18n::en_plural(n, "task", "tasks")) }, ty::BODY, fg, theme::regular()),
             space().width(24),
             move_btn,
             proj_btn,

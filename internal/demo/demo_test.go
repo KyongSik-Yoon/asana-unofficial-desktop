@@ -41,6 +41,10 @@ func TestDemoReadsAndWrites(t *testing.T) {
 	if _, ok := s.tasks["t1s1"]["parent"].(obj)["projects"]; ok {
 		t.Errorf("stored subtask mutated")
 	}
+	// 멤버십의 프로젝트는 실제 데몬이 받는 것처럼 색·아이콘을 함께 준다(상세 패널의 프로젝트 색 네모)
+	if _, out := call(t, s, "GET", "/tasks/t1", ""); !strings.Contains(asJSON(out["data"].(map[string]any)["memberships"]), `"color":"`+s.projects["p1"].color+`"`) {
+		t.Errorf("membership project color: %v", out["data"].(map[string]any)["memberships"])
+	}
 	// 담당자 지우기(null) 뒤에도 목록이 깨지지 않는다
 	call(t, s, "PUT", "/tasks/t2", `{"data":{"assignee":null,"completed":true}}`)
 	if code, out := call(t, s, "GET", "/user_task_lists/L1/tasks", ""); code != 200 || strings.Contains(asJSON(out), `"t2"`) {

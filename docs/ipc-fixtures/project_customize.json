@@ -1,0 +1,39 @@
+{
+  "task_templates": [
+    {
+      "gid": "task_templates[0].gid",
+      "name": "task_templates[0].name"
+    }
+  ],
+  "workspace_fields": [
+    {
+      "gid": "workspace_fields[0].gid",
+      "name": "workspace_fields[0].name",
+      "description": "workspace_fields[0].description",
+      "type": "workspace_fields[0].type",
+      "display_value": "workspace_fields[0].display_value",
+      "enum_color": "workspace_fields[0].enum_color",
+      "enum_value_gid": "workspace_fields[0].enum_value_gid",
+      "multi_enum_values": [
+        {
+          "gid": "workspace_fields[0].multi_enum_values[0].gid",
+          "name": "workspace_fields[0].multi_enum_values[0].name",
+          "color": "workspace_fields[0].multi_enum_values[0].color",
+          "enabled": true
+        }
+      ],
+      "enum_options": [
+        {
+          "gid": "workspace_fields[0].enum_options[0].gid",
+          "name": "workspace_fields[0].enum_options[0].name",
+          "color": "workspace_fields[0].enum_options[0].color",
+          "enabled": true
+        }
+      ],
+      "number_value": 1.5,
+      "text_value": "workspace_fields[0].text_value",
+      "date_value": "workspace_fields[0].date_value",
+      "enabled": true
+    }
+  ]
+}

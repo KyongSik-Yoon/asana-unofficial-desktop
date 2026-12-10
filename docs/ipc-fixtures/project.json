@@ -1,0 +1,173 @@
+{
+  "gid": "gid",
+  "name": "name",
+  "color": "color",
+  "icon": "icon",
+  "sections": [
+    {
+      "gid": "sections[0].gid",
+      "name": "sections[0].name"
+    }
+  ],
+  "tasks": [
+    {
+      "gid": "tasks[0].gid",
+      "name": "tasks[0].name",
+      "completed": true,
+      "completed_at": "tasks[0].completed_at",
+      "due_on": "tasks[0].due_on",
+      "due_at": "tasks[0].due_at",
+      "start_on": "tasks[0].start_on",
+      "resource_subtype": "tasks[0].resource_subtype",
+      "assignee": {
+        "gid": "tasks[0].assignee.gid",
+        "name": "tasks[0].assignee.name",
+        "photo": "tasks[0].assignee.photo"
+      },
+      "section_gid": "tasks[0].section_gid",
+      "my_section_gid": "tasks[0].my_section_gid",
+      "projects": [
+        {
+          "gid": "tasks[0].projects[0].gid",
+          "name": "tasks[0].projects[0].name",
+          "color": "tasks[0].projects[0].color",
+          "icon": "tasks[0].projects[0].icon"
+        }
+      ],
+      "parent_projects": [
+        {
+          "gid": "tasks[0].parent_projects[0].gid",
+          "name": "tasks[0].parent_projects[0].name",
+          "color": "tasks[0].parent_projects[0].color",
+          "icon": "tasks[0].parent_projects[0].icon"
+        }
+      ],
+      "visibility": "tasks[0].visibility",
+      "num_subtasks": 7,
+      "num_likes": 7,
+      "liked": true,
+      "parent": {
+        "gid": "tasks[0].parent.gid",
+        "name": "tasks[0].parent.name"
+      },
+      "custom_status": {
+        "gid": "tasks[0].custom_status.gid",
+        "name": "tasks[0].custom_status.name",
+        "color": "tasks[0].custom_status.color",
+        "abbr": "tasks[0].custom_status.abbr"
+      },
+      "followers": [
+        {
+          "gid": "tasks[0].followers[0].gid",
+          "name": "tasks[0].followers[0].name",
+          "photo": "tasks[0].followers[0].photo"
+        }
+      ],
+      "tags": [
+        {
+          "gid": "tasks[0].tags[0].gid",
+          "name": "tasks[0].tags[0].name",
+          "color": "tasks[0].tags[0].color"
+        }
+      ],
+      "custom_fields": [
+        {
+          "gid": "tasks[0].custom_fields[0].gid",
+          "name": "tasks[0].custom_fields[0].name",
+          "description": "tasks[0].custom_fields[0].description",
+          "type": "tasks[0].custom_fields[0].type",
+          "display_value": "tasks[0].custom_fields[0].display_value",
+          "enum_color": "tasks[0].custom_fields[0].enum_color",
+          "enum_value_gid": "tasks[0].custom_fields[0].enum_value_gid",
+          "multi_enum_values": [
+            {
+              "gid": "tasks[0].custom_fields[0].multi_enum_values[0].gid",
+              "name": "tasks[0].custom_fields[0].multi_enum_values[0].name",
+              "color": "tasks[0].custom_fields[0].multi_enum_values[0].color",
+              "enabled": true
+            }
+          ],
+          "enum_options": [
+            {
+              "gid": "tasks[0].custom_fields[0].enum_options[0].gid",
+              "name": "tasks[0].custom_fields[0].enum_options[0].name",
+              "color": "tasks[0].custom_fields[0].enum_options[0].color",
+              "enabled": true
+            }
+          ],
+          "number_value": 1.5,
+          "text_value": "tasks[0].custom_fields[0].text_value",
+          "date_value": "tasks[0].custom_fields[0].date_value",
+          "enabled": true
+        }
+      ],
+      "created_at": "tasks[0].created_at",
+      "modified_at": "tasks[0].modified_at",
+      "created_by": {
+        "gid": "tasks[0].created_by.gid",
+        "name": "tasks[0].created_by.name",
+        "photo": "tasks[0].created_by.photo"
+      }
+    }
+  ],
+  "permalink_url": "permalink_url",
+  "notes": "notes",
+  "due_on": "due_on",
+  "start_on": "start_on",
+  "owner": {
+    "gid": "owner.gid",
+    "name": "owner.name",
+    "photo": "owner.photo"
+  },
+  "team": {
+    "gid": "team.gid",
+    "name": "team.name"
+  },
+  "privacy_setting": "privacy_setting",
+  "members": [
+    {
+      "gid": "members[0].gid",
+      "name": "members[0].name",
+      "photo": "members[0].photo"
+    }
+  ],
+  "status": {
+    "status_type": "status.status_type",
+    "title": "status.title"
+  },
+  "custom_field_settings": [
+    {
+      "gid": "custom_field_settings[0].gid",
+      "name": "custom_field_settings[0].name",
+      "description": "custom_field_settings[0].description",
+      "type": "custom_field_settings[0].type",
+      "display_value": "custom_field_settings[0].display_value",
+      "enum_color": "custom_field_settings[0].enum_color",
+      "enum_value_gid": "custom_field_settings[0].enum_value_gid",
+      "multi_enum_values": [
+        {
+          "gid": "custom_field_settings[0].multi_enum_values[0].gid",
+          "name": "custom_field_settings[0].multi_enum_values[0].name",
+          "color": "custom_field_settings[0].multi_enum_values[0].color",
+          "enabled": true
+        }
+      ],
+      "enum_options": [
+        {
+          "gid": "custom_field_settings[0].enum_options[0].gid",
+          "name": "custom_field_settings[0].enum_options[0].name",
+          "color": "custom_field_settings[0].enum_options[0].color",
+          "enabled": true
+        }
+      ],
+      "number_value": 1.5,
+      "text_value": "custom_field_settings[0].text_value",
+      "date_value": "custom_field_settings[0].date_value",
+      "enabled": true
+    }
+  ],
+  "default_custom_type": {
+    "gid": "default_custom_type.gid",
+    "name": "default_custom_type.name"
+  }
+}

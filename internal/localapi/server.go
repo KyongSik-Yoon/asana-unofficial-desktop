@@ -143,6 +143,7 @@ type Server struct {
 	sigEvery       time.Duration
 	heartbeat      time.Duration
 	pollGrace      time.Duration // grace window before cancelling poll on 0 SSE clients
+	pollLog        pollLogLimiter // keeps a sustained outage from logging one line per poll tick
 	dupTimeout     time.Duration // max wait for a duplicate-task job
 	projJobTimeout time.Duration // max wait for a project duplicate/template job
 	dupBackoff     time.Duration // first job poll interval (grows x1.5 up to dupBackoffMax)
@@ -2182,7 +2183,9 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	gid := r.PathValue("gid")
 	_, err := s.client().Do(r.Context(), http.MethodDelete, "/tasks/"+url.PathEscape(gid), nil, nil)
 	s.invalidateMutation(gid) // also on error: state is unknown
-	if err != nil {
+	// 이미 없는 작업(다른 곳에서 먼저 지움)을 지우려던 것이면 바라던 상태다 — 오류로 돌려주면 UI 가 없는 작업의 패널을 열어 둔 채 오류를 띄운다.
+	var ae *asana.Error
+	if err != nil && !(errors.As(err, &ae) && ae.Status == http.StatusNotFound) {
 		writeErr(w, err)
 		return
 	}

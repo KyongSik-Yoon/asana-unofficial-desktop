@@ -214,6 +214,83 @@ func safeCall(fn func()) {
 	fn()
 }
 
+// pollLogLimiter keeps a sustained outage from writing one line per poll tick (the poller runs every 15s per
+// watched resource, so a day offline would otherwise write megabytes). A failure is logged when it first appears,
+// when its text changes (at most once per pollLogChangeEvery) and otherwise once per pollLogEvery with the number of
+// repeats; the recovery is logged once.
+type pollLogLimiter struct {
+	mu   sync.Mutex
+	last map[string]pollLogState
+	now  func() time.Time     // nil = time.Now (tests)
+	logf func(string, ...any) // nil = log.Printf (tests)
+}
+
+type pollLogState struct {
+	msg      string
+	at       time.Time
+	repeats  int // failures since the last logged line
+	failures int // failures since the last success
+}
+
+const (
+	pollLogEvery       = 10 * time.Minute
+	pollLogChangeEvery = time.Minute
+	pollLogMaxKeys     = 256
+)
+
+func (l *pollLogLimiter) out(format string, args ...any) {
+	if l.logf != nil {
+		l.logf(format, args...)
+		return
+	}
+	log.Printf(format, args...)
+}
+
+func (l *pollLogLimiter) clock() time.Time {
+	if l.now != nil {
+		return l.now()
+	}
+	return time.Now()
+}
+
+// fail records a failed poll of what (e.g. "poll events (project:1)") and logs it unless it would repeat.
+func (l *pollLogLimiter) fail(what string, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now, msg := l.clock(), err.Error()
+	st, seen := l.last[what]
+	st.failures++
+	if seen {
+		since := now.Sub(st.at)
+		if since < pollLogChangeEvery || (msg == st.msg && since < pollLogEvery) {
+			st.repeats++
+			l.last[what] = st
+			return
+		}
+	}
+	if st.repeats > 0 {
+		l.out("asanad: %s: %v (%d more failures since the last line)", what, err, st.repeats)
+	} else {
+		l.out("asanad: %s: %v", what, err)
+	}
+	if l.last == nil || len(l.last) >= pollLogMaxKeys {
+		l.last = map[string]pollLogState{}
+	}
+	l.last[what] = pollLogState{msg: msg, at: now, failures: st.failures}
+}
+
+// ok records a successful poll; it logs once if what had been failing.
+func (l *pollLogLimiter) ok(what string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	st, seen := l.last[what]
+	if !seen {
+		return
+	}
+	delete(l.last, what)
+	l.out("asanad: %s: recovered after %d failures", what, st.failures)
+}
+
 type pollSigState struct {
 	inbox, myTasks         string
 	haveInbox, haveMyTasks bool
@@ -269,6 +346,7 @@ func (s *Server) pollEvents(ctx context.Context, tokens map[string]string) {
 			var ae *asana.Error
 			switch {
 			case err == nil:
+				s.pollLog.ok("poll events (" + key + ")")
 				tok, had = env.Sync, true
 				tokens[key] = env.Sync
 				var evs []struct {
@@ -291,6 +369,7 @@ func (s *Server) pollEvents(ctx context.Context, tokens map[string]string) {
 					page = 5
 				}
 			case errors.As(err, &ae) && ae.Status == http.StatusPreconditionFailed:
+				s.pollLog.ok("poll events (" + key + ")")
 				tokens[key] = ae.Sync
 				if had { // token expired: we may have missed changes
 					changed = true
@@ -299,7 +378,7 @@ func (s *Server) pollEvents(ctx context.Context, tokens map[string]string) {
 			default:
 				// transient failure (network, 429, 404): keep the token, try again next tick
 				if ctx.Err() == nil {
-					log.Printf("asanad: poll events (%s): %v", key, err)
+					s.pollLog.fail("poll events ("+key+")", err)
 				}
 				page = 5
 			}
@@ -323,10 +402,11 @@ func (s *Server) pollSignatures(ctx context.Context, st *pollSigState) {
 	ws, err := s.defaultWorkspace(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			log.Printf("asanad: poll workspace: %v", err)
+			s.pollLog.fail("poll workspace", err)
 		}
 		return
 	}
+	s.pollLog.ok("poll workspace")
 	// 수신함 시그니처는 작업별 메타 보강 없이 gid·is_read 만 경량 조회한다.
 	type notifSig struct {
 		GID    string `json:"gid"`
@@ -346,11 +426,13 @@ func (s *Server) pollSignatures(ctx context.Context, st *pollSigState) {
 		}
 		st.inbox = ib
 		st.haveInbox = true
+		s.pollLog.ok("poll inbox signature")
 	} else if ctx.Err() == nil {
-		log.Printf("asanad: poll inbox signature: %v", err)
+		s.pollLog.fail("poll inbox signature", err)
 	}
 
 	if list, err := s.userTaskListGID(ctx, ws); err == nil {
+		s.pollLog.ok("poll user_task_list")
 		ts, err := asana.GetAll[aTask](ctx, ac, "/user_task_lists/"+list+"/tasks", url.Values{
 			"completed_since": {"now"}, "opt_fields": {"gid,modified_at"}}, 100)
 		if err == nil {
@@ -364,10 +446,11 @@ func (s *Server) pollSignatures(ctx context.Context, st *pollSigState) {
 			}
 			st.myTasks = mt
 			st.haveMyTasks = true
+			s.pollLog.ok("poll my-tasks signature")
 		} else if ctx.Err() == nil {
-			log.Printf("asanad: poll my-tasks signature: %v", err)
+			s.pollLog.fail("poll my-tasks signature", err)
 		}
 	} else if ctx.Err() == nil {
-		log.Printf("asanad: poll user_task_list: %v", err)
+		s.pollLog.fail("poll user_task_list", err)
 	}
 }

@@ -30,6 +30,7 @@ of a browser tab and does no work while it sits idle.
   links and @mentions. Formatting appears as you type and is saved back as Asana rich text.
 - **A real desktop app.** Tabs that come back after a restart, a system tray icon with an unread count,
   desktop notifications, drag-and-drop attachments, CSV export and printing.
+  Closing the window keeps the app in the tray so that notifications keep coming (quit with Ctrl+Q or the tray menu).
   Light and dark themes follow your system, and the interface is in English or Korean based on your locale.
 - **Private by design.** Your token stays on your machine, and it is never written to logs. Images are fetched through a local
   proxy that never forwards your credentials.
@@ -73,6 +74,7 @@ asanad doctor                 # checks the token, the API and the socket
 ```
 
 Then start **Asana Unofficial** from your launcher, or run `asana-ui`. The app starts the daemon itself if it isn't running.
+Daemon logs go to `journalctl --user -u asanad` when it runs as a service, and to `~/.local/state/asana-desktop/asanad.log` when the app started it (tokens are never logged).
 
 ### Sign in
 

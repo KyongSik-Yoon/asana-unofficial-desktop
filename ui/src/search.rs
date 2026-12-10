@@ -232,7 +232,7 @@ pub fn view<'a>(app: &'a App) -> Element<'a, Message> {
             .on_press(Message::SearchKind(if on { Kind::All } else { kind }))
             .padding([4, 12])
             .style(move |_, st| button::Style {
-                background: Some(Background::Color(if on { pal.selected_bg } else if matches!(st, button::Status::Hovered) { pal.btn2_hover } else { pal.bg })),
+                background: Some(Background::Color(if on { pal.selected_bg } else if matches!(st, button::Status::Hovered) { pal.bg_medium } else { pal.bg })),
                 text_color: pal.text,
                 border: Border { radius: 16.0.into(), width: 1.0, color: if on { pal.primary_bg } else { pal.border_strong } },
                 shadow: Shadow::default(),
@@ -344,7 +344,7 @@ fn link_chip<'a>(app: &'a App, icon: Icon, label: &'a str, url: &'static str) ->
         .on_press(Message::OpenUrl(url.into()))
         .padding([4, 12])
         .style(move |_, st| button::Style {
-            background: Some(Background::Color(if matches!(st, button::Status::Hovered) { pal.btn2_hover } else { pal.bg })),
+            background: Some(Background::Color(if matches!(st, button::Status::Hovered) { pal.bg_medium } else { pal.bg })),
             text_color: pal.text,
             border: Border { radius: 16.0.into(), width: 1.0, color: pal.border_strong },
             shadow: Shadow::default(),

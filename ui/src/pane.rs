@@ -581,7 +581,17 @@ fn selected_mention(app: &App, target: crate::MentionTarget) -> Option<(String, 
     Some((u.gid.clone(), u.name.clone()))
 }
 
-fn mention_key_binding(kp: &text_editor::KeyPress, pick: Option<(String, String)>) -> Option<text_editor::Binding<Message>> {
+/// 멘션 조회가 아직 오지 않았다(보이는 목록은 이전 검색어의 것).
+fn mention_waiting(app: &App, target: crate::MentionTarget) -> bool {
+    app.mention.as_ref().is_some_and(|m| m.target == target && m.waiting())
+}
+
+fn mention_key_binding(kp: &text_editor::KeyPress, pick: Option<(String, String)>, waiting: bool) -> Option<text_editor::Binding<Message>> {
+    if waiting {
+        // 결과가 오기 전의 Enter/Tab: 옛 목록에서 고르지 않고, 결과가 오면 맨 위를 고른다
+        let enter = matches!(kp.key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter | iced::keyboard::key::Named::Tab));
+        return enter.then_some(text_editor::Binding::Custom(Message::MentionPickWhenReady));
+    }
     let u = pick?;
     match kp.key.as_ref() {
         iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) => Some(text_editor::Binding::Custom(Message::MentionMove(1))),
@@ -644,7 +654,7 @@ pub fn view<'a>(app: &'a App, gid: &'a str) -> Element<'a, Message> {
         move |_: &iced::Theme, status: button::Status| button::Style {
             background: Some(Background::Color(match (active_bg, status) {
                 (Some(c), _) => c,
-                (None, button::Status::Hovered) => pal.btn2_hover,
+                (None, button::Status::Hovered) => pal.bg_medium,
                 _ => pal.btn2_bg,
             })),
             text_color: pal.text,
@@ -1066,7 +1076,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         border: Border { radius: 12.0.into(), width: 1.0, color: pal.border_hover },
         ..Default::default()
     });
-    let due_label: Element<Message> = match dates::range_label(d.row.start_on.as_deref(), d.row.due_on.as_deref(), d.row.due_at.as_deref(), app.s, app.lang, dates::today()) {
+    let due_label: Element<Message> = match dates::range_label(d.row.start_on.as_deref(), d.row.due_on.as_deref(), d.row.due_at.as_deref(), app.s, app.lang, dates::now()) {
         Some((lbl, tone)) => {
             let color = match tone {
                 dates::DueTone::Overdue => pal.danger_text,
@@ -1408,6 +1418,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         .into(),
         Some(dr) => {
             let notes_mention = selected_mention(app, crate::MentionTarget::Notes);
+    let notes_waiting = mention_waiting(app, crate::MentionTarget::Notes);
             let ed: Element<Message> = text_editor(&dr.notes)
                 .id(NOTES_ID)
                 .highlight_with::<crate::livefmt::Live>(crate::livefmt::Settings::new(&pal, dr.notes_mentions.iter().map(|m| m.0.clone()).collect(), &dr.notes), crate::livefmt::to_format)
@@ -1423,7 +1434,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
                     if !matches!(kp.status, text_editor::Status::Focused { .. }) {
                         return None;
                     }
-                    if let Some(b) = mention_key_binding(&kp, notes_mention.clone()) {
+                    if let Some(b) = mention_key_binding(&kp, notes_mention.clone(), notes_waiting) {
                         return Some(b);
                     }
                     if let Some(f) = fmt_shortcut(&kp) {
@@ -1548,7 +1559,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         .align_y(Alignment::Center)
         .height(Length::Fixed(36.0));
         if hov || picking_this || st.due_on.is_some() || st.due_at.is_some() || st.start_on.is_some() {
-            st_row = st_row.push(list::due_cell(app, st, crate::picker::Anchor::Subtask));
+            st_row = st_row.push(list::due_cell(app, st, crate::picker::Anchor::Subtask, list::DueLook::PaneSubtask));
         }
         if hov || picking_this || st.assignee.is_some() {
             st_row = st_row.push(button(st_avatar).on_press(Message::OpenAssigneePicker(st.gid.clone())).padding(0).style(row_style(Color::TRANSPARENT, None)));
@@ -1912,6 +1923,7 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
     let body: Element<'a, Message> = match app.story_edit.as_ref().filter(|_| editing) {
         Some(e) => {
             let edit_mention = selected_mention(app, crate::MentionTarget::StoryEdit);
+    let edit_waiting = mention_waiting(app, crate::MentionTarget::StoryEdit);
             let base = text_editor(&e.content)
                 .id(STORY_EDIT_ID)
                 .on_action(Message::StoryEditAction)
@@ -1922,7 +1934,7 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
                     if kp.modifiers.control() && matches!(kp.key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)) {
                         return Some(text_editor::Binding::Custom(Message::StoryEditSave));
                     }
-                    if let Some(b) = mention_key_binding(&kp, edit_mention.clone()) {
+                    if let Some(b) = mention_key_binding(&kp, edit_mention.clone(), edit_waiting) {
                         return Some(b);
                     }
                     if let Some(f) = fmt_shortcut(&kp) {
@@ -2071,6 +2083,7 @@ fn reply_editor<'a>(app: &'a App, r: &'a crate::StoryReply) -> Element<'a, Messa
     let ko = app.lang == crate::i18n::Lang::Ko;
     let can_send = !r.content.text().trim().is_empty();
     let reply_mention = selected_mention(app, crate::MentionTarget::StoryReply);
+    let reply_waiting = mention_waiting(app, crate::MentionTarget::StoryReply);
     let editor: Element<'a, Message> = text_editor(&r.content)
         .id(STORY_REPLY_ID)
         .placeholder(if ko { "답글을 입력하세요..." } else { "Write a reply..." })
@@ -2082,7 +2095,7 @@ fn reply_editor<'a>(app: &'a App, r: &'a crate::StoryReply) -> Element<'a, Messa
             if kp.modifiers.control() && matches!(kp.key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)) {
                 return Some(text_editor::Binding::Custom(Message::StoryReplySubmit));
             }
-            if let Some(b) = mention_key_binding(&kp, reply_mention.clone()) {
+            if let Some(b) = mention_key_binding(&kp, reply_mention.clone(), reply_waiting) {
                 return Some(b);
             }
             if let Some(f) = fmt_shortcut(&kp) {
@@ -2276,6 +2289,7 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
     let ko = app.lang == crate::i18n::Lang::Ko;
     let placeholder = if ko { "댓글을 추가하거나 팀원을 @멘션하세요" } else { "Add a comment or @mention a teammate" };
     let comment_mention = selected_mention(app, crate::MentionTarget::Comment);
+    let comment_waiting = mention_waiting(app, crate::MentionTarget::Comment);
     // 웹: Enter 는 줄바꿈, Ctrl+Enter 가 전송
     let input: Element<Message> = match draft {
         Some(d) => text_editor(&d.comment)
@@ -2290,7 +2304,7 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
                 if kp.modifiers.control() && matches!(kp.key.as_ref(), iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)) {
                     return Some(text_editor::Binding::Custom(Message::CommentSubmit));
                 }
-                if let Some(b) = mention_key_binding(&kp, comment_mention.clone()) {
+                if let Some(b) = mention_key_binding(&kp, comment_mention.clone(), comment_waiting) {
                     return Some(b);
                 }
                 if let Some(f) = fmt_shortcut(&kp) {

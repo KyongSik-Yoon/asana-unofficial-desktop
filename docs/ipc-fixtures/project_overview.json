@@ -1,0 +1,45 @@
+{
+  "gid": "gid",
+  "name": "name",
+  "notes": "notes",
+  "due_on": "due_on",
+  "start_on": "start_on",
+  "owner": {
+    "gid": "owner.gid",
+    "name": "owner.name",
+    "photo": "owner.photo"
+  },
+  "team": {
+    "gid": "team.gid",
+    "name": "team.name"
+  },
+  "privacy_setting": "privacy_setting",
+  "members": [
+    {
+      "gid": "members[0].gid",
+      "name": "members[0].name",
+      "photo": "members[0].photo"
+    }
+  ],
+  "brief": {
+    "gid": "brief.gid",
+    "title": "brief.title",
+    "text": "brief.text",
+    "html_text": "brief.html_text"
+  },
+  "status_updates": [
+    {
+      "gid": "status_updates[0].gid",
+      "status_type": "status_updates[0].status_type",
+      "title": "status_updates[0].title",
+      "text": "status_updates[0].text",
+      "html_text": "status_updates[0].html_text",
+      "created_at": "status_updates[0].created_at",
+      "created_by": {
+        "gid": "status_updates[0].created_by.gid",
+        "name": "status_updates[0].created_by.name",
+        "photo": "status_updates[0].created_by.photo"
+      }
+    }
+  ]
+}

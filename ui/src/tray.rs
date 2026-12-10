@@ -13,6 +13,10 @@ pub enum Event {
     Inbox,
     NewTask,
     Quit,
+    /// 트레이를 보여 주던 쪽(StatusNotifierWatcher — 바)이 사라졌다. 아이콘이 안 보이니 창 닫기는 숨기가 아니라 끄기가 된다
+    Offline,
+    /// 다시 나타났다(바 재시작 등). 아이콘 등록은 ksni 가 다시 한다
+    Online,
 }
 
 pub struct AsanaTray {
@@ -138,6 +142,16 @@ impl ksni::Tray for AsanaTray {
             (n, false) => format!("{n} unread notifications"),
         };
         ksni::ToolTip { title: crate::APP.into(), description: desc, ..Default::default() }
+    }
+
+    fn watcher_online(&self) {
+        let _ = self.tx.clone().try_send(Message::Tray(Event::Online));
+    }
+
+    fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+        let _ = self.tx.clone().try_send(Message::Tray(Event::Offline));
+        // 계속 기다린다: 바가 돌아오면 ksni 가 다시 등록한다
+        true
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {

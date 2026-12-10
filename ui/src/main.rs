@@ -81,29 +81,14 @@ fn main() -> iced::Result {
         deeplink::set_initial(route);
     }
 
-    let init_size = if shots::dir().is_none() {
-        session::load_full()
-            .map(|(_, _, w)| Size::new(w.width.unwrap_or(1280.0), w.height.unwrap_or(860.0)))
-            .unwrap_or_else(|| Size::new(1280.0, 860.0))
-    } else {
-        Size::new(1280.0, 860.0)
-    };
-    let mut app = iced::application(App::new, App::update_and_persist, App::view)
-        .title(App::title)
-        .theme(App::theme)
+    // 창이 없어도 살아 있는 앱(iced::daemon): 트레이가 있으면 창을 닫아도 꺼지지 않고 트레이에 남는다(Message::CloseWindow).
+    // Wayland 에서는 창을 감출 수 없어(winit set_visible 미지원) 창을 닫고, 다시 열 때 새로 만든다. 첫 창은 App::new 가 연다.
+    let mut app = iced::daemon(App::new, App::update_and_persist, App::view_window)
+        .title(App::title_window)
+        .theme(App::theme_window)
         .subscription(App::subscription)
         .default_font(theme::regular())
-        .scale_factor(|app: &App| app.zoom)
-        .window(window::Settings {
-            size: init_size,
-            // 맥 앱 BrowserWindow minWidth 500 / minHeight 700
-            min_size: Some(Size::new(500.0, 700.0)),
-            platform_specific: window::settings::PlatformSpecific {
-                application_id: "asana-ui".into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+        .scale_factor(|app: &App, _id: window::Id| app.zoom);
     for &bytes in theme::EMBEDDED_FONTS {
         app = app.font(bytes);
     }
@@ -193,6 +178,15 @@ impl Tab {
 /// Chrome/Electron 과 같은 확대 단계
 const ZOOM_STEPS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 
+/// 창을 떠나는 두 가지 길
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Leave {
+    /// 앱을 끈다
+    Quit,
+    /// 창만 닫고 트레이에 남는다
+    Hide,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Conn {
     Connecting,
@@ -259,6 +253,18 @@ pub const TASK_UNDO_SECS: u64 = 5;
 
 pub fn story_deleted_msg(lang: i18n::Lang) -> &'static str {
     if lang == i18n::Lang::Ko { "댓글을 삭제했습니다" } else { "Comment deleted" }
+}
+
+/// 단축키용 키 정규화: 한글·키릴처럼 라틴이 아닌 글자가 오면 물리 키 자리의 라틴 글자로 바꾼다
+/// (두벌식에서 Ctrl+ㅠ → Ctrl+B). 편집기 쪽 단축키(`pane::fmt_shortcut`)와 같은 기준이다.
+pub fn latin_key(key: keyboard::Key, physical: keyboard::key::Physical) -> keyboard::Key {
+    let keyboard::Key::Character(s) = &key else {
+        return key;
+    };
+    match key.to_latin(physical) {
+        Some(c) if s.chars().ne(std::iter::once(c)) => keyboard::Key::Character(c.to_string().as_str().into()),
+        _ => key,
+    }
 }
 
 pub fn task_deleted_msg(lang: i18n::Lang, count: usize) -> String {
@@ -363,6 +369,17 @@ pub struct Mention {
     pub results: Option<Vec<ipc::TypeaheadUser>>,
     pub selected: usize,
     seq: u64,
+    /// 지금 보이는 결과가 속한 조회 순번. `seq` 와 다르면 그 결과는 이전 검색어의 것이다(조회 중).
+    results_seq: u64,
+    /// 결과가 오기 전에 Enter/Tab 을 눌렀다 — 결과가 오면 맨 위를 고른다.
+    pick_pending: bool,
+}
+
+impl Mention {
+    /// 조회 중: 보이는 목록은 지금 검색어의 것이 아니다.
+    pub fn waiting(&self) -> bool {
+        self.results_seq != self.seq
+    }
 }
 
 #[cfg(test)]
@@ -511,6 +528,10 @@ pub struct PanePicker {
     pub results: Option<ipc::Typeahead>,
     pub selected: usize,
     seq: u64,
+    /// 지금 보이는 결과가 속한 조회 순번(`seq` 와 다르면 조회 중)
+    results_seq: u64,
+    /// 결과가 오기 전에 Enter 를 눌렀다 — 결과가 오면 고른다
+    submit_pending: bool,
 }
 
 #[cfg(test)]
@@ -527,6 +548,17 @@ pub struct AssigneePicker {
     pub results: Option<Vec<ipc::TypeaheadUser>>,
     pub selected: usize,
     seq: u64,
+    /// 지금 보이는 결과가 속한 조회 순번(`seq` 와 다르면 조회 중)
+    results_seq: u64,
+    /// 결과가 오기 전에 Enter 를 눌렀다 — 결과가 오면 고른다
+    submit_pending: bool,
+}
+
+#[cfg(test)]
+impl AssigneePicker {
+    pub fn seq_for_test(&self) -> u64 {
+        self.seq
+    }
 }
 
 pub struct App {
@@ -661,6 +693,14 @@ pub struct App {
     pub search_kind: search::Kind,
     pub search_results: Option<ipc::Typeahead>,
     search_seq: u64,
+    /// 입력 중 조회(검색·멘션·고르기)를 글자마다 보내지 않게 하는 표
+    type_pause: ipc::TypePause,
+    /// 끄기·창 닫기 전에 보낸 저장의 결과를 기다리는 중(`Message::Quit`·`Message::CloseWindow` → `Message::LeaveAfterSave`)
+    leave_pending: Option<Leave>,
+    /// 열려 있는 창. 트레이에 숨어 있는 동안에는 `None`(창 없이 앱만 살아 있다)
+    pub window: Option<window::Id>,
+    /// 트레이 아이콘이 떠 있다(`Message::TrayReady`). 이때만 창 닫기가 숨기가 된다 — 트레이가 없으면 다시 열 길이 없다.
+    pub tray_online: bool,
     /// 열린 담당자 선택 (작업 gid, 검색어, 결과, 요청 순번)
     pub assignee_picker: Option<AssigneePicker>,
     /// 열린 마감일 선택 팝오버
@@ -1014,6 +1054,15 @@ pub enum Message {
     /// 수신함 탭: false = Activity, true = @Mentioned
     InboxTab(bool),
     MentionResults(u64, Result<ipc::Typeahead, String>),
+    MentionPickWhenReady,
+    /// 끄기 요청(Ctrl+Q·트레이 종료)
+    Quit,
+    /// 창 닫기 요청(창 닫기 버튼·Ctrl+Shift+W). 트레이가 떠 있으면 창만 닫고 트레이에 남고, 없으면 끈다
+    CloseWindow,
+    /// 끄기·창 닫기 전에 보낸 저장이 끝났다
+    LeaveAfterSave(Leave),
+    /// 창이 닫혔다(앱이 닫은 것이 아니면 여기서 상태를 맞춘다)
+    WindowClosed(window::Id),
     MentionMove(i32),
     /// 멘션 고르기(gid, 이름)
     PickMention(String, String),
@@ -1174,7 +1223,11 @@ pub enum Message {
 
 impl App {
     fn new() -> (Self, Task<Message>) {
-        let local = if cfg!(test) || shots::dir().is_some() { localstore::Local::default() } else { localstore::load() };
+        let mut local = if cfg!(test) || shots::dir().is_some() { localstore::Local::default() } else { localstore::load() };
+        // 캡처 실행에서만: ASANA_UI_THEME=dark|light 로 테마를 고정한다(시스템 테마와 무관하게 두 테마를 모두 찍기 위함).
+        if !cfg!(test) && shots::dir().is_some() && let Ok(t) = std::env::var("ASANA_UI_THEME") {
+            local.theme_override = Some(t);
+        }
         let lang = match local.lang_override.as_deref() {
             Some("ko") => i18n::Lang::Ko,
             Some("en") => i18n::Lang::En,
@@ -1194,6 +1247,7 @@ impl App {
         let width = win.width.unwrap_or(1280.0) / zoom;
         let height = win.height.unwrap_or(860.0) / zoom;
         let today = dates::today();
+        let (window_id, open_window) = window::open(Self::window_settings(Size::new(win.width.unwrap_or(1280.0), win.height.unwrap_or(860.0))));
         let app = Self {
             pal,
             system_dark: false,
@@ -1304,6 +1358,10 @@ impl App {
             search_kind: search::Kind::All,
             search_results: None,
             search_seq: 0,
+            type_pause: ipc::TypePause::default(),
+            leave_pending: None,
+            window: Some(window_id),
+            tray_online: false,
             search: String::new(),
             toast: None,
             toast_seq: 0,
@@ -1368,10 +1426,27 @@ impl App {
             loading_last_frame: None,
         };
         let boot = Task::batch([
+            open_window.discard(),
             Task::perform(ipc::ensure_daemon(), Message::Booted),
             iced::system::theme().map(Message::SystemTheme),
         ]);
         (app, boot)
+    }
+
+    /// 창 설정(첫 창과 트레이에서 다시 여는 창이 같이 쓴다). `size` 는 배율을 곱한 크기.
+    fn window_settings(size: Size) -> window::Settings {
+        window::Settings {
+            size,
+            // 맥 앱 BrowserWindow minWidth 500 / minHeight 700
+            min_size: Some(Size::new(500.0, 700.0)),
+            // 창 닫기 요청은 앱이 받는다(`Message::CloseWindow`: 저장 안 된 수정을 먼저 보내고, 숨거나 끈다)
+            exit_on_close_request: false,
+            platform_specific: window::settings::PlatformSpecific {
+                application_id: "asana-ui".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
     }
 
     fn title(&self) -> String {
@@ -1391,6 +1466,19 @@ impl App {
 
     fn theme(&self) -> iced::Theme {
         self.pal.iced_theme()
+    }
+
+    // iced::daemon 은 창마다 묻는다. 창은 하나뿐이라 어느 창이든 같은 답을 준다.
+    fn view_window(&self, _id: window::Id) -> Element<'_, Message> {
+        self.view()
+    }
+
+    fn title_window(&self, _id: window::Id) -> String {
+        self.title()
+    }
+
+    fn theme_window(&self, _id: window::Id) -> iced::Theme {
+        self.theme()
     }
 
     pub fn tab(&self) -> &Tab {
@@ -1711,6 +1799,59 @@ impl App {
     }
 
     /// 편집 중인 제목·설명을 저장한다(패널 닫기, 다른 태스크 열기, 유휴 타이머).
+    /// 끄기·창 닫기 요청. `true` 면 지금 떠난다. `false` 면 저장 안 된 수정(제목·설명)을 방금 보냈으니, 돌려준 작업이 끝나며 오는
+    /// `Message::LeaveAfterSave` 까지 기다린다 — 자동 저장은 입력 2초 뒤라, 고치고 바로 끄면 그 수정이 사라졌다.
+    /// 기다리는 중에 한 번 더 요청하거나, 직전 저장이 이미 실패해 오류를 본 상태면 저장하지 않고 떠난다(떠날 수 없게 되지 않도록).
+    fn leave_requested(&mut self, how: Leave) -> (bool, Task<Message>) {
+        let failed_before = self.draft.as_ref().is_some_and(|d| d.save_failed);
+        if self.leave_pending.take().is_some() || failed_before {
+            return (true, Task::none());
+        }
+        let save = self.flush_draft();
+        if save.units() == 0 {
+            return (true, Task::none());
+        }
+        self.leave_pending = Some(how);
+        (false, save.chain(Task::done(Message::LeaveAfterSave(how))))
+    }
+
+    /// 떠나기 전 저장이 끝났다. 저장됐으면 `true`(떠난다). 실패해 수정이 그대로 남았으면 `false` — 오류를 보인 채 남는다.
+    /// 기다리는 사이에 다른 요청으로 이미 떠났으면(`leave_pending` 이 비었다) 아무것도 하지 않는다.
+    fn leave_after_save(&mut self, how: Leave) -> bool {
+        if self.leave_pending.take() != Some(how) {
+            return false;
+        }
+        !self.draft.as_ref().is_some_and(|d| d.title_dirty || d.notes_dirty)
+    }
+
+    /// 창 닫기가 "트레이로 숨기"인가. 트레이 아이콘이 떠 있고 연결된 화면일 때만 — 트레이가 없으면 다시 열 길이 없고,
+    /// 시작 실패·토큰 입력 화면은 뒤에 남겨 둘 것이 없다. 그 밖에는 창 닫기 = 끄기.
+    fn hides_on_close(&self) -> bool {
+        self.tray_online && self.conn == Conn::Ready
+    }
+
+    /// 창을 닫고 트레이에 남는다. 앱은 살아 있어 수신함 알림과 트레이의 빨간 점이 이어진다.
+    fn hide_window(&mut self) -> Task<Message> {
+        match self.window.take() {
+            Some(id) => window::close(id),
+            None => Task::none(),
+        }
+    }
+
+    /// 트레이에 숨어 있던 앱의 창을 다시 연다. 숨어 있는 동안에는 보던 프로젝트·작업을 지켜보지 않았으니
+    /// (`watch_key`) 다시 붙었을 때처럼 지금 화면을 새로 읽는다. `then` 은 창이 만들어진 뒤에 돌린다(읽기를 기다리지 않는다).
+    fn open_window(&mut self, then: Task<Message>) -> Task<Message> {
+        let size = Size::new((self.width * self.zoom).round(), (self.height * self.zoom).round());
+        let (id, open) = window::open(Self::window_settings(size));
+        self.window = Some(id);
+        let resync = if self.conn == Conn::Ready {
+            self.on_changed(ipc::Changed { resource: ipc::RESYNC.into(), gid: String::new() })
+        } else {
+            Task::none()
+        };
+        Task::batch([open.discard().chain(then), resync])
+    }
+
     fn flush_draft(&mut self) -> Task<Message> {
         let Some(d) = self.draft.as_mut() else {
             return Task::none();
@@ -1996,26 +2137,38 @@ impl App {
                 }
                 m.seq += 1;
                 m.query = q.clone();
+                m.pick_pending = false;
                 let seq = m.seq;
-                Task::perform(ipc::typeahead(self.workspace(), "user", q), move |r| Message::MentionResults(seq, r))
+                self.typeahead_task(ipc::TypeCh::Mention, true, "user", q, move |r| Message::MentionResults(seq, r))
             }
         }
     }
 
-    fn fetch_pane_picker(&mut self) -> Task<Message> {
-        let ws = self.workspace();
+    /// 입력 중 조회. `typing`(글자를 치는 중)이고 검색어가 있으면 잠깐 멈춘 뒤 마지막 입력만 조회하고(`ipc::TYPE_PAUSE`),
+    /// 그 밖(열기·종류 바꾸기·다 지움)에는 바로 조회한다. 어느 쪽이든 같은 입력란에서 기다리던 이전 조회는 나가지 않는다.
+    fn typeahead_task(
+        &self,
+        ch: ipc::TypeCh,
+        typing: bool,
+        kind: &'static str,
+        q: String,
+        f: impl Fn(Result<ipc::Typeahead, String>) -> Message + Send + 'static,
+    ) -> Task<Message> {
+        Task::perform(ipc::typeahead_typed(self.type_pause.next(ch), typing, self.workspace(), kind, q), f)
+    }
+
+    fn fetch_pane_picker(&mut self, typing: bool) -> Task<Message> {
         let Some(p) = self.pane_picker.as_mut() else { return Task::none() };
         p.seq += 1;
         let (seq, q, kind) = (p.seq, p.query.clone(), p.kind.typeahead());
-        Task::perform(ipc::typeahead(ws, kind, q), move |r| Message::PanePickerResults(seq, r))
+        self.typeahead_task(ipc::TypeCh::PanePicker, typing, kind, q, move |r| Message::PanePickerResults(seq, r))
     }
 
-    fn fetch_assignees(&mut self) -> Task<Message> {
-        let ws = self.workspace();
+    fn fetch_assignees(&mut self, typing: bool) -> Task<Message> {
         let Some(p) = self.assignee_picker.as_mut() else { return Task::none() };
         p.seq += 1;
         let (seq, q) = (p.seq, p.query.clone());
-        Task::perform(ipc::typeahead(ws, "user", q), move |r| Message::AssigneeResults(seq, r))
+        self.typeahead_task(ipc::TypeCh::Assignee, typing, "user", q, move |r| Message::AssigneeResults(seq, r))
     }
 
     fn set_assignee_everywhere(&mut self, gid: &str, user: Option<ipc::UserRef>) {
@@ -2031,14 +2184,13 @@ impl App {
         }
     }
 
-    fn fetch_search(&mut self) -> Task<Message> {
+    fn fetch_search(&mut self, typing: bool) -> Task<Message> {
         self.search_seq += 1;
         let seq = self.search_seq;
-        let ws = self.workspace();
-        if ws.is_empty() {
+        if self.workspace().is_empty() {
             return Task::none();
         }
-        Task::perform(ipc::typeahead(ws, self.search_kind.api(), self.search.clone()), move |r| Message::SearchResults(seq, r))
+        self.typeahead_task(ipc::TypeCh::Search, typing, self.search_kind.api(), self.search.clone(), move |r| Message::SearchResults(seq, r))
     }
 
     fn set_due_everywhere(&mut self, gid: &str, due: Option<String>) {
@@ -2176,14 +2328,19 @@ impl App {
         }
     }
 
-    fn focus_window(&self) -> Task<Message> {
-        let iced_focus = window::latest().and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)]));
+    /// 창을 앞으로 가져온다(최소화돼 있으면 되살림 + Hyprland 포커스). 트레이에 숨어 창이 없으면 새로 연다 —
+    /// 트레이 메뉴·알림 누르기·앱 다시 실행이 모두 이 길로 온다.
+    fn focus_window(&mut self) -> Task<Message> {
         let hypr_focus = if cfg!(test) || shots::dir().is_some() {
             Task::none()
         } else {
             Task::perform(instance::focus_hyprland_window(), |_| Message::Noop)
         };
-        Task::batch([iced_focus, hypr_focus])
+        match self.window {
+            Some(id) => Task::batch([window::minimize(id, false), window::gain_focus(id), hypr_focus]),
+            // 새로 연 창은 만들어진 뒤에야 찾을 수 있다
+            None => self.open_window(hypr_focus),
+        }
     }
 
     /// 새 수신함 알림을 데스크톱 알림으로 발송(D-Bus 우선, 실패·미연결 시 notify-send 폴백).
@@ -3112,11 +3269,27 @@ impl App {
                 }
                 Task::batch([iced::widget::operation::focus(pane::COMMENT_ID), self.refresh_mention_for(MentionTarget::Comment)])
             }
+            // 결과가 오기 전의 Enter/Tab: 이전 검색어의 목록에서 고르지 않고 기다린다
+            Message::MentionPickWhenReady => {
+                if let Some(m) = self.mention.as_mut() {
+                    m.pick_pending = m.waiting();
+                }
+                Task::none()
+            }
             Message::MentionResults(seq, r) => {
                 if let Some(m) = self.mention.as_mut()
                     && m.seq == seq
-                    && let Ok(t) = r
                 {
+                    m.results_seq = seq;
+                    let pick = std::mem::take(&mut m.pick_pending);
+                    let Ok(t) = r else {
+                        // 조회 실패: 이전 검색어의 목록을 지금 것처럼 두지 않는다
+                        m.results = None;
+                        return Task::none();
+                    };
+                    if pick && let Some(u) = t.users.first() {
+                        return self.update(Message::PickMention(u.gid.clone(), u.name.clone()));
+                    }
                     let target = m.target;
                     let was_empty = m.results.as_ref().is_none_or(Vec::is_empty);
                     let has_items = !t.users.is_empty();
@@ -3367,16 +3540,17 @@ impl App {
                 Task::none()
             }
             Message::DialogQuery(q) => {
-                let ws = self.workspace();
                 let Some(d) = self.dialog.as_mut() else { return Task::none() };
                 d.query = q.clone();
                 d.seq += 1;
                 let seq = d.seq;
                 if q.trim().is_empty() {
                     d.users = None;
+                    // 기다리던 조회도 내보내지 않는다
+                    let _ = self.type_pause.next(ipc::TypeCh::Dialog);
                     return Task::none();
                 }
-                Task::perform(ipc::typeahead(ws, "user", q), move |r| Message::DialogUsers(seq, r))
+                self.typeahead_task(ipc::TypeCh::Dialog, true, "user", q, move |r| Message::DialogUsers(seq, r))
             }
             Message::DialogUsers(seq, r) => {
                 if let Some(d) = self.dialog.as_mut()
@@ -4438,6 +4612,7 @@ impl App {
             }
             Message::TrayReady(h) => {
                 self.tray = Some(h);
+                self.tray_online = true;
                 self.sync_tray()
             }
             Message::NotifyReady(h) => {
@@ -4457,19 +4632,28 @@ impl App {
                     }
                 }
             }
-            Message::Tray(e) => {
-                // 창을 앞으로(최소화돼 있으면 되살림 + Hyprland 포커스)
-                let focus = self.focus_window();
-                match e {
-                    tray::Event::Open => focus,
-                    tray::Event::Inbox => Task::batch([focus, self.navigate(Page::Inbox)]),
-                    tray::Event::NewTask => {
-                        self.pending_create = true;
-                        Task::batch([focus, self.navigate(Page::MyTasks)])
-                    }
-                    tray::Event::Quit => iced::exit(),
+            Message::Tray(e) => match e {
+                // 창을 앞으로(최소화돼 있으면 되살림 + Hyprland 포커스). 트레이에 숨어 있었으면 창을 다시 연다
+                tray::Event::Open => self.focus_window(),
+                tray::Event::Inbox => {
+                    let focus = self.focus_window();
+                    Task::batch([focus, self.navigate(Page::Inbox)])
                 }
-            }
+                tray::Event::NewTask => {
+                    let focus = self.focus_window();
+                    self.pending_create = true;
+                    Task::batch([focus, self.navigate(Page::MyTasks)])
+                }
+                tray::Event::Quit => self.update(Message::Quit),
+                tray::Event::Offline => {
+                    self.tray_online = false;
+                    Task::none()
+                }
+                tray::Event::Online => {
+                    self.tray_online = true;
+                    Task::none()
+                }
+            },
             Message::InboxMenu(m) => {
                 self.inbox_view.menu = m;
                 Task::none()
@@ -4521,17 +4705,26 @@ impl App {
                 if self.tab().pane.is_none() {
                     return Task::none();
                 }
-                self.pane_picker = Some(PanePicker { kind, query: String::new(), results: None, selected: 0, seq: 0 });
-                Task::batch([self.fetch_pane_picker(), iced::widget::operation::focus(pane::PICKER_ID)])
+                self.pane_picker = Some(PanePicker { kind, query: String::new(), results: None, selected: 0, seq: 0, results_seq: 0, submit_pending: false });
+                Task::batch([self.fetch_pane_picker(false), iced::widget::operation::focus(pane::PICKER_ID)])
             }
             Message::PanePickerQuery(q) => {
                 if let Some(p) = self.pane_picker.as_mut() {
                     p.query = q;
                     p.selected = 0;
+                    p.submit_pending = false;
                 }
-                self.fetch_pane_picker()
+                self.fetch_pane_picker(true)
             }
             Message::PanePickerSubmit => {
+                // 조회 중(보이는 목록은 이전 검색어의 것)이면 지금 고르지 않고, 결과가 오면 고른다 —
+                // 옛 목록의 첫 항목이 붙거나 이미 있는 태그를 또 만들지 않게
+                if let Some(p) = self.pane_picker.as_mut()
+                    && p.results_seq != p.seq
+                {
+                    p.submit_pending = true;
+                    return Task::none();
+                }
                 let picked = self.tab().pane.as_deref()
                     .and_then(|g| self.details.get(g))
                     .and_then(|d| {
@@ -4547,12 +4740,22 @@ impl App {
             Message::PanePickerResults(seq, r) => {
                 if let Some(p) = self.pane_picker.as_mut()
                     && p.seq == seq
-                    && let Ok(t) = r
                 {
+                    p.results_seq = seq;
+                    let submit = std::mem::take(&mut p.submit_pending);
+                    let Ok(t) = r else {
+                        // 조회 실패: 이전 검색어의 목록을 지금 것처럼 두지 않는다
+                        p.results = None;
+                        return Task::none();
+                    };
                     let photos: Vec<Option<String>> = t.users.iter().map(|u| u.photo.clone()).collect();
                     p.results = Some(t);
                     p.selected = 0;
-                    return self.want_images(photos.iter().map(|x| x.as_deref()));
+                    let imgs = self.want_images(photos.iter().map(|x| x.as_deref()));
+                    if submit {
+                        return Task::batch([imgs, self.update(Message::PanePickerSubmit)]);
+                    }
+                    return imgs;
                 }
                 Task::none()
             }
@@ -5206,7 +5409,7 @@ impl App {
             Message::BulkAssignee => match self.multi.first().cloned() {
                 Some(g) => {
                     self.assignee_picker = Some(AssigneePicker { gid: g, ..Default::default() });
-                    Task::batch([self.fetch_assignees(), iced::widget::operation::focus(pane::ASSIGNEE_ID)])
+                    Task::batch([self.fetch_assignees(false), iced::widget::operation::focus(pane::ASSIGNEE_ID)])
                 }
                 None => Task::none(),
             },
@@ -5241,19 +5444,28 @@ impl App {
                 if self.tab().pane.as_deref() != Some(gid.as_str()) {
                     let open = self.update(Message::OpenTask(gid.clone()));
                     self.assignee_picker = Some(AssigneePicker { gid, ..Default::default() });
-                    return Task::batch([open, self.fetch_assignees(), iced::widget::operation::focus(pane::ASSIGNEE_ID)]);
+                    return Task::batch([open, self.fetch_assignees(false), iced::widget::operation::focus(pane::ASSIGNEE_ID)]);
                 }
                 self.assignee_picker = Some(AssigneePicker { gid, ..Default::default() });
-                Task::batch([self.fetch_assignees(), iced::widget::operation::focus(pane::ASSIGNEE_ID)])
+                Task::batch([self.fetch_assignees(false), iced::widget::operation::focus(pane::ASSIGNEE_ID)])
             }
             Message::AssigneeQuery(q) => {
                 if let Some(p) = self.assignee_picker.as_mut() {
                     p.query = q;
                     p.selected = 0;
+                    p.submit_pending = false;
                 }
-                self.fetch_assignees()
+                self.fetch_assignees(true)
             }
             Message::AssigneeSubmit => {
+                // 조회 중(보이는 목록은 이전 검색어의 것)이면 지금 고르지 않고, 결과가 오면 고른다 —
+                // 옛 목록의 첫 사람이 담당자가 되지 않게
+                if let Some(p) = self.assignee_picker.as_mut()
+                    && p.results_seq != p.seq
+                {
+                    p.submit_pending = true;
+                    return Task::none();
+                }
                 let picked = self.assignee_picker.as_ref().and_then(|p| {
                     let users = p.results.as_ref()?;
                     let count = users.len().min(8);
@@ -5271,8 +5483,14 @@ impl App {
             Message::AssigneeResults(seq, r) => {
                 if let Some(p) = self.assignee_picker.as_mut()
                     && p.seq == seq
-                    && let Ok(t) = r
                 {
+                    p.results_seq = seq;
+                    let submit = std::mem::take(&mut p.submit_pending);
+                    let Ok(t) = r else {
+                        // 조회 실패: 이전 검색어의 목록을 지금 것처럼 두지 않는다
+                        p.results = None;
+                        return Task::none();
+                    };
                     let mut users = t.users;
                     // 웹: 검색어가 비면 나를 맨 앞에
                     if p.query.trim().is_empty()
@@ -5284,7 +5502,11 @@ impl App {
                     let photos: Vec<Option<String>> = users.iter().map(|u| u.photo.clone()).collect();
                     p.results = Some(users);
                     p.selected = 0;
-                    return self.want_images(photos.iter().map(|x| x.as_deref()));
+                    let imgs = self.want_images(photos.iter().map(|x| x.as_deref()));
+                    if submit {
+                        return Task::batch([imgs, self.update(Message::AssigneeSubmit)]);
+                    }
+                    return imgs;
                 }
                 Task::none()
             }
@@ -5474,7 +5696,7 @@ impl App {
                     let msg = if ko {
                         format!("{}개 작업을 가져왔습니다", res.created)
                     } else {
-                        format!("Imported {} tasks", res.created)
+                        format!("Imported {} {}", res.created, i18n::en_plural(res.created, "task", "tasks"))
                     };
                     let toast_t = self.set_toast(msg, 3);
                     Task::batch([toast_t, self.load_page()])
@@ -5584,12 +5806,12 @@ impl App {
                 self.search = v;
                 self.search_cursor = None;
                 self.search_open = true;
-                self.fetch_search()
+                self.fetch_search(true)
             }
             Message::OpenSearch => {
                 self.search_open = true;
                 self.search_cursor = None;
-                Task::batch([iced::widget::operation::focus(shell::SEARCH_ID), self.fetch_search()])
+                Task::batch([iced::widget::operation::focus(shell::SEARCH_ID), self.fetch_search(false)])
             }
             Message::CloseSearch => {
                 self.search_open = false;
@@ -5599,7 +5821,7 @@ impl App {
             Message::SearchKind(k) => {
                 self.search_kind = k;
                 self.search_cursor = None;
-                self.fetch_search()
+                self.fetch_search(false)
             }
             Message::SearchResults(seq, r) => {
                 if seq == self.search_seq {
@@ -5760,6 +5982,30 @@ impl App {
                 self.height = size.height;
                 Task::none()
             }
+            Message::Quit => {
+                let (now, save) = self.leave_requested(Leave::Quit);
+                if now { iced::exit() } else { save }
+            }
+            Message::CloseWindow => {
+                if !self.hides_on_close() {
+                    return self.update(Message::Quit);
+                }
+                let (now, save) = self.leave_requested(Leave::Hide);
+                if now { self.hide_window() } else { save }
+            }
+            Message::LeaveAfterSave(how) => match (self.leave_after_save(how), how) {
+                (false, _) => Task::none(),
+                (true, Leave::Quit) => iced::exit(),
+                (true, Leave::Hide) => self.hide_window(),
+            },
+            Message::WindowClosed(id) => {
+                // 앱이 닫은 창이면 이미 비워 뒀다. 그 밖의 길로 닫혔으면 여기서 맞춘다: 숨을 수 없는 상태면 끈다(창 없는 유령 방지).
+                if self.window != Some(id) {
+                    return Task::none();
+                }
+                self.window = None;
+                if self.hides_on_close() { Task::none() } else { iced::exit() }
+            }
             Message::Unfocused => {
                 self.tab_down = false;
                 self.mods = keyboard::Modifiers::empty();
@@ -5835,10 +6081,15 @@ impl App {
             Message::ShotTake(i) => {
                 if let Some(cmd) = shots::external_cmd() {
                     let name = format!("{:02}-{}", i, shots::steps()[i]);
-                    let _ = std::process::Command::new("sh").arg("-c").arg(format!("{cmd} {name}")).status();
+                    // 캡처 명령이 이 프로세스의 창만 고르도록 PID 를 넘긴다(같은 class 의 사용자 창을 건드리지 않게).
+                    let _ = std::process::Command::new("sh").arg("-c").arg(format!("{cmd} {name}")).env("ASANA_UI_PID", std::process::id().to_string()).status();
                     return self.update(Message::ShotRun(i + 1));
                 }
-                window::latest().and_then(window::screenshot).map(move |s| Message::ShotSaved(i, s))
+                // 트레이에 숨어 창이 없는 단계는 찍을 것이 없다
+                let Some(id) = self.window else {
+                    return self.update(Message::ShotRun(i + 1));
+                };
+                window::screenshot(id).map(move |s| Message::ShotSaved(i, s))
             }
             Message::ShotSaved(i, shot) => {
                 if let Some(dir) = shots::dir()
@@ -6509,6 +6760,25 @@ impl App {
                 self.counts.remove(&c.gid);
                 Task::batch([self.load_task(c.gid), self.load_page()])
             }
+            // 실시간 연결이 끊겼다 다시 붙었다(데몬 재시작 등): 그 사이의 변경 알림은 오지 않았으니
+            // 지금 보이는 것 — 현재 화면, 수신함 배지, 열린 작업 — 을 다시 읽는다.
+            // 데몬이 살아 있던 경우에도 끊긴 동안에는 폴러가 멈춰 캐시(15~30초)가 옛 값일 수 있어 캐시를 건너뛴다.
+            // 편집 중인 제목·설명은 TaskLoaded 가 건드리지 않는다.
+            ipc::RESYNC => {
+                let mut tasks = vec![self.load_page_opt(true)];
+                if let Page::Project { gid, .. } = &self.tab().page {
+                    let g = gid.clone();
+                    self.project_overviews.remove(&g);
+                }
+                if !matches!(self.tab().page, Page::Inbox) {
+                    tasks.push(Task::perform(ipc::inbox_opt(ws, true), Message::InboxLoaded));
+                }
+                if let Some(g) = self.tab().pane.clone() {
+                    self.counts.remove(&g);
+                    tasks.push(self.load_task_opt(g, true));
+                }
+                Task::batch(tasks)
+            }
             _ => Task::none(),
         }
     }
@@ -6564,8 +6834,8 @@ impl App {
                     Task::none()
                 }
                 keyboard::Key::Character(c) if m.control() && !captured => match c.to_ascii_lowercase().as_str() {
-                    "q" => iced::exit(),
-                    "w" if m.shift() => iced::exit(),
+                    "q" => self.update(Message::Quit),
+                    "w" if m.shift() => self.update(Message::CloseWindow),
                     "," => self.update(Message::ToggleSettings(!self.settings_open)),
                     "=" | "+" => self.update(Message::Zoom(1)),
                     "-" | "_" => self.update(Message::Zoom(-1)),
@@ -6953,7 +7223,7 @@ impl App {
             keyboard::Key::Character(c) if m.control() => match c.to_ascii_lowercase().as_str() {
                 "t" if m.shift() => self.update(Message::ReopenTab),
                 "t" => self.update(Message::NewTab),
-                "w" if m.shift() => iced::exit(),
+                "w" if m.shift() => self.update(Message::CloseWindow),
                 "w" => self.update(Message::CloseTab(self.active)),
                 "n" => self.update(Message::NewWindow),
                 "r" => self.update(Message::ForceRefresh),
@@ -6963,7 +7233,7 @@ impl App {
                 // 입력 칸이 Ctrl+K 를 쓰면(댓글 링크) 검색을 열지 않는다
                 "k" if !captured => self.update(Message::Find),
                 "m" | "h" if !captured && !m.shift() => self.update(Message::Minimize),
-                "q" => iced::exit(),
+                "q" => self.update(Message::Quit),
                 "l" if m.shift() => self.update(Message::CopyLink),
                 "=" | "+" => self.update(Message::Zoom(1)),
                 "-" | "_" => self.update(Message::Zoom(-1)),
@@ -6984,7 +7254,12 @@ impl App {
         }
     }
 
+    /// 데몬에게 지켜봐 달라고 할 것(보고 있는 프로젝트·열린 작업). 트레이에 숨어 창이 없으면 비운다 —
+    /// 그러면 데몬은 수신함·내 작업만 본다(알림과 트레이의 빨간 점에 필요한 만큼). 다시 열 때 `open_window` 가 화면을 새로 읽는다.
     fn watch_key(&self) -> String {
+        if self.window.is_none() {
+            return String::new();
+        }
         let mut parts = Vec::new();
         if let Page::Project { gid, .. } = &self.tab().page {
             parts.push(format!("project:{gid}"));
@@ -7006,15 +7281,18 @@ impl App {
             } else {
                 notify::subscription()
             },
-            event::listen_with(|ev, status, _| match ev {
+            event::listen_with(|ev, status, id| match ev {
                 Event::Window(window::Event::Opened { size, .. }) => Some(Message::Resized(size)),
+                Event::Window(window::Event::Closed) => Some(Message::WindowClosed(id)),
                 Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
                 Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
+                Event::Window(window::Event::CloseRequested) => Some(Message::CloseWindow),
                 Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
                 Event::Keyboard(keyboard::Event::KeyReleased { key: keyboard::Key::Named(keyboard::key::Named::Tab), .. }) => Some(Message::TabKey(false)),
                 Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
-                Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                Event::Keyboard(keyboard::Event::KeyPressed { key, physical_key, modifiers, .. }) => {
                     use keyboard::key::Named;
+                    let key = latin_key(key, physical_key);
                     let captured = status == event::Status::Captured;
                     if matches!(key.as_ref(), keyboard::Key::Named(Named::Tab)) && !modifiers.control() {
                         return Some(Message::TabKey(true));

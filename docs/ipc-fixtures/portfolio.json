@@ -1,0 +1,34 @@
+{
+  "gid": "gid",
+  "name": "name",
+  "color": "color",
+  "permalink_url": "permalink_url",
+  "owner": {
+    "gid": "owner.gid",
+    "name": "owner.name",
+    "photo": "owner.photo"
+  },
+  "status": {
+    "status_type": "status.status_type",
+    "title": "status.title"
+  },
+  "items": [
+    {
+      "gid": "items[0].gid",
+      "name": "items[0].name",
+      "resource_type": "items[0].resource_type",
+      "color": "items[0].color",
+      "icon": "items[0].icon",
+      "owner": {
+        "gid": "items[0].owner.gid",
+        "name": "items[0].owner.name",
+        "photo": "items[0].owner.photo"
+      },
+      "due_on": "items[0].due_on",
+      "status": {
+        "status_type": "items[0].status.status_type",
+        "title": "items[0].status.title"
+      }
+    }
+  ]
+}

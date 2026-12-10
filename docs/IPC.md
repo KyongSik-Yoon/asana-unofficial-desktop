@@ -5,6 +5,11 @@
 
 시각은 RFC3339 문자열, 날짜는 `YYYY-MM-DD`. 빈 값은 필드 생략이 아니라 `null`/`""`/`[]`.
 
+이 계약은 시험으로 묶여 있다. `docs/ipc-fixtures/*.json` 은 데몬 응답 타입의 모든 필드를 채운 본보기이고,
+데몬 시험(`TestIPCContractFixtures`)은 데몬이 보내는 JSON 이 본보기와 같은지, UI 시험(`ipc_contract_fixtures_fill_every_field_the_ui_reads`)은
+UI 가 읽는 필드가 본보기에 다 있는지 본다. 응답 모양을 바꾸면 이 문서와 UI 타입(`ui/src/ipc.rs`)을 함께 고치고
+`UPDATE_IPC_FIXTURES=1 go test ./internal/localapi -run TestIPCContractFixtures` 로 본보기를 다시 만든다.
+
 ## 공통 타입
 
 ```
@@ -95,7 +100,7 @@ Notification { gid, created_at, is_read, created_by: UserRef|null, story_resourc
 | GET /v1/tasks/{gid} | TaskDetail |
 | PATCH /v1/tasks/{gid} | body `{completed?, name?, notes?, due_on?, due_at?, start_on?, assignee?, liked?, resource_subtype?, approval_status?, html_notes?, custom_type_status_option?, custom_fields?}` (`due_on`/`start_on`: `YYYY-MM-DD` 또는 `""`; `custom_type_status_option`: 상태 옵션 gid 또는 `""`; `custom_fields`: `{field_gid: value}`) → TaskDetail |
 | POST /v1/tags | body `{workspace?, name, color?}` → `TagRef` (새 태그 생성, typeahead 캐시 무효화) |
-| DELETE /v1/tasks/{gid} | → `{ok:true}` (캐시 무효화) |
+| DELETE /v1/tasks/{gid} | → `{ok:true}` (캐시 무효화). 이미 없는 작업(상위 404)도 `{ok:true}` |
 | POST /v1/tasks | body `{workspace, name, section_gid?, project_gid?, assignee_me: bool, insert_after?, insert_before?, resource_subtype?, html_notes?}` → TaskRow (html_notes: 처음 설명 `<body>…</body>`, 아니면 400; resource_subtype: "default_task"\|"approval"\|"milestone", 그 밖은 400; insert_* 는 task gid, section_gid 필수·서로 배타, 위반 시 400; 생성 후 POST /sections/{section_gid}/addTask 로 위치 지정) |
 | POST /v1/sections | body `{project_gid, name, insert_before?, insert_after?}`(섹션 gid, 서로 배타) → Ref. 업스트림 `POST /projects/{project_gid}/sections`. 내 작업 목록 gid 도 프로젝트라 같이 쓴다. my-tasks/project 캐시 무효화 |
 | PATCH /v1/projects/{gid} | body `{color?, archived?, name?, notes?, due_on?, start_on?, owner?, icon?, privacy_setting?}`(color: none\|dark-*\|light-*; due_on/start_on: `YYYY-MM-DD` 또는 `""` 지움; privacy: public_to_workspace\|private_to_team\|private; 이름 빈 값·모르는 값·빈 body 는 400) → `{ok}`. 업스트림 `PUT /projects/{gid}`. 프로젝트·사이드바·팀·포트폴리오·typeahead 캐시 무효화 |
@@ -128,8 +133,8 @@ Notification { gid, created_at, is_read, created_by: UserRef|null, story_resourc
 | GET /v1/stories/{gid}/reactions?emoji_base= | 특정 댓글·스토리에 해당 이모지(`emoji_base`)로 반응한 사용자 목록 → `{users:[{gid,name}]}`. 업스트림 `GET /reactions?target={gid}&emoji_base={emoji}&opt_fields=emoji,user.gid,user.name`(페이지네이션 최대 100건). 60초 TTL 캐시 + singleflight, `?refresh=1` 우회. `PATCH /v1/stories/{gid}` 의 `liked` 변경 시 `👍` 캐시 무효화 |
 | PATCH /v1/stories/{gid}?task= | body 에 아무거나: `{text?\|html_text?, is_pinned?, liked?}`(html_text 는 비지 않은 `<body>…</body>`, text 는 비지 않게, 하나도 없으면 400) → Story. 업스트림 `PUT /stories/{gid}`(수정은 내 댓글만 — is_editable). task 의 상세·숫자 캐시 및 `liked` 변경 시 `storyReactions(gid\|👍)` 캐시 무효화(task 미지정 시 전체 무효화) |
 | DELETE /v1/stories/{gid}?task= | → `{ok}`. 업스트림 `DELETE /stories/{gid}`. task 의 상세·숫자 캐시 무효화(task 미지정 시 전체 무효화) |
-| GET /v1/typeahead?workspace=&type=&query=&count= | type = `user`\|`task`\|`project`\|`tag`\|`all`(기본 all, 그 외 400; tag 는 all 에 들지 않음); query 비어 있어도 됨(관련도/최근 순); count 기본 10, 1..20 으로 clamp(정수 아님 → 400). → `{users:[UserRef + email?], projects:[ProjectRef], tasks:[{gid,name,completed,projects:[ProjectRef],assignee:UserRef\|null,custom_status?:CustomStatus,custom_id?:string}], tags:[TagRef]}` — 네 키 항상 존재, 요청하지 않은 type 은 `[]`. email 은 Asana 가 주지 않으면 생략. 업스트림 `GET /workspaces/{ws}/typeahead?resource_type=` (all 은 3개 병렬). 20초 캐시 + singleflight, `?refresh=1` 우회, 백그라운드 작업 없음 |
+| GET /v1/typeahead?workspace=&type=&query=&count= | type = `user`\|`task`\|`project`\|`tag`\|`all`(기본 all, 그 외 400; tag 는 all 에 들지 않음); query 비어 있어도 됨(관련도/최근 순); count 기본 10, 1..20 으로 clamp(정수 아님 → 400). → `{users:[UserRef + email?], projects:[ProjectRef], tasks:[{gid,name,completed,projects:[ProjectRef],assignee:UserRef\|null,custom_status?:CustomStatus,custom_id?:string}], tags:[TagRef]}` — 네 키 항상 존재, 요청하지 않은 type 은 `[]`. email 은 Asana 가 주지 않으면 생략. 업스트림 `GET /workspaces/{ws}/typeahead?resource_type=` (all 은 3개 병렬). 20초 캐시 + singleflight, `?refresh=1` 우회, 백그라운드 작업 없음. UI 는 글자를 치는 중에는 200ms 멈춘 뒤 마지막 검색어만 보낸다(검색·멘션·담당자/프로젝트 고르기 공통. 검색어마다 업스트림 typeahead 가 종류 수만큼 나가므로). 열기·종류 바꾸기·빈 검색어는 바로 보낸다 |
 | GET /v1/inbox?workspace=&offset= | `{notifications:[Notification], next_offset: string|null}` (페이지당 최대 50; `offset`으로 다음 페이지 조회, `?refresh=1`은 수신함 캐시 무효화) |
 | POST /v1/inbox/read | body `{gids:[...], unread?: bool, workspace?}`(1..50개, 아니면 400) → `{ok, failed_gids:[...]}`. 업스트림 `POST /users/me/notifications/markRead`(unread 면 `markUnread`, 보관된 알림은 수신함 맨 위로 돌아옴) `{"data":{workspace, notification_gids}}`. 수신함 캐시 무효화 |
 | GET /v1/image?url= | 원격 이미지 바이트 프록시(LRU 캐시). 허용 호스트: `*.asana.com`, `*.asanausercontent.com`, `*.s3.amazonaws.com` 및 리전별 S3(`*.s3.<region>.amazonaws.com`), `*.cloudfront.net` |
-| GET /v1/events | SSE. `event: changed` `data: {"resource":"task"|"project"|"my-tasks"|"inbox","gid":"..."}` — 데몬이 Asana Events API/경량 폴링으로 감지한 변경(마지막 클라이언트 종료 후 짧은 1초 유예 뒤 폴러 중단으로 빠른 `watch` 재연결 시 중복 폴링 방지, 유휴 작업 0 유지) |
+| GET /v1/events | SSE. `event: changed` `data: {"resource":"task"|"project"|"my-tasks"|"inbox","gid":"..."}` — 데몬이 Asana Events API/경량 폴링으로 감지한 변경(마지막 클라이언트 종료 후 짧은 1초 유예 뒤 폴러 중단으로 빠른 `watch` 재연결 시 중복 폴링 방지, 유휴 작업 0 유지). 연결이 끊긴 동안의 변경은 다시 보내지 않는다 — UI 는 같은 구독이 다시 붙으면 지금 보이는 화면·수신함·열린 작업을 `refresh=1` 로 한 번 다시 읽는다(끊긴 동안에는 폴러가 멈춰 캐시가 옛 값일 수 있다. 붙자마자 끊기는 동안에는 재연결 간격을 30초까지 늘린다) |

@@ -1,7 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=Asana Unofficial
+GenericName=Project Management
+GenericName[ko]=프로젝트 관리
 Comment=Unofficial Linux client for Asana (not affiliated with Asana, Inc.)
+Comment[ko]=Asana 용 비공식 리눅스 클라이언트 (Asana, Inc. 와 무관)
 Exec=asana-ui %U
 Icon=asana-ui
 Terminal=false

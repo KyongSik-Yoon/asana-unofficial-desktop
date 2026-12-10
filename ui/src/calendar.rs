@@ -39,6 +39,16 @@ pub fn week_start(d: NaiveDate) -> NaiveDate {
     d - Duration::days(d.weekday().num_days_from_sunday() as i64)
 }
 
+/// 알약 안에서 제목 글자가 아닌 부분의 폭: 알약 좌우 여백 12 + 테두리 2 + 상태 표시 14 + 간격 4 = 32, 여기에 칸 안쪽 여백을 더한다.
+const WEEK_PILL_CHROME: f32 = 32.0 + 16.0;
+const MONTH_PILL_CHROME: f32 = 32.0 + 8.0;
+
+/// 칸 폭에 들어가는 알약 제목 글자 수(12px 글자: 라틴 소문자 평균 6.0px, 한글 10.8px = 1.7글자 → 글자당 6.5px).
+/// 대문자만 있는 제목처럼 평균보다 넓으면 알약이 잘라 준다(`clip`).
+fn pill_chars(col_w: f32, chrome: f32) -> usize {
+    (((col_w - chrome) / 6.5).floor().max(4.0) as usize).min(80)
+}
+
 fn task_pill<'a>(app: &'a App, task: &'a TaskRow, max_chars: usize) -> Element<'a, Message> {
     let pal = app.pal;
     let done = task.completed;
@@ -56,6 +66,7 @@ fn task_pill<'a>(app: &'a App, task: &'a TaskRow, max_chars: usize) -> Element<'
     .on_press(Message::OpenTask(task.gid.clone()))
     .width(Length::Fill)
     .padding([3, 6])
+    .clip(true)
     .style(move |_, st| button::Style {
         background: Some(Background::Color(if matches!(st, button::Status::Hovered) { pal.bg_hover } else { bg })),
         border: Border { radius: 4.0.into(), width: 1.0, color: border_c },
@@ -116,6 +127,10 @@ pub fn view<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
 
     let names: [&str; 7] = if ko { ["일", "월", "화", "수", "목", "금", "토"] } else { ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] };
 
+    // 달력 본문 폭(좌우 여백 24, 열려 있으면 "날짜 없음" 옆칸 281 제외). 알약 제목 예산은 칸 폭에서 구한다:
+    // 고정 글자 수로는 폭이 절반인 주말 칸이나 상세 패널이 열린 화면에서 제목이 알약 밖으로 넘친다.
+    let body_w = crate::list::avail_table_width(app) - 24.0 - if app.cal_show_undated { 281.0 } else { 0.0 };
+
     let cal_body: Element<Message> = if app.cal_week_mode {
         // 웹 기본 Calendar: 7일 주간 뷰(요일·날짜 머리글 + "+ Add task" + 카드 목록)
         let mut cols = row![].spacing(0).height(Length::Fill);
@@ -145,10 +160,11 @@ pub fn view<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
             ]
             .spacing(6)
             .padding(8);
-            for task in tasks.iter().filter(|t| spans_day(t, day)) {
-                items = items.push(task_pill(app, task, 22));
-            }
             let weekend = i == 0 || i == 6;
+            let max_chars = pill_chars(body_w * if weekend { 1.0 } else { 2.0 } / 12.0, WEEK_PILL_CHROME);
+            for task in tasks.iter().filter(|t| spans_day(t, day)) {
+                items = items.push(task_pill(app, task, max_chars));
+            }
             cols = cols.push(
                 container(column![day_head, widgets::divider(pal.border), scrollable(items).height(Length::Fill).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(pal))])
                     .width(Length::FillPortion(if weekend { 1 } else { 2 }))
@@ -186,8 +202,9 @@ pub fn view<'a>(app: &'a App, list: &'a TaskList) -> Element<'a, Message> {
                 .align_y(Alignment::Center)]
                 .spacing(2);
                 let todays: Vec<&&TaskRow> = tasks.iter().filter(|t| spans_day(t, day)).collect();
+                let max_chars = pill_chars(body_w / 7.0, MONTH_PILL_CHROME);
                 for task in todays.iter().take(3) {
-                    col = col.push(task_pill(app, task, 18));
+                    col = col.push(task_pill(app, task, max_chars));
                 }
                 if todays.len() > 3 {
                     let more_open = app.cal_more_day == Some(day);
@@ -660,5 +677,19 @@ mod tests {
         assert_eq!(c[0], NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(), "Nov 1 2026 is a Sunday");
         let d = month_cells(NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
         assert_eq!(d[0], NaiveDate::from_ymd_opt(2026, 11, 29).unwrap());
+    }
+
+    #[test]
+    fn pill_title_budget_follows_column_width() {
+        // 본문 1667(창 1896, 사이드바 열림): 평일 칸 278, 주말 칸 139
+        let weekday = pill_chars(1667.0 * 2.0 / 12.0, WEEK_PILL_CHROME);
+        let weekend = pill_chars(1667.0 / 12.0, WEEK_PILL_CHROME);
+        assert_eq!(weekday, 35);
+        assert_eq!(weekend, 13);
+        // 제목이 차지하는 폭(글자당 6.5px)이 알약 안쪽 폭을 넘지 않는다
+        assert!(weekend as f32 * 6.5 <= 1667.0 / 12.0 - WEEK_PILL_CHROME);
+        // 아주 좁아도 최소 4글자
+        assert_eq!(pill_chars(40.0, WEEK_PILL_CHROME), 4);
+        assert_eq!(pill_chars(1667.0 / 7.0, MONTH_PILL_CHROME), 30);
     }
 }

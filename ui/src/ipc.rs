@@ -4,7 +4,8 @@ use iced::futures::Stream;
 use iced::stream;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -891,13 +892,57 @@ pub fn spawn_daemon() -> bool {
         .and_then(|p| p.parent().map(|d| d.join("asanad")))
         .filter(|p| p.exists());
     let bin = sibling.unwrap_or_else(|| PathBuf::from("asanad"));
+    // 데몬은 오류(업스트림 5xx·폴링 실패·패닉)를 stderr 에 쓴다. 버리면 "왜 안 되지"를 추적할 길이 없다.
+    let log = daemon_log_path(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
+        .and_then(|p| open_daemon_log(&p).ok())
+        .map(std::process::Stdio::from)
+        .unwrap_or_else(std::process::Stdio::null);
     std::process::Command::new(bin)
         .arg("serve")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(log)
         .spawn()
         .is_ok()
+}
+
+/// UI 가 직접 띄운 데몬의 로그 파일: `$XDG_STATE_HOME/asana-desktop/asanad.log`(기본 `~/.local/state`).
+/// systemd 서비스로 도는 데몬은 저널(`journalctl --user -u asanad`)에 남으므로 이 파일을 쓰지 않는다.
+pub fn daemon_log_path(state_home: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let base = state_home
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".local").join("state")))?;
+    Some(base.join("asana-desktop").join("asanad.log"))
+}
+
+const DAEMON_LOG_MAX: u64 = 1 << 20;
+
+/// 로그가 1MiB 를 넘으면 `.old` 로 복사하고 원본을 비운다. 이름을 바꾸지 않고 비우는 이유: 데몬은 UI 보다 오래 살고
+/// 이 파일을 이어 쓰기(O_APPEND)로 쥐고 있어서, 비우면 그 자리에서 계속 쓰지만 이름을 바꾸면 옛 파일에 끝없이 쓴다.
+/// UI 가 켜질 때마다 부른다(데몬이 이미 떠 있어도) — 데몬은 UI 가 붙어 있을 때만 폴링하므로 이걸로 크기가 묶인다.
+pub fn rotate_daemon_log(path: &std::path::Path) {
+    if !std::fs::metadata(path).is_ok_and(|m| m.len() > DAEMON_LOG_MAX) {
+        return;
+    }
+    if std::fs::copy(path, path.with_extension("log.old")).is_ok()
+        && let Ok(f) = std::fs::OpenOptions::new().write(true).open(path)
+    {
+        let _ = f.set_len(0);
+    }
+}
+
+/// 로그 파일을 이어 쓰기로 연다. 사용자 전용(디렉터리 0700, 파일 0600)이고, 1MiB 를 넘으면 `.old` 로 넘기고 새로 쓴다.
+pub fn open_daemon_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    if let Some(dir) = path.parent() {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    rotate_daemon_log(path);
+    let f = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path)?;
+    // 예전에 다른 권한으로 만들어진 파일도 사용자 전용으로 맞춘다
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(f)
 }
 
 async fn connect() -> Result<UnixStream, String> {
@@ -1158,6 +1203,9 @@ pub(crate) fn enc(s: &str) -> String {
 
 /// 데몬에 연결하고, 안 되면 한 번 띄운 뒤 최대 5초 기다린다.
 pub async fn ensure_daemon() -> Result<Me, String> {
+    if let Some(p) = daemon_log_path(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME")) {
+        rotate_daemon_log(&p);
+    }
     if let Ok(me) = json::<Me>("GET", "/v1/me", None).await {
         return Ok(me);
     }
@@ -1676,8 +1724,125 @@ pub async fn typeahead(ws: String, kind: &'static str, query: String) -> Result<
     json("GET", &format!("/v1/typeahead?workspace={}&type={}&query={}&count=10", enc(&ws), kind, enc(&query)), None).await
 }
 
+// ---------- 입력 중 조회 ----------
+
+/// 글자를 칠 때마다 조회하지 않고, 입력이 이만큼 멈춘 뒤 한 번만 조회한다. 데몬은 검색어마다 Asana typeahead 를
+/// 종류 수만큼(전체 검색은 3번) 부르므로, 글자마다 보내면 낱말 하나에 수십 번이 나간다(API 비용 불변조건).
+/// 값은 추정이다(웹의 지연은 재지 못했다).
+pub const TYPE_PAUSE: Duration = Duration::from_millis(200);
+
+/// 밀려난 조회가 돌려주는 오류. 받는 쪽은 순번이 달라 결과를 버린다.
+pub const SUPERSEDED: &str = "superseded by newer input";
+
+/// 입력 중 조회가 일어나는 입력란. 입력란끼리는 서로 밀어내지 않는다.
+#[derive(Clone, Copy, Debug)]
+pub enum TypeCh {
+    Search,
+    Mention,
+    PanePicker,
+    Assignee,
+    Dialog,
+}
+
+/// 입력란마다 "가장 최근 입력" 번호를 든다. UI 와 기다리는 조회가 함께 본다.
+#[derive(Default)]
+pub struct TypePause([Arc<AtomicU64>; 5]);
+
+/// 한 번의 입력에 대한 표. 기다린 뒤에도 최신일 때만 조회가 나간다.
+pub struct TypeTicket {
+    latest: Arc<AtomicU64>,
+    mine: u64,
+}
+
+impl TypePause {
+    /// 새 입력(또는 새 조회). 같은 입력란에서 기다리던 이전 조회는 나가지 않는다.
+    pub fn next(&self, ch: TypeCh) -> TypeTicket {
+        let latest = self.0[ch as usize].clone();
+        let mine = latest.fetch_add(1, Ordering::SeqCst) + 1;
+        TypeTicket { latest, mine }
+    }
+}
+
+impl TypeTicket {
+    async fn still_latest(&self, pause: Duration) -> bool {
+        if !pause.is_zero() {
+            tokio::time::sleep(pause).await;
+        }
+        self.latest.load(Ordering::SeqCst) == self.mine
+    }
+}
+
+/// 멈췄다 조회할지. 글자를 치는 중이고 검색어가 있을 때만 — 열기·종류 바꾸기·다 지운 경우(추천 목록)는 바로 조회한다.
+pub fn should_pause(typing: bool, query: &str) -> bool {
+    typing && !query.trim().is_empty()
+}
+
+/// `typeahead` 와 같지만 `should_pause` 면 `TYPE_PAUSE` 를 기다리고, 그 사이 같은 입력란에 새 입력이 있었으면
+/// 데몬에 보내지 않고 `SUPERSEDED` 로 끝난다.
+pub async fn typeahead_typed(ticket: TypeTicket, typing: bool, ws: String, kind: &'static str, query: String) -> Result<Typeahead, String> {
+    let pause = if should_pause(typing, &query) { TYPE_PAUSE } else { Duration::ZERO };
+    if !ticket.still_latest(pause).await {
+        return Err(SUPERSEDED.into());
+    }
+    typeahead(ws, kind, query).await
+}
+
 pub async fn image(url: String) -> Result<Vec<u8>, String> {
-    request("GET", &format!("/v1/image?url={}", enc(&url)), None).await
+    let bytes = request("GET", &format!("/v1/image?url={}", enc(&url)), None).await?;
+    fit_image(bytes).await
+}
+
+/// 한 변이 이보다 긴 그림은 줄여서 쓴다. iced_wgpu 는 그림을 2048×2048 판(atlas)에 올리는데, 이보다 크면
+/// 여러 판에 쪼개 올린다 — 9216×3024 한 장이 그래픽 메모리 약 130~250MB(실측). 화면에는 어차피 이보다 작게 그린다.
+/// 보드 카드 표지와 첨부 썸네일은 원본 주소를 그대로 받으므로(휴대폰 사진 4000px 대) 여기서 걸러야 한다.
+pub const MAX_IMAGE_SIDE: u32 = 2048;
+/// 이보다 큰 그림은 풀지 않는다(RGBA 로 풀면 256MB). 실패한 그림 자리로 보인다.
+const MAX_IMAGE_PIXELS: u64 = 64_000_000;
+
+/// 받은 그림이 너무 크면 화면 스레드 밖에서 줄여 돌려준다. 크기 안의 그림은 받은 바이트 그대로 둔다
+/// (머리만 읽어 크기를 본다 — 아바타·썸네일은 풀지 않는다).
+pub async fn fit_image(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    let Some((w, h)) = image_size(&bytes) else { return Ok(bytes) };
+    if u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {
+        return Err(format!("image too large: {w}x{h}"));
+    }
+    if w.max(h) <= MAX_IMAGE_SIDE {
+        return Ok(bytes);
+    }
+    // 한 번에 한 장만 푼다. 큰 그림 넉 장을 동시에 풀면 잠깐 1GB 가까이 쓴다(실측 979MB) — 한 장씩이면 한 장 몫만 쓴다.
+    static ONE_AT_A_TIME: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let _turn = ONE_AT_A_TIME.acquire().await.map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || shrink_image(&bytes)).await.map_err(|e| e.to_string())?
+}
+
+fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    // 머리만 읽는다(화소를 풀지 않는다). 라이브러리 기본 한도에 걸려 크기를 못 읽으면 아래의 화소 수 검사가 건너뛰어진다.
+    reader.no_limits();
+    reader.into_dimensions().ok()
+}
+
+fn shrink_image(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use image::ImageDecoder;
+    let err = |e: image::ImageError| e.to_string();
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
+    let jpeg = reader.format() == Some(image::ImageFormat::Jpeg);
+    let mut decoder = reader.into_decoder().map_err(err)?;
+    // 휴대폰 사진은 "돌려서 보라"는 표시(EXIF)를 달고 온다. 다시 저장하면 그 표시가 사라지므로 먼저 돌려 둔다.
+    let turn = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(err)?;
+    img.apply_orientation(turn);
+    // thumbnail: 원본 칸을 평균 내 바로 줄인다. resize 는 중간에 원본 폭의 f32 그림을 한 장 더 만든다(9216px 이면 약 100MB).
+    let img = img.thumbnail(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE);
+    let mut out = Vec::new();
+    if jpeg {
+        // 사진은 JPEG 로(작다), 그 밖은 PNG 로(투명·글자 가장자리를 지킨다)
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&img.to_rgb8()).map_err(err)?;
+    } else {
+        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+        img.write_with_encoder(PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Adaptive)).map_err(err)?;
+    }
+    Ok(out)
 }
 
 /// SSE 재연결 지수 백오프 단계(초): 3 → 6 → 12 → 30.
@@ -1689,23 +1854,71 @@ pub fn next_sse_backoff(cur_secs: u64) -> u64 {
     }
 }
 
+/// SSE 줄 버퍼에서 완성된 줄을 꺼내 "changed" 이벤트를 UI 로 보낸다. 받는 쪽이 사라졌으면 false.
+/// 버퍼가 차면 기다린다(`send`). `try_send` 로 하면 이벤트가 한꺼번에 몰릴 때(프로젝트 동기화 한 번에 작업 수십 개)
+/// Full 이 나고, 그것을 끊김으로 보고 구독을 끝내 버려 화면을 옮길 때까지 실시간 반영이 죽는다.
+async fn forward_sse_lines(pending: &mut String, event: &mut String, tx: &mut iced::futures::channel::mpsc::Sender<Changed>) -> bool {
+    use iced::futures::SinkExt;
+    while let Some(i) = pending.find('\n') {
+        let line: String = pending.drain(..=i).collect();
+        let line = line.trim_end_matches(['\r', '\n']);
+        if let Some(e) = line.strip_prefix("event:") {
+            *event = e.trim().to_string();
+        } else if let Some(d) = line.strip_prefix("data:")
+            && event == "changed"
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(d.trim())
+        {
+            let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if tx.send(Changed { resource: get("resource"), gid: get("gid") }).await.is_err() {
+                return false;
+            }
+        } else if line.is_empty() {
+            event.clear();
+        }
+    }
+    true
+}
+
+/// 실시간 연결이 끊겼다 다시 붙었을 때 UI 에 보내는 알림의 `resource`. 끊긴 동안의 변경 알림은 받지 못했으니
+/// (데몬이 새로 떴다면 무엇이 바뀌었는지 데몬도 모른다) UI 가 보이는 화면을 다시 읽는다.
+pub const RESYNC: &str = "resync";
+
+/// 이만큼 붙어 있던 연결이 끊기면 다음 재연결은 3초부터 다시 센다. 붙자마자 끊기는 상태(데몬이 계속 죽는 중)에서는
+/// 간격을 계속 늘려, 재연결마다 하는 다시 읽기가 30초에 한 번을 넘지 않게 한다.
+const SSE_STABLE: Duration = Duration::from_secs(10);
+
+/// 연결이 끊긴 뒤 기다릴 시간(초). `lived` 는 방금 끊긴 연결이 살아 있던 시간(연결에 실패했으면 None).
+pub fn sse_backoff_after(cur_secs: u64, lived: Option<Duration>) -> u64 {
+    match lived {
+        Some(d) if d >= SSE_STABLE => 3,
+        _ => cur_secs,
+    }
+}
+
 #[allow(clippy::ptr_arg)] // Subscription::run_with 이 fn(&D) 를 요구한다(D = String)
-/// /v1/events SSE 구독. watch 는 "project:GID,task:GID" 형식. 끊기면 지수 백오프(3s→6s→12s→30s)로 재연결.
+/// /v1/events SSE 구독. watch 는 "project:GID,task:GID" 형식. 끊기면 지수 백오프(3s→6s→12s→30s)로 재연결하고,
+/// 다시 붙으면 `RESYNC` 를 한 번 보낸다.
 pub fn events(watch: &String) -> impl Stream<Item = Changed> + use<> {
     let watch = watch.clone();
     stream::channel(16, move |mut tx: iced::futures::channel::mpsc::Sender<Changed>| async move {
+        use iced::futures::SinkExt;
         let mut backoff = 3u64;
+        let mut connected_before = false;
         loop {
             let path = if watch.is_empty() {
                 "/v1/events".to_string()
             } else {
                 format!("/v1/events?watch={}", enc(&watch))
             };
+            let mut lived = None;
             if let Ok(mut resp) = send("GET", &path, None).await
                 && resp.status < 400
             {
-                // 스트림 연결에 성공하면 백오프를 3초로 초기화한다.
-                backoff = 3;
+                let since = std::time::Instant::now();
+                if connected_before && tx.send(Changed { resource: RESYNC.into(), gid: String::new() }).await.is_err() {
+                    return;
+                }
+                connected_before = true;
                 let mut pending = String::new();
                 let mut event = String::new();
                 loop {
@@ -1722,26 +1935,15 @@ pub fn events(watch: &String) -> impl Stream<Item = Changed> + use<> {
                         }
                     };
                     pending.push_str(&String::from_utf8_lossy(&piece));
-                    while let Some(i) = pending.find('\n') {
-                        let line: String = pending.drain(..=i).collect();
-                        let line = line.trim_end_matches(['\r', '\n']);
-                        if let Some(e) = line.strip_prefix("event:") {
-                            event = e.trim().to_string();
-                        } else if let Some(d) = line.strip_prefix("data:")
-                            && event == "changed"
-                            && let Ok(v) = serde_json::from_str::<serde_json::Value>(d.trim())
-                        {
-                            let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-                            if tx.try_send(Changed { resource: get("resource"), gid: get("gid") }).is_err() {
-                                return;
-                            }
-                        } else if line.is_empty() {
-                            event.clear();
-                        }
+                    if !forward_sse_lines(&mut pending, &mut event, &mut tx).await {
+                        return;
                     }
                 }
+                lived = Some(since.elapsed());
             }
-            tokio::time::sleep(Duration::from_secs(backoff)).await;
+            backoff = sse_backoff_after(backoff, lived);
+            // 시험에서는 초 대신 10ms 단위로 기다린다(재연결 시험이 3초씩 걸리지 않게)
+            tokio::time::sleep(Duration::from_millis(backoff * if cfg!(test) { 10 } else { 1000 })).await;
             backoff = next_sse_backoff(backoff);
         }
     })
@@ -1750,6 +1952,95 @@ pub fn events(watch: &String) -> impl Stream<Item = Changed> + use<> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn png_bytes(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbaImage::from_fn(w, h, |x, _| image::Rgba([(x % 251) as u8, 40, 200, 255]));
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+        out
+    }
+
+    /// 너무 큰 그림은 줄여서(가로세로 비율 유지), 크기 안의 그림은 받은 그대로 쓴다.
+    #[tokio::test]
+    async fn oversized_image_is_shrunk_and_small_one_is_left_alone() {
+        let small = png_bytes(300, 100);
+        assert_eq!(fit_image(small.clone()).await.unwrap(), small, "an image within the cap must pass through untouched");
+        let edge = png_bytes(MAX_IMAGE_SIDE, 10);
+        assert_eq!(fit_image(edge.clone()).await.unwrap(), edge, "exactly at the cap is still untouched");
+
+        let out = fit_image(png_bytes(3000, 1000)).await.unwrap();
+        assert_eq!(image_size(&out), Some((2048, 683)), "longest side becomes the cap, ratio kept");
+        assert_eq!(image::guess_format(&out).unwrap(), image::ImageFormat::Png);
+        let tall = fit_image(png_bytes(500, 2500)).await.unwrap();
+        assert_eq!(image_size(&tall), Some((410, 2048)));
+
+        // 그림이 아닌 바이트는 건드리지 않는다(지금처럼 화면 쪽이 실패 자리로 그린다)
+        assert_eq!(fit_image(vec![1, 2, 3, 4]).await.unwrap(), vec![1, 2, 3, 4]);
+    }
+
+    /// 휴대폰 사진: 줄여도 "돌려서 보라"는 표시(EXIF)가 그림에 반영돼 있어야 한다. JPEG 는 JPEG 로 남는다.
+    #[tokio::test]
+    async fn shrunk_photo_keeps_its_exif_rotation() {
+        let img = image::RgbImage::from_fn(3000, 1000, |x, _| image::Rgb([(x % 251) as u8, 90, 30]));
+        let mut jpg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 80).encode_image(&img).unwrap();
+        // SOI 바로 뒤에 EXIF(APP1) 한 조각: Orientation(0x0112)=6 — 시계 방향으로 90도 돌려서 보라
+        let tiff: [u8; 26] = [b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0];
+        let mut app1 = vec![0xFF, 0xE1, 0, 34];
+        app1.extend_from_slice(b"Exif\0\0");
+        app1.extend_from_slice(&tiff);
+        assert_eq!(&jpg[..2], &[0xFF, 0xD8]);
+        let mut photo = jpg[..2].to_vec();
+        photo.extend_from_slice(&app1);
+        photo.extend_from_slice(&jpg[2..]);
+
+        let out = fit_image(photo).await.unwrap();
+        assert_eq!(image::guess_format(&out).unwrap(), image::ImageFormat::Jpeg);
+        assert_eq!(image_size(&out), Some((683, 2048)), "the 3000x1000 landscape photo must come out upright (portrait)");
+    }
+
+    /// 머리에 적힌 크기가 터무니없으면 풀어 보지 않고 거절한다.
+    #[tokio::test]
+    async fn absurdly_large_image_is_refused_before_decoding() {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut c = 0xFFFF_FFFFu32;
+            for b in data {
+                c ^= u32::from(*b);
+                for _ in 0..8 {
+                    c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+                }
+            }
+            !c
+        }
+        // 머리(IHDR)에 크기만 크게 적힌 PNG. 화소 자료는 없다 — 풀어 보려 하면 실패하므로, 거절이 풀기 전에 일어났다는 뜻이다.
+        let chunk = |kind: &[u8; 4], data: &[u8]| {
+            let mut body = kind.to_vec();
+            body.extend_from_slice(data);
+            let mut c = (data.len() as u32).to_be_bytes().to_vec();
+            c.extend_from_slice(&body);
+            c.extend_from_slice(&crc32(&body).to_be_bytes());
+            c
+        };
+        let png = |w: u32, h: u32| {
+            let mut ihdr = w.to_be_bytes().to_vec();
+            ihdr.extend_from_slice(&h.to_be_bytes());
+            ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+            let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            out.extend_from_slice(&chunk(b"IHDR", &ihdr));
+            out.extend_from_slice(&chunk(b"IDAT", &[]));
+            out.extend_from_slice(&chunk(b"IEND", &[]));
+            out
+        };
+        // 9000×9000(8100만 화소)과 20000×20000(4억 화소, 라이브러리 기본 한도도 넘는다) 둘 다 크기는 읽히고 거절된다
+        for side in [9000u32, 20000] {
+            assert_eq!(image_size(&png(side, side)), Some((side, side)));
+            let e = fit_image(png(side, side)).await.unwrap_err();
+            assert!(e.contains("too large"), "{side}: {e}");
+        }
+        // 한도 안이지만 줄여야 하는 크기는 실제로 풀어 본다 — 화소 자료가 없으니 실패로 돌아온다(그대로 통과시키지 않는다)
+        let e = fit_image(png(4000, 4000)).await.unwrap_err();
+        assert!(!e.contains("too large"), "{e}");
+    }
 
     #[test]
     fn task_detail_flattens_row() {
@@ -1830,6 +2121,268 @@ mod tests {
         assert_eq!(decode_attachment_header("%ED%95%9C%EA%B8%80%20%EB%AC%B8%EC%84%9C.pdf"), "한글 문서.pdf");
         assert_eq!(decode_attachment_header("100%done.txt"), "100%done.txt");
         assert_eq!(decode_attachment_header("%FF%FEinvalid"), "%FF%FEinvalid");
+    }
+
+    /// `{:#?}` 출력에서 기본값("", None, 0, false, [], {})으로 남은 필드의 경로를 모은다.
+    /// 모든 키를 채운 본보기를 읽었는데 기본값이면, 데몬이 그 키를 보내지 않거나 이름이 다르다는 뜻이다
+    /// (serde 는 모르는 키를 버리고 `#[serde(default)]` 는 없는 키를 채우므로 "읽힌다"만으로는 아무것도 증명하지 못한다).
+    fn unfilled_fields<T: std::fmt::Debug>(v: &T) -> Vec<String> {
+        let text = format!("{v:#?}");
+        let mut stack: Vec<(usize, &str)> = Vec::new();
+        let mut out = Vec::new();
+        for line in text.lines() {
+            let indent = line.len() - line.trim_start().len();
+            let Some((field, rest)) = line.trim_start().split_once(": ") else { continue };
+            if field.is_empty() || !field.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+                continue;
+            }
+            while stack.last().is_some_and(|(i, _)| *i >= indent) {
+                stack.pop();
+            }
+            stack.push((indent, field));
+            if matches!(rest, "\"\"," | "None," | "0," | "0.0," | "false," | "[]," | "{},") {
+                out.push(stack.iter().map(|(_, f)| *f).collect::<Vec<_>>().join("."));
+            }
+        }
+        out
+    }
+
+    /// docs/ipc-fixtures/*.json 은 데몬 응답 타입의 모든 필드를 채워 만든 본보기다(internal/localapi/contract_test.go 가 고정).
+    /// UI 타입이 읽는 필드 가운데 본보기에 없는 것이 있으면 실패한다 — 데몬 쪽 json 태그를 바꾸고 UI 를 안 고친 경우다.
+    #[test]
+    fn ipc_contract_fixtures_fill_every_field_the_ui_reads() {
+        fn check<T: serde::de::DeserializeOwned + std::fmt::Debug>(name: &str, json: &str, allowed: &[&str]) -> T {
+            let v: T = serde_json::from_str(json).unwrap_or_else(|e| panic!("{name}: the UI type cannot read the daemon fixture: {e}"));
+            let missing: Vec<String> = unfilled_fields(&v).into_iter().filter(|p| !allowed.contains(&p.as_str())).collect();
+            assert!(
+                missing.is_empty(),
+                "{name}: the UI reads these fields but the daemon fixture does not fill them (renamed or dropped json tag?): {missing:?}"
+            );
+            v
+        }
+        let me: Me = check("me", include_str!("../../docs/ipc-fixtures/me.json"), &[]);
+        assert_eq!((me.workspace.gid.as_str(), me.workspaces[0].name.as_str()), ("workspace.gid", "workspaces[0].name"));
+        check::<Sidebar>("sidebar", include_str!("../../docs/ipc-fixtures/sidebar.json"), &[]);
+        // 내 작업은 프로젝트 전용 필드를 보내지 않는다(TaskList 가 두 응답을 함께 받는다)
+        let my: TaskList = check(
+            "my_tasks",
+            include_str!("../../docs/ipc-fixtures/my_tasks.json"),
+            &[
+                "name", "color", "icon", "permalink_url", "notes", "due_on", "start_on", "owner", "team", "privacy_setting", "members", "status",
+                "custom_field_settings", "default_custom_type",
+            ],
+        );
+        assert_eq!(my.gid, "list_gid", "my tasks sends its id as list_gid");
+        check::<TaskList>("project", include_str!("../../docs/ipc-fixtures/project.json"), &[]);
+        // 상세 응답의 tags·custom_fields 는 TaskDetail 쪽 필드가 받는다(flatten 한 row 쪽은 비어 있다)
+        let task: TaskDetail = check("task", include_str!("../../docs/ipc-fixtures/task.json"), &["row.tags", "row.custom_fields"]);
+        assert_eq!(task.row.followers[0].gid, "followers[0].gid");
+        assert_eq!(task.inline_images.get("k").map(String::as_str), Some("inline_images.k"));
+        check::<InboxPage>("inbox", include_str!("../../docs/ipc-fixtures/inbox.json"), &[]);
+        check::<ProjectOverview>("project_overview", include_str!("../../docs/ipc-fixtures/project_overview.json"), &[]);
+        check::<PortfolioDetail>("portfolio", include_str!("../../docs/ipc-fixtures/portfolio.json"), &[]);
+        check::<TeamDetail>("team", include_str!("../../docs/ipc-fixtures/team.json"), &[]);
+        check::<UserProfile>("user_profile", include_str!("../../docs/ipc-fixtures/user_profile.json"), &[]);
+        check::<ProjectCustomize>("project_customize", include_str!("../../docs/ipc-fixtures/project_customize.json"), &[]);
+
+        // 검사기 자체: 빠진 키는 경로로 잡힌다(중첩·목록 안 포함)
+        let partial: Me = serde_json::from_str(r#"{"gid":"1","name":"n","email":"e","photo":"p","workspaces":[{"gid":"w"}],"workspace":{"gid":"w","name":"W"}}"#).unwrap();
+        assert_eq!(unfilled_fields(&partial), vec!["workspaces.name".to_string()]);
+    }
+
+    #[test]
+    fn daemon_log_is_private_appends_and_rotates() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(daemon_log_path(Some("/s".into()), Some("/h".into())), Some(PathBuf::from("/s/asana-desktop/asanad.log")));
+        assert_eq!(daemon_log_path(Some("".into()), Some("/h".into())), Some(PathBuf::from("/h/.local/state/asana-desktop/asanad.log")));
+        assert_eq!(daemon_log_path(None, None), None);
+
+        let root = std::env::temp_dir().join(format!("asana-daemon-log-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let path = daemon_log_path(Some(root.clone().into_os_string()), None).unwrap();
+        let mut f = open_daemon_log(&path).unwrap();
+        writeln!(f, "first").unwrap();
+        drop(f);
+        let mut f = open_daemon_log(&path).unwrap();
+        writeln!(f, "second").unwrap();
+        drop(f);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first\nsecond\n", "append, not truncate");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        // 1MiB 를 넘으면 .old 로 넘기고 비운다. 살아 있는 데몬(이어 쓰기로 쥔 핸들)은 비운 파일에 계속 쓴다.
+        std::fs::remove_file(&path).unwrap();
+        let mut daemon = open_daemon_log(&path).unwrap();
+        daemon.write_all(&vec![b'x'; (DAEMON_LOG_MAX + 1) as usize]).unwrap();
+        rotate_daemon_log(&path);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        assert_eq!(std::fs::metadata(path.with_extension("log.old")).unwrap().len(), DAEMON_LOG_MAX + 1);
+        writeln!(daemon, "after").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n", "the running daemon keeps writing to the emptied file, not to .old");
+        assert_eq!(std::fs::metadata(path.with_extension("log.old")).unwrap().len(), DAEMON_LOG_MAX + 1);
+        // 작은 파일은 건드리지 않는다
+        rotate_daemon_log(&path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 데몬은 이벤트를 한꺼번에 여러 개 보낼 수 있다(클라이언트당 32개 버퍼). UI 채널(16)보다 많이 와도
+    /// 하나도 버리지 않고, 구독을 끝내지도 않는다. 받는 쪽이 없어졌을 때만 false.
+    #[test]
+    fn sse_burst_larger_than_channel_waits_instead_of_ending_the_stream() {
+        use iced::futures::{StreamExt, channel::mpsc, executor::block_on, future::join};
+        let (mut tx, mut rx) = mpsc::channel::<Changed>(2);
+        let mut pending: String = (0..50).map(|i| format!("event: changed\ndata: {{\"resource\":\"task\",\"gid\":\"{i}\"}}\n\n")).collect();
+        pending.push_str(": ping\n\nevent: chan"); // 주석 줄은 무시, 덜 온 줄은 다음 조각을 기다린다
+        let ((alive, rest), got) = block_on(join(
+            async move {
+                let mut event = String::new();
+                let alive = forward_sse_lines(&mut pending, &mut event, &mut tx).await;
+                (alive, pending)
+            },
+            async {
+                let mut gids = Vec::new();
+                while let Some(c) = rx.next().await {
+                    assert_eq!(c.resource, "task");
+                    gids.push(c.gid);
+                }
+                gids
+            },
+        ));
+        assert!(alive, "a full channel must not end the subscription");
+        assert_eq!(got, (0..50).map(|i| i.to_string()).collect::<Vec<_>>());
+        assert_eq!(rest, "event: chan");
+
+        // 받는 쪽이 사라지면 끝낸다
+        let (mut tx, rx) = mpsc::channel::<Changed>(2);
+        drop(rx);
+        let mut pending = "event: changed\ndata: {\"resource\":\"inbox\",\"gid\":\"\"}\n\n".to_string();
+        let mut event = String::new();
+        assert!(!block_on(forward_sse_lines(&mut pending, &mut event, &mut tx)));
+    }
+
+    /// 가짜 데몬 소켓을 쓰는 시험은 한 번에 하나만 돈다(전역 `SOCKET` 을 바꾼다).
+    static FAKE_DAEMON: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// 시험이 끝나면(중간에 실패해도) 소켓 경로를 되돌리고 임시 폴더를 지운다.
+    struct FakeDaemon {
+        before: Option<PathBuf>,
+        dir: PathBuf,
+        _lock: tokio::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Drop for FakeDaemon {
+        fn drop(&mut self) {
+            if let Ok(mut g) = SOCKET.lock() {
+                *g = self.before.take();
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    async fn fake_daemon(tag: &str) -> (tokio::net::UnixListener, FakeDaemon) {
+        let lock = FAKE_DAEMON.lock().await;
+        let dir = std::env::temp_dir().join(format!("asana-ui-{tag}-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let sock = dir.join("d.sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let before = SOCKET.lock().unwrap().replace(sock);
+        (listener, FakeDaemon { before, dir, _lock: lock })
+    }
+
+    /// 다섯 글자를 연달아 쳐도 데몬에는 마지막 검색어로 한 번만 간다.
+    #[tokio::test]
+    async fn typing_five_letters_sends_one_typeahead_request() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (listener, _daemon) = fake_daemon("type").await;
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_by_server = seen.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let n = conn.read(&mut buf).await.unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+                seen_by_server.lock().unwrap().push(line);
+                let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}").await;
+            }
+        });
+        let tp = TypePause::default();
+        let lookups: Vec<_> =
+            ["p", "pr", "pri", "pric", "price"].into_iter().map(|q| typeahead_typed(tp.next(TypeCh::Search), true, "w".into(), "all", q.into())).collect();
+        let results = iced::futures::future::join_all(lookups).await;
+        server.abort();
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert!(requests[0].contains("query=price"), "{requests:?}");
+        assert!(results[..4].iter().all(|r| matches!(r, Err(e) if e == SUPERSEDED)), "{results:?}");
+        assert_eq!(results[4], Ok(Typeahead::default()));
+    }
+
+    /// 끊겼다 다시 붙으면 그 사이 변경을 놓쳤을 수 있으니 `resync` 를 한 번 보낸다. 처음 붙을 때는 보내지 않는다.
+    #[tokio::test]
+    async fn sse_reconnect_sends_one_resync_between_the_two_connections() {
+        use iced::futures::StreamExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (listener, _daemon) = fake_daemon("sse").await;
+        let server = tokio::spawn(async move {
+            for gid in ["a", "b"] {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = conn.read(&mut buf).await;
+                let body = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: changed\ndata: {{\"resource\":\"task\",\"gid\":\"{gid}\"}}\n\n");
+                conn.write_all(body.as_bytes()).await.unwrap();
+                if gid == "b" {
+                    // 둘째 연결은 열어 둔다(시험이 끝날 때까지)
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            }
+        });
+        let mut stream = Box::pin(events(&String::new()));
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            let c = tokio::time::timeout(Duration::from_secs(5), stream.next()).await.expect("event in time").expect("stream alive");
+            got.push(format!("{}:{}", c.resource, c.gid));
+        }
+        server.abort();
+        assert_eq!(got, ["task:a", "resync:", "task:b"]);
+    }
+
+    /// 입력 중 조회: 기다리는 동안 같은 입력란에 새 입력이 오면 이전 조회는 데몬에 가지 않는다.
+    #[tokio::test]
+    async fn typed_lookup_waits_and_only_the_latest_input_goes_out() {
+        let tp = TypePause::default();
+        let first = tp.next(TypeCh::Search);
+        let other = tp.next(TypeCh::Assignee);
+        let second = tp.next(TypeCh::Search);
+        assert!(!first.still_latest(Duration::ZERO).await, "an older input in the same field is superseded");
+        assert!(other.still_latest(Duration::ZERO).await, "another field is not affected");
+        // 기다리는 동안 새 입력이 오면 밀려난다
+        let waiting = tokio::spawn(async move { second.still_latest(Duration::from_millis(50)).await });
+        let third = tp.next(TypeCh::Search);
+        assert!(!waiting.await.unwrap());
+        // 마지막 입력은 기다린 뒤 나간다
+        let t0 = std::time::Instant::now();
+        assert!(third.still_latest(Duration::from_millis(50)).await);
+        assert!(t0.elapsed() >= Duration::from_millis(50));
+        // 밀려난 조회는 소켓을 건드리지 않고 끝난다
+        let stale = tp.next(TypeCh::Dialog);
+        let _newer = tp.next(TypeCh::Dialog);
+        assert_eq!(typeahead_typed(stale, false, "w".into(), "user", "a".into()).await.unwrap_err(), SUPERSEDED);
+        // 글자를 치는 중이고 검색어가 있을 때만 멈춘다
+        assert!(should_pause(true, "pri"));
+        assert!(!should_pause(true, "  "), "cleared input shows suggestions at once");
+        assert!(!should_pause(false, "pri"), "opening or switching kind looks up at once");
+    }
+
+    #[test]
+    fn sse_backoff_resets_only_after_a_connection_that_stayed_up() {
+        // 오래 붙어 있다 끊김 → 3초부터
+        assert_eq!(sse_backoff_after(30, Some(Duration::from_secs(60))), 3);
+        // 붙자마자 끊김(데몬이 계속 죽는 중)·연결 실패 → 간격을 이어서 늘린다
+        assert_eq!(sse_backoff_after(12, Some(Duration::from_millis(200))), 12);
+        assert_eq!(sse_backoff_after(12, None), 12);
     }
 
     #[test]
