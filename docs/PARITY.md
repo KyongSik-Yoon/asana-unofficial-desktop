@@ -83,7 +83,7 @@ DOM 실측(getBoundingClientRect·getComputedStyle)과 스크린샷을 asana-ui 
 | 툴바: 파란 "작업 추가" + 필터·정렬·그룹·옵션 | 필터·정렬·그룹·옵션(열 보이기)·작업 추가 ▾ 구현(INTERACTION.md) | 2026-11-24 웹 패널과 나란히 비교 |
 | 그리드 열: 이름 / 마감일 120 / 협업자 120 / 프로젝트 160 / 작업 공개 범위 160 | 추정. 협업자 열은 비어 있음 | |
 | 행 37px, 섹션 머리글 16px semibold | 추정 | |
-| 마감일 색: 지남=danger, 오늘·내일=success | 추정 | |
+| 마감일 글자·색·줄바꿈 | 웹 실측 규칙 그대로(§9). 패널은 날짜 규칙만 공유(시각·모양 추정) | 2026-12-10 웹 실측 |
 | 프로젝트 칩 | customization-surface-*-secondary 토큰, 구 색 이름 매핑은 추정 | |
 | 완료한 작업 | 새로고침 전까지 체크된 채 남김 | |
 
@@ -202,6 +202,6 @@ UI 버튼을 눌러 보는 클릭 검증은 아직 하지 않았다(캡처 순�
 웹은 `prefers-color-scheme: dark` 규칙 안에 다크 값을 둔다(계정 설정을 바꾸지 않고 스타일시트에서 읽음). `ui/src/theme.rs` `Palette::DARK` 의 47개 토큰과 값만 대조했다(화면별로 어느 토큰을 쓰는지는 대조하지 않음).
 
 - **같음**: 43개.
-- **달랐던 것**: `--color-button-creation-background` 웹 `#ff584a`(앱은 흰색이었다), `--color-button-creation-icon` 웹 `#f3f3f3`, `--color-shadow-large` 웹 `#00000042`(앱은 0.5).
+- **달라서 고친 것**: `--color-button-creation-background` 웹 `#ff584a`(앱은 흰색이었다), `--color-button-creation-icon` 웹 `#f3f3f3`(앱 `#1e1e1e`), `--color-shadow-large` 웹 `#00000042`(앱은 0.5).
 - **일부러 다르게 둔 것**: `--color-selected-text` 웹 `#6ca0f8`, 앱 `#8ab4f8`(대비 AAA 를 맞추려는 선택).
 - **그대로 둔 것**: `--color-button-background-secondary-hover` 웹 `#1e1e1e`(평소 배경과 같다). 앱은 `#262626` 으로 호버를 보여 준다 — 웹이 호버를 무엇으로 보여 주는지 재지 못했다.

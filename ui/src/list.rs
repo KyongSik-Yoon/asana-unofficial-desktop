@@ -665,6 +665,8 @@ const DUE_INSET: f32 = 14.0;
 /// 12px 날짜 글의 대략 폭(px). 날짜에는 좁은 글자(공백·쉼표·콜론)가 많아 글자 수 평균(`widgets::fits`)으로는
 /// 한 줄/두 줄 경계가 어긋난다. 글자 종류별 폭은 웹 실측 폭에 맞췄다: "Today" 32, "Tomorrow 10:00am" 103,
 /// "Nov 28 – Dec 16" 89, "Dec 7 – Today 11:50pm" 126, "Dec 20, 2025 – Today" 117 (오차 ±3px).
+/// 앱 글꼴은 웹보다 약 4% 넓다(캡처 실측: "Tomorrow 10:00am" 107px). 칸 끝까지는 111px 라 한 줄 판정(105px 이하)을
+/// 통과한 글은 잘리지 않는다 — `DUE_INSET` 이나 칸 여백을 바꾸면 이 여유를 다시 캡처로 확인한다.
 pub(crate) fn due_text_px(s: &str) -> f32 {
     s.chars()
         .map(|c| match c {
