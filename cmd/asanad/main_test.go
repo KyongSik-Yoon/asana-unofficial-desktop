@@ -16,8 +16,8 @@ import (
 )
 
 func TestVersion(t *testing.T) {
-	if version != "v0.4.8" {
-		t.Fatalf("version = %q, want v0.4.8", version)
+	if version != "v0.4.9" {
+		t.Fatalf("version = %q, want v0.4.9", version)
 	}
 }
 
