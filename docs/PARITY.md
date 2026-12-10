@@ -45,6 +45,7 @@ DOM 실측(getBoundingClientRect·getComputedStyle)과 스크린샷을 asana-ui 
 | 탑바 높이 | 48px | 추정 | |
 | 생성 버튼 | 흰 알약 + 코랄 원형 + | 토큰 확정, 모양 추정 | |
 | 검색창 폭·모양 | 최대 640px, radius 16 | 추정 | |
+| 검색·멘션·고르기의 입력 중 조회 | 입력이 200ms 멈춘 뒤 마지막 검색어만 조회(글자마다 조회하지 않음) | 추정(웹의 지연 미실측) | API 호출 수를 줄이려는 값 |
 | 사이드바 폭·항목 높이 | 240px, 32px, radius 6 | 추정 | |
 | 사이드바 그룹 머리글 | chevron + 14px medium + "+" | 추정 | |
 | 본문 카드 | 흰 배경, radius 8, 1px nav-border, 우·하 8px 여백 | 추정 | |

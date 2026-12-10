@@ -4,7 +4,8 @@ use iced::futures::Stream;
 use iced::stream;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -1723,6 +1724,69 @@ pub async fn typeahead(ws: String, kind: &'static str, query: String) -> Result<
     json("GET", &format!("/v1/typeahead?workspace={}&type={}&query={}&count=10", enc(&ws), kind, enc(&query)), None).await
 }
 
+// ---------- 입력 중 조회 ----------
+
+/// 글자를 칠 때마다 조회하지 않고, 입력이 이만큼 멈춘 뒤 한 번만 조회한다. 데몬은 검색어마다 Asana typeahead 를
+/// 종류 수만큼(전체 검색은 3번) 부르므로, 글자마다 보내면 낱말 하나에 수십 번이 나간다(API 비용 불변조건).
+/// 값은 추정이다(웹의 지연은 재지 못했다).
+pub const TYPE_PAUSE: Duration = Duration::from_millis(200);
+
+/// 밀려난 조회가 돌려주는 오류. 받는 쪽은 순번이 달라 결과를 버린다.
+pub const SUPERSEDED: &str = "superseded by newer input";
+
+/// 입력 중 조회가 일어나는 입력란. 입력란끼리는 서로 밀어내지 않는다.
+#[derive(Clone, Copy, Debug)]
+pub enum TypeCh {
+    Search,
+    Mention,
+    PanePicker,
+    Assignee,
+    Dialog,
+}
+
+/// 입력란마다 "가장 최근 입력" 번호를 든다. UI 와 기다리는 조회가 함께 본다.
+#[derive(Default)]
+pub struct TypePause([Arc<AtomicU64>; 5]);
+
+/// 한 번의 입력에 대한 표. 기다린 뒤에도 최신일 때만 조회가 나간다.
+pub struct TypeTicket {
+    latest: Arc<AtomicU64>,
+    mine: u64,
+}
+
+impl TypePause {
+    /// 새 입력(또는 새 조회). 같은 입력란에서 기다리던 이전 조회는 나가지 않는다.
+    pub fn next(&self, ch: TypeCh) -> TypeTicket {
+        let latest = self.0[ch as usize].clone();
+        let mine = latest.fetch_add(1, Ordering::SeqCst) + 1;
+        TypeTicket { latest, mine }
+    }
+}
+
+impl TypeTicket {
+    async fn still_latest(&self, pause: Duration) -> bool {
+        if !pause.is_zero() {
+            tokio::time::sleep(pause).await;
+        }
+        self.latest.load(Ordering::SeqCst) == self.mine
+    }
+}
+
+/// 멈췄다 조회할지. 글자를 치는 중이고 검색어가 있을 때만 — 열기·종류 바꾸기·다 지운 경우(추천 목록)는 바로 조회한다.
+pub fn should_pause(typing: bool, query: &str) -> bool {
+    typing && !query.trim().is_empty()
+}
+
+/// `typeahead` 와 같지만 `should_pause` 면 `TYPE_PAUSE` 를 기다리고, 그 사이 같은 입력란에 새 입력이 있었으면
+/// 데몬에 보내지 않고 `SUPERSEDED` 로 끝난다.
+pub async fn typeahead_typed(ticket: TypeTicket, typing: bool, ws: String, kind: &'static str, query: String) -> Result<Typeahead, String> {
+    let pause = if should_pause(typing, &query) { TYPE_PAUSE } else { Duration::ZERO };
+    if !ticket.still_latest(pause).await {
+        return Err(SUPERSEDED.into());
+    }
+    typeahead(ws, kind, query).await
+}
+
 pub async fn image(url: String) -> Result<Vec<u8>, String> {
     request("GET", &format!("/v1/image?url={}", enc(&url)), None).await
 }
@@ -2054,27 +2118,71 @@ mod tests {
         assert!(!block_on(forward_sse_lines(&mut pending, &mut event, &mut tx)));
     }
 
+    /// 가짜 데몬 소켓을 쓰는 시험은 한 번에 하나만 돈다(전역 `SOCKET` 을 바꾼다).
+    static FAKE_DAEMON: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// 시험이 끝나면(중간에 실패해도) 소켓 경로를 되돌리고 임시 폴더를 지운다.
+    struct FakeDaemon {
+        before: Option<PathBuf>,
+        dir: PathBuf,
+        _lock: tokio::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Drop for FakeDaemon {
+        fn drop(&mut self) {
+            if let Ok(mut g) = SOCKET.lock() {
+                *g = self.before.take();
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    async fn fake_daemon(tag: &str) -> (tokio::net::UnixListener, FakeDaemon) {
+        let lock = FAKE_DAEMON.lock().await;
+        let dir = std::env::temp_dir().join(format!("asana-ui-{tag}-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let sock = dir.join("d.sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let before = SOCKET.lock().unwrap().replace(sock);
+        (listener, FakeDaemon { before, dir, _lock: lock })
+    }
+
+    /// 다섯 글자를 연달아 쳐도 데몬에는 마지막 검색어로 한 번만 간다.
+    #[tokio::test]
+    async fn typing_five_letters_sends_one_typeahead_request() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (listener, _daemon) = fake_daemon("type").await;
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_by_server = seen.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let n = conn.read(&mut buf).await.unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+                seen_by_server.lock().unwrap().push(line);
+                let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}").await;
+            }
+        });
+        let tp = TypePause::default();
+        let lookups: Vec<_> =
+            ["p", "pr", "pri", "pric", "price"].into_iter().map(|q| typeahead_typed(tp.next(TypeCh::Search), true, "w".into(), "all", q.into())).collect();
+        let results = iced::futures::future::join_all(lookups).await;
+        server.abort();
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert!(requests[0].contains("query=price"), "{requests:?}");
+        assert!(results[..4].iter().all(|r| matches!(r, Err(e) if e == SUPERSEDED)), "{results:?}");
+        assert_eq!(results[4], Ok(Typeahead::default()));
+    }
+
     /// 끊겼다 다시 붙으면 그 사이 변경을 놓쳤을 수 있으니 `resync` 를 한 번 보낸다. 처음 붙을 때는 보내지 않는다.
     #[tokio::test]
     async fn sse_reconnect_sends_one_resync_between_the_two_connections() {
         use iced::futures::StreamExt;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let dir = std::env::temp_dir().join(format!("asana-ui-sse-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let sock = dir.join("d.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
-        // 시험이 중간에 실패해도 소켓 경로를 되돌리고 임시 폴더를 지운다
-        struct Restore(Option<PathBuf>, PathBuf);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                if let Ok(mut g) = SOCKET.lock() {
-                    *g = self.0.take();
-                }
-                let _ = std::fs::remove_dir_all(&self.1);
-            }
-        }
-        let _restore = Restore(SOCKET.lock().unwrap().replace(sock.clone()), dir.clone());
+        let (listener, _daemon) = fake_daemon("sse").await;
         let server = tokio::spawn(async move {
             for gid in ["a", "b"] {
                 let (mut conn, _) = listener.accept().await.unwrap();
@@ -2096,6 +2204,33 @@ mod tests {
         }
         server.abort();
         assert_eq!(got, ["task:a", "resync:", "task:b"]);
+    }
+
+    /// 입력 중 조회: 기다리는 동안 같은 입력란에 새 입력이 오면 이전 조회는 데몬에 가지 않는다.
+    #[tokio::test]
+    async fn typed_lookup_waits_and_only_the_latest_input_goes_out() {
+        let tp = TypePause::default();
+        let first = tp.next(TypeCh::Search);
+        let other = tp.next(TypeCh::Assignee);
+        let second = tp.next(TypeCh::Search);
+        assert!(!first.still_latest(Duration::ZERO).await, "an older input in the same field is superseded");
+        assert!(other.still_latest(Duration::ZERO).await, "another field is not affected");
+        // 기다리는 동안 새 입력이 오면 밀려난다
+        let waiting = tokio::spawn(async move { second.still_latest(Duration::from_millis(50)).await });
+        let third = tp.next(TypeCh::Search);
+        assert!(!waiting.await.unwrap());
+        // 마지막 입력은 기다린 뒤 나간다
+        let t0 = std::time::Instant::now();
+        assert!(third.still_latest(Duration::from_millis(50)).await);
+        assert!(t0.elapsed() >= Duration::from_millis(50));
+        // 밀려난 조회는 소켓을 건드리지 않고 끝난다
+        let stale = tp.next(TypeCh::Dialog);
+        let _newer = tp.next(TypeCh::Dialog);
+        assert_eq!(typeahead_typed(stale, false, "w".into(), "user", "a".into()).await.unwrap_err(), SUPERSEDED);
+        // 글자를 치는 중이고 검색어가 있을 때만 멈춘다
+        assert!(should_pause(true, "pri"));
+        assert!(!should_pause(true, "  "), "cleared input shows suggestions at once");
+        assert!(!should_pause(false, "pri"), "opening or switching kind looks up at once");
     }
 
     #[test]

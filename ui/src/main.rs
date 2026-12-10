@@ -673,6 +673,8 @@ pub struct App {
     pub search_kind: search::Kind,
     pub search_results: Option<ipc::Typeahead>,
     search_seq: u64,
+    /// 입력 중 조회(검색·멘션·고르기)를 글자마다 보내지 않게 하는 표
+    type_pause: ipc::TypePause,
     /// 열린 담당자 선택 (작업 gid, 검색어, 결과, 요청 순번)
     pub assignee_picker: Option<AssigneePicker>,
     /// 열린 마감일 선택 팝오버
@@ -1320,6 +1322,7 @@ impl App {
             search_kind: search::Kind::All,
             search_results: None,
             search_seq: 0,
+            type_pause: ipc::TypePause::default(),
             search: String::new(),
             toast: None,
             toast_seq: 0,
@@ -2013,25 +2016,36 @@ impl App {
                 m.seq += 1;
                 m.query = q.clone();
                 let seq = m.seq;
-                Task::perform(ipc::typeahead(self.workspace(), "user", q), move |r| Message::MentionResults(seq, r))
+                self.typeahead_task(ipc::TypeCh::Mention, true, "user", q, move |r| Message::MentionResults(seq, r))
             }
         }
     }
 
-    fn fetch_pane_picker(&mut self) -> Task<Message> {
-        let ws = self.workspace();
+    /// 입력 중 조회. `typing`(글자를 치는 중)이고 검색어가 있으면 잠깐 멈춘 뒤 마지막 입력만 조회하고(`ipc::TYPE_PAUSE`),
+    /// 그 밖(열기·종류 바꾸기·다 지움)에는 바로 조회한다. 어느 쪽이든 같은 입력란에서 기다리던 이전 조회는 나가지 않는다.
+    fn typeahead_task(
+        &self,
+        ch: ipc::TypeCh,
+        typing: bool,
+        kind: &'static str,
+        q: String,
+        f: impl Fn(Result<ipc::Typeahead, String>) -> Message + Send + 'static,
+    ) -> Task<Message> {
+        Task::perform(ipc::typeahead_typed(self.type_pause.next(ch), typing, self.workspace(), kind, q), f)
+    }
+
+    fn fetch_pane_picker(&mut self, typing: bool) -> Task<Message> {
         let Some(p) = self.pane_picker.as_mut() else { return Task::none() };
         p.seq += 1;
         let (seq, q, kind) = (p.seq, p.query.clone(), p.kind.typeahead());
-        Task::perform(ipc::typeahead(ws, kind, q), move |r| Message::PanePickerResults(seq, r))
+        self.typeahead_task(ipc::TypeCh::PanePicker, typing, kind, q, move |r| Message::PanePickerResults(seq, r))
     }
 
-    fn fetch_assignees(&mut self) -> Task<Message> {
-        let ws = self.workspace();
+    fn fetch_assignees(&mut self, typing: bool) -> Task<Message> {
         let Some(p) = self.assignee_picker.as_mut() else { return Task::none() };
         p.seq += 1;
         let (seq, q) = (p.seq, p.query.clone());
-        Task::perform(ipc::typeahead(ws, "user", q), move |r| Message::AssigneeResults(seq, r))
+        self.typeahead_task(ipc::TypeCh::Assignee, typing, "user", q, move |r| Message::AssigneeResults(seq, r))
     }
 
     fn set_assignee_everywhere(&mut self, gid: &str, user: Option<ipc::UserRef>) {
@@ -2047,14 +2061,13 @@ impl App {
         }
     }
 
-    fn fetch_search(&mut self) -> Task<Message> {
+    fn fetch_search(&mut self, typing: bool) -> Task<Message> {
         self.search_seq += 1;
         let seq = self.search_seq;
-        let ws = self.workspace();
-        if ws.is_empty() {
+        if self.workspace().is_empty() {
             return Task::none();
         }
-        Task::perform(ipc::typeahead(ws, self.search_kind.api(), self.search.clone()), move |r| Message::SearchResults(seq, r))
+        self.typeahead_task(ipc::TypeCh::Search, typing, self.search_kind.api(), self.search.clone(), move |r| Message::SearchResults(seq, r))
     }
 
     fn set_due_everywhere(&mut self, gid: &str, due: Option<String>) {
@@ -3383,16 +3396,17 @@ impl App {
                 Task::none()
             }
             Message::DialogQuery(q) => {
-                let ws = self.workspace();
                 let Some(d) = self.dialog.as_mut() else { return Task::none() };
                 d.query = q.clone();
                 d.seq += 1;
                 let seq = d.seq;
                 if q.trim().is_empty() {
                     d.users = None;
+                    // 기다리던 조회도 내보내지 않는다
+                    let _ = self.type_pause.next(ipc::TypeCh::Dialog);
                     return Task::none();
                 }
-                Task::perform(ipc::typeahead(ws, "user", q), move |r| Message::DialogUsers(seq, r))
+                self.typeahead_task(ipc::TypeCh::Dialog, true, "user", q, move |r| Message::DialogUsers(seq, r))
             }
             Message::DialogUsers(seq, r) => {
                 if let Some(d) = self.dialog.as_mut()
@@ -4538,14 +4552,14 @@ impl App {
                     return Task::none();
                 }
                 self.pane_picker = Some(PanePicker { kind, query: String::new(), results: None, selected: 0, seq: 0 });
-                Task::batch([self.fetch_pane_picker(), iced::widget::operation::focus(pane::PICKER_ID)])
+                Task::batch([self.fetch_pane_picker(false), iced::widget::operation::focus(pane::PICKER_ID)])
             }
             Message::PanePickerQuery(q) => {
                 if let Some(p) = self.pane_picker.as_mut() {
                     p.query = q;
                     p.selected = 0;
                 }
-                self.fetch_pane_picker()
+                self.fetch_pane_picker(true)
             }
             Message::PanePickerSubmit => {
                 let picked = self.tab().pane.as_deref()
@@ -5222,7 +5236,7 @@ impl App {
             Message::BulkAssignee => match self.multi.first().cloned() {
                 Some(g) => {
                     self.assignee_picker = Some(AssigneePicker { gid: g, ..Default::default() });
-                    Task::batch([self.fetch_assignees(), iced::widget::operation::focus(pane::ASSIGNEE_ID)])
+                    Task::batch([self.fetch_assignees(false), iced::widget::operation::focus(pane::ASSIGNEE_ID)])
                 }
                 None => Task::none(),
             },
@@ -5257,17 +5271,17 @@ impl App {
                 if self.tab().pane.as_deref() != Some(gid.as_str()) {
                     let open = self.update(Message::OpenTask(gid.clone()));
                     self.assignee_picker = Some(AssigneePicker { gid, ..Default::default() });
-                    return Task::batch([open, self.fetch_assignees(), iced::widget::operation::focus(pane::ASSIGNEE_ID)]);
+                    return Task::batch([open, self.fetch_assignees(false), iced::widget::operation::focus(pane::ASSIGNEE_ID)]);
                 }
                 self.assignee_picker = Some(AssigneePicker { gid, ..Default::default() });
-                Task::batch([self.fetch_assignees(), iced::widget::operation::focus(pane::ASSIGNEE_ID)])
+                Task::batch([self.fetch_assignees(false), iced::widget::operation::focus(pane::ASSIGNEE_ID)])
             }
             Message::AssigneeQuery(q) => {
                 if let Some(p) = self.assignee_picker.as_mut() {
                     p.query = q;
                     p.selected = 0;
                 }
-                self.fetch_assignees()
+                self.fetch_assignees(true)
             }
             Message::AssigneeSubmit => {
                 let picked = self.assignee_picker.as_ref().and_then(|p| {
@@ -5600,12 +5614,12 @@ impl App {
                 self.search = v;
                 self.search_cursor = None;
                 self.search_open = true;
-                self.fetch_search()
+                self.fetch_search(true)
             }
             Message::OpenSearch => {
                 self.search_open = true;
                 self.search_cursor = None;
-                Task::batch([iced::widget::operation::focus(shell::SEARCH_ID), self.fetch_search()])
+                Task::batch([iced::widget::operation::focus(shell::SEARCH_ID), self.fetch_search(false)])
             }
             Message::CloseSearch => {
                 self.search_open = false;
@@ -5615,7 +5629,7 @@ impl App {
             Message::SearchKind(k) => {
                 self.search_kind = k;
                 self.search_cursor = None;
-                self.fetch_search()
+                self.fetch_search(false)
             }
             Message::SearchResults(seq, r) => {
                 if seq == self.search_seq {
