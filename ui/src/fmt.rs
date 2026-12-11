@@ -301,6 +301,28 @@ pub fn to_html_with(text: &str, mentions: &[(String, String)]) -> Option<String>
     Some(html)
 }
 
+/// 댓글·답글·수정용: 인라인 이미지(`<img data-asana-gid="…"/>`)가 있으면 `<body>` 안에 함께 묶어 반환한다.
+pub fn to_html_with_images(text: &str, mentions: &[(String, String)], image_gids: &[String]) -> Option<String> {
+    if image_gids.is_empty() {
+        return to_html_with(text, mentions);
+    }
+    let imgs: String = image_gids
+        .iter()
+        .filter(|g| !g.is_empty())
+        .map(|g| format!("<img data-asana-gid=\"{}\"/>", esc(g)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if imgs.is_empty() {
+        return to_html_with(text, mentions);
+    }
+    if text.trim().is_empty() {
+        return Some(format!("<body>{imgs}</body>"));
+    }
+    let base = to_html_with(text, mentions).unwrap_or_else(|| format!("<body>{}</body>", esc(text)));
+    let inner = base.strip_prefix("<body>").and_then(|s| s.strip_suffix("</body>")).unwrap_or(&base);
+    Some(format!("<body>{imgs}\n{inner}</body>"))
+}
+
 /// 작업 설명용(html_notes): 받는 태그가 댓글과 달라 h3 → h2, 강조(mark)는 글만 남기고, "---" 줄은 <hr/>.
 pub fn to_notes_html(text: &str, mentions: &[(String, String)]) -> Option<String> {
     let html = to_html_with(text, mentions)?;
@@ -484,5 +506,23 @@ mod tests {
         // 식별자 내부 __ 는 밑줄로 해석하지 않는다
         assert_eq!(to_html("foo__bar__baz"), None);
         assert_eq!(to_html("foo__bar__baz __실제밑줄__").unwrap(), "<body>foo__bar__baz <u>실제밑줄</u></body>");
+    }
+
+    #[test]
+    fn inline_images_embed_into_comment_html() {
+        let imgs = vec!["9001".to_string()];
+        assert_eq!(
+            super::to_html_with_images("", &[], &imgs).unwrap(),
+            "<body><img data-asana-gid=\"9001\"/></body>"
+        );
+        assert_eq!(
+            super::to_html_with_images("test..", &[], &imgs).unwrap(),
+            "<body><img data-asana-gid=\"9001\"/>\ntest..</body>"
+        );
+        let m = vec![("Arnold".to_string(), "42".to_string())];
+        assert_eq!(
+            super::to_html_with_images("@Arnold **확인** 부탁드립니다", &m, &["9001".into(), "9002".into()]).unwrap(),
+            "<body><img data-asana-gid=\"9001\"/>\n<img data-asana-gid=\"9002\"/>\n<a data-asana-gid=\"42\"/> <strong>확인</strong> 부탁드립니다</body>"
+        );
     }
 }

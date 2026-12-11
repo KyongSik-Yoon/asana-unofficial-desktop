@@ -155,10 +155,9 @@ pub async fn read_clipboard() -> Option<ClipContent> {
         let img = pick_image_mime(&types);
         if has_mime(&types, "text/html")
             && let Some(html) = run_clip_cmd("xclip", &["-o", "-selection", "clipboard", "-t", "text/html"]).await
+            && (img.is_none() || !html_to_markup(&html, true).0.trim().is_empty())
         {
-            if img.is_none() || !html_to_markup(&html, true).0.trim().is_empty() {
-                return Some(ClipContent::Html(html));
-            }
+            return Some(ClipContent::Html(html));
         }
         if let Some(plain_mime) = pick_plain_mime(&types, &["UTF8_STRING", "text/plain;charset=utf-8", "text/plain"])
             && let Some(plain) = run_clip_cmd("xclip", &["-o", "-selection", "clipboard", "-t", plain_mime]).await

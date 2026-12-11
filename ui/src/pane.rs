@@ -1971,12 +1971,13 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
                 border: Border { radius: 6.0.into(), ..Border::default() },
                 ..Default::default()
             });
+            let imgs = composer_images_strip(app, &e.images, crate::MentionTarget::StoryEdit, false);
             if in_preview {
                 column![editor, row![toggle, space::horizontal(), cancel, save].spacing(8).align_y(Alignment::Center)].spacing(6).into()
             } else if crate::shell::pane_w(app) < 520.0 {
-                column![editor, mini_fmt_bar(app, Message::StoryEditFormat), row![toggle, space::horizontal(), cancel, save].spacing(8).align_y(Alignment::Center)].spacing(6).into()
+                column![editor, imgs, mini_fmt_bar(app, Message::StoryEditFormat), row![toggle, space::horizontal(), cancel, save].spacing(8).align_y(Alignment::Center)].spacing(6).into()
             } else {
-                column![editor, row![mini_fmt_bar(app, Message::StoryEditFormat), space::horizontal(), toggle, cancel, save].spacing(8).align_y(Alignment::Center)].spacing(6).into()
+                column![editor, imgs, row![mini_fmt_bar(app, Message::StoryEditFormat), space::horizontal(), toggle, cancel, save].spacing(8).align_y(Alignment::Center)].spacing(6).into()
             }
         }
         None => match app.rich.get(&format!("story:{}", st.gid)) {
@@ -2081,7 +2082,7 @@ fn comment<'a>(app: &'a App, d: &'a TaskDetail, st: &'a crate::ipc::Story, pinne
 fn reply_editor<'a>(app: &'a App, r: &'a crate::StoryReply) -> Element<'a, Message> {
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
-    let can_send = !r.content.text().trim().is_empty();
+    let can_send = !r.content.text().trim().is_empty() || !r.images.is_empty();
     let reply_mention = selected_mention(app, crate::MentionTarget::StoryReply);
     let reply_waiting = mention_waiting(app, crate::MentionTarget::StoryReply);
     let editor: Element<'a, Message> = text_editor(&r.content)
@@ -2149,12 +2150,13 @@ fn reply_editor<'a>(app: &'a App, r: &'a crate::StoryReply) -> Element<'a, Messa
             border: Border { radius: 6.0.into(), ..Border::default() },
             ..Default::default()
         });
+    let imgs = composer_images_strip(app, &r.images, crate::MentionTarget::StoryReply, false);
     let box_col: Element<'a, Message> = if in_preview {
         column![editor, row![toggle, space::horizontal(), cancel, send].spacing(8).align_y(Alignment::Center)].spacing(6).into()
     } else if crate::shell::pane_w(app) < 520.0 {
-        column![editor, mini_fmt_bar(app, Message::StoryReplyFormat), row![toggle, space::horizontal(), cancel, send].spacing(8).align_y(Alignment::Center)].spacing(6).into()
+        column![editor, imgs, mini_fmt_bar(app, Message::StoryReplyFormat), row![toggle, space::horizontal(), cancel, send].spacing(8).align_y(Alignment::Center)].spacing(6).into()
     } else {
-        column![editor, row![mini_fmt_bar(app, Message::StoryReplyFormat), space::horizontal(), toggle, cancel, send].spacing(8).align_y(Alignment::Center)].spacing(6).into()
+        column![editor, imgs, row![mini_fmt_bar(app, Message::StoryReplyFormat), space::horizontal(), toggle, cancel, send].spacing(8).align_y(Alignment::Center)].spacing(6).into()
     };
     let me_av = match app.me.as_ref() {
         Some(m) => app.avatar(&m.gid, &m.name, m.photo.as_deref(), 24.0),
@@ -2284,7 +2286,8 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
     let draft = app.draft.as_ref();
     // 프레임당 text() 1회만 호출해 중복 문자열 할당을 방지한다
     let comment_text = draft.map(|d| d.comment.text()).unwrap_or_default();
-    let active = !comment_text.trim().is_empty();
+    let has_images = draft.is_some_and(|d| !d.comment_images.is_empty());
+    let active = !comment_text.trim().is_empty() || has_images;
     let can_send = active;
     let ko = app.lang == crate::i18n::Lang::Ko;
     let placeholder = if ko { "댓글을 추가하거나 팀원을 @멘션하세요" } else { "Add a comment or @mention a teammate" };
@@ -2470,8 +2473,12 @@ fn composer<'a>(app: &'a App) -> Element<'a, Message> {
         Some(blocks) => preview_box(app, blocks, comment_text.clone(), false),
         None => crate::popover::popover(input, mention_popup(app, crate::MentionTarget::Comment), Message::CloseMention).keep_open_on_anchor().into(),
     };
+    let images_strip: Element<Message> = match draft {
+        Some(d) if !in_preview => composer_images_strip(app, &d.comment_images, crate::MentionTarget::Comment, true),
+        _ => row![].into(),
+    };
     let focused_or_active = active || app.comment_focused;
-    let boxed = container(column![toolbar, input, space().height(if active { 8 } else { 4 }), tools])
+    let boxed = container(column![toolbar, input, images_strip, space().height(if active { 8 } else { 4 }), tools])
         .width(Length::Fill)
         .style(move |_| container::Style {
             background: Some(Background::Color(pal.bg)),
@@ -2512,11 +2519,65 @@ fn preview_toggle_btn<'a>(pal: theme::Palette, ko: bool, active: bool, target: c
         .into()
 }
 
+/// 댓글·답글·수정 입력창 안에 붙여넣은 인라인 이미지 썸네일 스트립(전송 시 댓글 본문에 인라인 삽입됨)
+fn composer_images_strip<'a>(app: &'a App, images: &'a [crate::InlineAttachment], target: crate::MentionTarget, inset: bool) -> Element<'a, Message> {
+    if images.is_empty() {
+        return row![].into();
+    }
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
+    let mut strip = row![].spacing(8);
+    for img in images {
+        let thumb: Element<'a, Message> = match app.cached_image(&img.url) {
+            Some(h) => container(iced::widget::image(h.clone()).width(56).height(42).content_fit(iced::ContentFit::Cover))
+                .width(56)
+                .height(42)
+                .clip(true)
+                .style(move |_| container::Style {
+                    border: Border { radius: 4.0.into(), ..Border::default() },
+                    ..Default::default()
+                })
+                .into(),
+            None => container(Icon::Attach.view(16.0, pal.icon))
+                .center(Length::Fill)
+                .width(56)
+                .height(42)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(pal.bg_medium)),
+                    border: Border { radius: 4.0.into(), ..Border::default() },
+                    ..Default::default()
+                })
+                .into(),
+        };
+        let meta = column![
+            t(widgets::ellipsize(&img.name, 20), ty::SMALL, pal.text, theme::medium()).wrapping(iced::widget::text::Wrapping::None),
+            t(if ko { "댓글 인라인 이미지" } else { "Inline image" }, (11.0, 15.0), pal.text_weak, theme::regular()).wrapping(iced::widget::text::Wrapping::None),
+        ]
+        .spacing(2);
+        let remove = widgets::tip_top(
+            pal,
+            icon_button(pal, Icon::Close, 12.0, 22.0, Message::RemoveComposerImage(target, img.gid.clone())),
+            if ko { "이미지 제거" } else { "Remove image" },
+        );
+        let card = container(row![thumb, meta, remove].spacing(8).align_y(Alignment::Center))
+            .padding([6, 8])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(pal.bg_medium)),
+                border: Border { radius: 6.0.into(), width: 1.0, color: pal.border },
+                ..Default::default()
+            });
+        strip = strip.push(card);
+    }
+    let pad = if inset { Padding { top: 4.0, bottom: 2.0, left: 16.0, right: 16.0 } } else { Padding::ZERO };
+    container(strip.wrap()).padding(pad).width(Length::Fill).into()
+}
+
 /// 댓글·답글·수정 전송 전 HTML 렌더링 미리보기 영역(링크 클릭 검증 가능)
 fn preview_box<'a>(app: &'a App, blocks: &'a [crate::html::Block], raw_text: String, bordered: bool) -> Element<'a, Message> {
     let pal = app.pal;
+    let inline_map = app.tab().pane.as_deref().and_then(|g| app.details.get(g)).map(|d| &d.inline_images);
     let content: Element<'a, Message> = if !blocks.is_empty() {
-        crate::html::view(app, blocks)
+        crate::html::view_with_images(app, blocks, inline_map)
     } else {
         t(raw_text, ty::BODY_LOOSE, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word).into()
     };

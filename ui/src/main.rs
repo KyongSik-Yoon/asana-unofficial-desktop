@@ -197,6 +197,14 @@ pub enum Conn {
 
 /// 열린 태스크 패널의 편집 상태(현재 탭의 pane 과 같은 gid 일 때만 유효).
 /// 댓글 수정 중(웹 "Edit comment"): 표시 문법으로 편집하고 저장할 때 html_text 로 되돌린다
+/// 댓글·답글·수정 입력창에 붙여넣어 전송 시 `<img data-asana-gid="…"/>` 로 인라인 삽입할 이미지
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineAttachment {
+    pub gid: String,
+    pub name: String,
+    pub url: String,
+}
+
 #[derive(Debug)]
 pub struct StoryEdit {
     pub task: String,
@@ -205,6 +213,7 @@ pub struct StoryEdit {
     pub orig: String,
     pub content: text_editor::Content,
     pub mentions: Vec<(String, String)>,
+    pub images: Vec<InlineAttachment>,
     /// 원래 평문인데 글자 그대로의 `*` 등 충돌 기호가 있어 서식 변환 없이 평문(`text`)으로 저장한다
     pub plain_only: bool,
     /// 고정된 맨 위 사본에서 편집을 시작했는지
@@ -223,6 +232,7 @@ pub struct StoryReply {
     pub parent_comment_gid: String,
     pub content: text_editor::Content,
     pub mentions: Vec<(String, String)>,
+    pub images: Vec<InlineAttachment>,
     /// 전송 전 서식 미리보기 블록(`Some` 이면 편집기 대신 렌더링 뷰 표시)
     pub preview: Option<Vec<html::Block>>,
 }
@@ -232,12 +242,13 @@ fn story_is_rich(html_text: &str) -> bool {
     inner.contains('<')
 }
 
-/// 댓글·답글·수정 입력창의 표시 문법을 전송 전 미리보기용 `html::Block` 으로 변환한다.
-fn preview_blocks(text: &str, mentions: &[(String, String)], plain_only: bool) -> Vec<html::Block> {
-    if plain_only {
+/// 댓글·답글·수정 입력창의 표시 문법과 인라인 이미지를 전송 전 미리보기용 `html::Block` 으로 변환한다.
+fn preview_blocks(text: &str, mentions: &[(String, String)], images: &[InlineAttachment], plain_only: bool) -> Vec<html::Block> {
+    if plain_only && images.is_empty() {
         return Vec::new();
     }
-    fmt::to_html_with(text, mentions).map(|h| html::parse(&h)).unwrap_or_default()
+    let gids: Vec<String> = images.iter().map(|i| i.gid.clone()).collect();
+    fmt::to_html_with_images(text, mentions, &gids).map(|h| html::parse(&h)).unwrap_or_default()
 }
 
 /// 웹처럼 삭제는 되돌리기 토스트가 떠 있는 동안 미뤘다가 보낸다(Asana 는 지운 댓글을 되살리는 API 가 없다)
@@ -282,6 +293,7 @@ struct PendingComment {
     task: String,
     text: String,
     mentions: Vec<(String, String)>,
+    images: Vec<InlineAttachment>,
 }
 
 /// 대댓글 전송 실패 시 입력창 복원용 스냅샷.
@@ -291,6 +303,7 @@ struct PendingReply {
     parent_comment_gid: String,
     text: String,
     mentions: Vec<(String, String)>,
+    images: Vec<InlineAttachment>,
 }
 
 /// 댓글 수정 전송 실패 시 입력창 복원용 스냅샷.
@@ -300,6 +313,7 @@ struct PendingStoryEdit {
     orig: String,
     edited: String,
     mentions: Vec<(String, String)>,
+    images: Vec<InlineAttachment>,
     plain_only: bool,
     pinned_copy: bool,
 }
@@ -348,6 +362,8 @@ pub struct Draft {
     pub comment: text_editor::Content,
     /// 댓글에 넣은 멘션(이름, 사용자 gid) — 보낼 때 멘션 링크로 바꾼다
     pub mentions: Vec<(String, String)>,
+    /// 댓글 입력창에 붙여넣은 인라인 이미지 목록 — 보낼 때 `<img data-asana-gid="…"/>` 로 본문에 포함된다
+    pub comment_images: Vec<InlineAttachment>,
     /// 전송 전 댓글 서식 미리보기 블록(`Some` 이면 입력창 대신 렌더링 뷰 표시)
     pub comment_preview: Option<Vec<html::Block>>,
 }
@@ -1201,6 +1217,8 @@ pub enum Message {
     EditorPaste(MentionTarget),
     EditorPasteRead(MentionTarget, Option<paste::ClipContent>),
     EditorPasteApply(MentionTarget, String, Vec<(String, String)>),
+    ClipboardImageUploaded(MentionTarget, String, Result<ipc::Attachment, String>),
+    RemoveComposerImage(MentionTarget, String),
     ComposerPopup(Option<u8>),
     InsertTextInComment(String),
     ProjectOverviewLoaded(String, Result<ipc::ProjectOverview, String>),
@@ -1765,9 +1783,9 @@ impl App {
 
     fn set_draft_from(&mut self, d: &ipc::TaskDetail) {
         // 같은 작업이 SSE 등으로 다시 로드될 때 작성 중이던 댓글 Content 자체를 유지해 커서 위치가 (0, 0) 으로 초기화되지 않게 한다
-        let (keep_comment, keep_mentions) = match self.draft.take() {
-            Some(old) if old.gid == d.row.gid => (old.comment, old.mentions),
-            _ => (text_editor::Content::new(), Vec::new()),
+        let (keep_comment, keep_mentions, keep_images) = match self.draft.take() {
+            Some(old) if old.gid == d.row.gid => (old.comment, old.mentions, old.comment_images),
+            _ => (text_editor::Content::new(), Vec::new(), Vec::new()),
         };
         // 서식 있는 설명: 표시 문법으로 바꿔 편집(되돌려도 잃는 것이 없을 때만)
         let (notes_text, notes_rich, notes_locked, notes_mentions) = if d.has_rich_notes() {
@@ -1794,6 +1812,7 @@ impl App {
             saving_notes: None,
             comment: keep_comment,
             mentions: keep_mentions,
+            comment_images: keep_images,
             comment_preview: None,
         });
     }
@@ -3382,15 +3401,17 @@ impl App {
                 self.comment_focused = false;
                 let Some(d) = self.draft.as_mut() else { return Task::none() };
                 let text = d.comment.text().trim().to_string();
-                if text.is_empty() {
+                if text.is_empty() && d.comment_images.is_empty() {
                     return Task::none();
                 }
                 d.comment = text_editor::Content::new();
                 d.comment_preview = None;
                 let g = d.gid.clone();
                 let mentions = std::mem::take(&mut d.mentions);
-                let html = fmt::to_html_with(&text, &mentions);
-                self.pending_comment = Some(PendingComment { task: g.clone(), text: text.clone(), mentions });
+                let images = std::mem::take(&mut d.comment_images);
+                let img_gids: Vec<String> = images.iter().map(|i| i.gid.clone()).collect();
+                let html = fmt::to_html_with_images(&text, &mentions, &img_gids);
+                self.pending_comment = Some(PendingComment { task: g.clone(), text: text.clone(), mentions, images });
                 self.mention = None;
                 Task::perform(ipc::add_comment(g.clone(), text, html, None), move |r| Message::CommentAdded(g.clone(), None, r))
             }
@@ -3427,7 +3448,7 @@ impl App {
                     self.want_image(photo.as_deref())
                 }
                 Err(e) => {
-                    // 전송 실패 시 작성하던 답글·댓글 본문을 입력창에 복원한다
+                    // 전송 실패 시 작성하던 답글·댓글 본문과 인라인 이미지를 입력창에 복원한다
                     if let Some(pc) = parent_comment {
                         if let Some(p) = self.pending_reply.take_if(|p| p.task == gid && p.parent_comment_gid == pc)
                             && self.story_reply.is_none()
@@ -3438,14 +3459,16 @@ impl App {
                                 parent_comment_gid: p.parent_comment_gid,
                                 content: text_editor::Content::with_text(&p.text),
                                 mentions: p.mentions,
+                                images: p.images,
                                 preview: None,
                             });
                         }
                     } else if let Some(p) = self.pending_comment.take_if(|p| p.task == gid)
-                        && let Some(d) = self.draft.as_mut().filter(|d| d.gid == gid && d.comment.text().trim().is_empty())
+                        && let Some(d) = self.draft.as_mut().filter(|d| d.gid == gid && d.comment.text().trim().is_empty() && d.comment_images.is_empty())
                     {
                         d.comment = text_editor::Content::with_text(&p.text);
                         d.mentions = p.mentions;
+                        d.comment_images = p.images;
                     }
                     self.error = Some(e.clone());
                     self.set_toast(e, 4)
@@ -4204,6 +4227,7 @@ impl App {
                     orig: ed.text.clone(),
                     content: text_editor::Content::with_text(&ed.text),
                     mentions: ed.mentions,
+                    images: Vec::new(),
                     plain_only: ed.plain_only,
                     pinned_copy,
                     preview: None,
@@ -4229,14 +4253,19 @@ impl App {
                 }
                 let Some(e) = self.story_edit.take() else { return Task::none() };
                 let text = e.content.text().trim().to_string();
-                if text.is_empty() {
+                if text.is_empty() && e.images.is_empty() {
                     self.story_edit = Some(e);
                     return Task::none();
                 }
-                if text == e.orig.trim() {
+                if text == e.orig.trim() && e.images.is_empty() {
                     return Task::none();
                 }
-                let html = if e.plain_only { None } else { fmt::to_html_with(&text, &e.mentions) };
+                let img_gids: Vec<String> = e.images.iter().map(|i| i.gid.clone()).collect();
+                let html = if e.plain_only && img_gids.is_empty() {
+                    None
+                } else {
+                    fmt::to_html_with_images(&text, &e.mentions, &img_gids)
+                };
                 match &html {
                     Some(h) => {
                         self.insert_rich(format!("story:{}", e.gid), html::parse(h));
@@ -4256,6 +4285,7 @@ impl App {
                     orig: e.orig,
                     edited: text.clone(),
                     mentions: e.mentions,
+                    images: e.images,
                     plain_only: e.plain_only,
                     pinned_copy: e.pinned_copy,
                 });
@@ -4291,6 +4321,7 @@ impl App {
                         parent_comment_gid: comment_gid,
                         content: text_editor::Content::new(),
                         mentions: Vec::new(),
+                        images: Vec::new(),
                         preview: None,
                     });
                 }
@@ -4315,11 +4346,12 @@ impl App {
                 }
                 let Some(r) = self.story_reply.take() else { return Task::none() };
                 let text = r.content.text().trim().to_string();
-                if text.is_empty() {
+                if text.is_empty() && r.images.is_empty() {
                     self.story_reply = Some(r);
                     return Task::none();
                 }
-                let html = fmt::to_html_with(&text, &r.mentions);
+                let img_gids: Vec<String> = r.images.iter().map(|i| i.gid.clone()).collect();
+                let html = fmt::to_html_with_images(&text, &r.mentions, &img_gids);
                 let g = r.task.clone();
                 let parent_comment = r.parent_comment_gid.clone();
                 let pc_msg = parent_comment.clone();
@@ -4329,6 +4361,7 @@ impl App {
                     parent_comment_gid: r.parent_comment_gid,
                     text: text.clone(),
                     mentions: r.mentions,
+                    images: r.images,
                 });
                 Task::perform(ipc::add_comment(g.clone(), text, html, Some(parent_comment)), move |res| Message::CommentAdded(g.clone(), Some(pc_msg), res))
             }
@@ -4420,6 +4453,7 @@ impl App {
                             orig: p.orig,
                             content: text_editor::Content::with_text(&p.edited),
                             mentions: p.mentions,
+                            images: p.images,
                             plain_only: p.plain_only,
                             pinned_copy: p.pinned_copy,
                             preview: None,
@@ -6440,7 +6474,7 @@ impl App {
                         iced::widget::operation::focus(pane::COMMENT_ID)
                     } else {
                         let txt = d.comment.text();
-                        if txt.trim().is_empty() {
+                        if txt.trim().is_empty() && d.comment_images.is_empty() {
                             return Task::none();
                         }
                         if self.mention.as_ref().is_some_and(|m| m.target == MentionTarget::Comment) {
@@ -6448,7 +6482,7 @@ impl App {
                         }
                         self.fmt_menu = None;
                         self.composer_popup = None;
-                        d.comment_preview = Some(preview_blocks(&txt, &d.mentions, false));
+                        d.comment_preview = Some(preview_blocks(&txt, &d.mentions, &d.comment_images, false));
                         Task::none()
                     }
                 }
@@ -6459,13 +6493,13 @@ impl App {
                         iced::widget::operation::focus(pane::STORY_EDIT_ID)
                     } else {
                         let txt = e.content.text();
-                        if txt.trim().is_empty() {
+                        if txt.trim().is_empty() && e.images.is_empty() {
                             return Task::none();
                         }
                         if self.mention.as_ref().is_some_and(|m| m.target == MentionTarget::StoryEdit) {
                             self.mention = None;
                         }
-                        e.preview = Some(preview_blocks(&txt, &e.mentions, e.plain_only));
+                        e.preview = Some(preview_blocks(&txt, &e.mentions, &e.images, e.plain_only));
                         Task::none()
                     }
                 }
@@ -6476,13 +6510,13 @@ impl App {
                         iced::widget::operation::focus(pane::STORY_REPLY_ID)
                     } else {
                         let txt = r.content.text();
-                        if txt.trim().is_empty() {
+                        if txt.trim().is_empty() && r.images.is_empty() {
                             return Task::none();
                         }
                         if self.mention.as_ref().is_some_and(|m| m.target == MentionTarget::StoryReply) {
                             self.mention = None;
                         }
-                        r.preview = Some(preview_blocks(&txt, &r.mentions, false));
+                        r.preview = Some(preview_blocks(&txt, &r.mentions, &r.images, false));
                         Task::none()
                     }
                 }
@@ -6505,13 +6539,123 @@ impl App {
                     let msg = if ko { "이미지 올리는 중…" } else { "Uploading image…" };
                     let _ = self.set_toast(msg.to_string(), 0);
                     let g = gid.clone();
-                    Task::perform(ipc::upload_clipboard_image(gid, ext, bytes), move |r| {
-                        Message::Uploaded(g.clone(), r)
-                    })
+                    if target == MentionTarget::Notes {
+                        Task::perform(ipc::upload_clipboard_image(gid, ext, bytes), move |r| {
+                            Message::Uploaded(g.clone(), r)
+                        })
+                    } else {
+                        Task::perform(ipc::upload_clipboard_image(gid, ext, bytes), move |r| {
+                            Message::ClipboardImageUploaded(target, g.clone(), r)
+                        })
+                    }
                 }
                 None => iced::clipboard::read().map(move |s| {
                     Message::EditorPasteApply(target, s.unwrap_or_default(), Vec::new())
                 }),
+            },
+            Message::ClipboardImageUploaded(target, gid, r) => match r {
+                Ok(a) => {
+                    self.clear_toast();
+                    let url = if !a.download_url.is_empty() { a.download_url.clone() } else { a.view_url.clone() };
+                    if let Some(d) = self.details.get_mut(&gid)
+                        && !url.is_empty()
+                    {
+                        d.inline_images.insert(a.gid.clone(), url.clone());
+                    }
+                    let img = InlineAttachment { gid: a.gid, name: a.name, url: url.clone() };
+                    match target {
+                        MentionTarget::Comment => {
+                            self.comment_focused = true;
+                            if let Some(d) = self.draft.as_mut().filter(|d| d.gid == gid) {
+                                d.comment_images.push(img);
+                                if d.comment_preview.is_some() {
+                                    let txt = d.comment.text();
+                                    d.comment_preview = Some(preview_blocks(&txt, &d.mentions, &d.comment_images, false));
+                                }
+                            }
+                            Task::batch([
+                                self.want_image((!url.is_empty()).then_some(url.as_str())),
+                                iced::widget::operation::focus(pane::COMMENT_ID),
+                            ])
+                        }
+                        MentionTarget::StoryReply => {
+                            if let Some(r) = self.story_reply.as_mut().filter(|r| r.task == gid) {
+                                r.images.push(img);
+                                if r.preview.is_some() {
+                                    let txt = r.content.text();
+                                    r.preview = Some(preview_blocks(&txt, &r.mentions, &r.images, false));
+                                }
+                            }
+                            self.want_image((!url.is_empty()).then_some(url.as_str()))
+                        }
+                        MentionTarget::StoryEdit => {
+                            if let Some(e) = self.story_edit.as_mut().filter(|e| e.task == gid) {
+                                e.images.push(img);
+                                e.plain_only = false;
+                                if e.preview.is_some() {
+                                    let txt = e.content.text();
+                                    e.preview = Some(preview_blocks(&txt, &e.mentions, &e.images, false));
+                                }
+                            }
+                            self.want_image((!url.is_empty()).then_some(url.as_str()))
+                        }
+                        MentionTarget::Notes => self.want_image((!url.is_empty()).then_some(url.as_str())),
+                    }
+                }
+                Err(e) => self.set_toast(e, 4),
+            },
+            Message::RemoveComposerImage(target, att_gid) => {
+                let task_gid = match target {
+                    MentionTarget::Comment => self.draft.as_mut().and_then(|d| {
+                        let had = d.comment_images.iter().any(|i| i.gid == att_gid);
+                        d.comment_images.retain(|i| i.gid != att_gid);
+                        if d.comment_preview.is_some() {
+                            let txt = d.comment.text();
+                            if txt.trim().is_empty() && d.comment_images.is_empty() {
+                                d.comment_preview = None;
+                            } else {
+                                d.comment_preview = Some(preview_blocks(&txt, &d.mentions, &d.comment_images, false));
+                            }
+                        }
+                        had.then(|| d.gid.clone())
+                    }),
+                    MentionTarget::StoryReply => self.story_reply.as_mut().and_then(|r| {
+                        let had = r.images.iter().any(|i| i.gid == att_gid);
+                        r.images.retain(|i| i.gid != att_gid);
+                        if r.preview.is_some() {
+                            let txt = r.content.text();
+                            if txt.trim().is_empty() && r.images.is_empty() {
+                                r.preview = None;
+                            } else {
+                                r.preview = Some(preview_blocks(&txt, &r.mentions, &r.images, false));
+                            }
+                        }
+                        had.then(|| r.task.clone())
+                    }),
+                    MentionTarget::StoryEdit => self.story_edit.as_mut().and_then(|e| {
+                        let had = e.images.iter().any(|i| i.gid == att_gid);
+                        e.images.retain(|i| i.gid != att_gid);
+                        if e.preview.is_some() {
+                            let txt = e.content.text();
+                            if txt.trim().is_empty() && e.images.is_empty() {
+                                e.preview = None;
+                            } else {
+                                e.preview = Some(preview_blocks(&txt, &e.mentions, &e.images, e.plain_only));
+                            }
+                        }
+                        had.then(|| e.task.clone())
+                    }),
+                    MentionTarget::Notes => None,
+                };
+                if let Some(tg) = task_gid {
+                    if let Some(d) = self.details.get_mut(&tg) {
+                        d.inline_images.remove(&att_gid);
+                    }
+                    let t = tg.clone();
+                    Task::perform(ipc::delete_attachment(att_gid, tg), move |r| Message::AttachmentDeleted(t.clone(), r))
+                } else {
+                    Task::none()
+                }
             },
             Message::EditorPasteApply(target, text, mentions) => {
                 use iced::widget::text_editor::{Action, Edit};
