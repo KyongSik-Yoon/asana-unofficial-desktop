@@ -1,15 +1,59 @@
-//! 클립보드 리치 텍스트(text/html) 읽기 및 편집기 마크다운 변환.
-//! `Ctrl+V` 시 Wayland(`wl-paste`) / X11(`xclip`)에서 `text/html` 을 우선 읽어
-//! 굵게·기울임·밑줄·취소선·코드·웹링크·목록·제목·인용을 편집기 문법(`fmt.rs`·`livefmt.rs`)으로 바꿔 붙여 넣는다.
+//! 클립보드 리치 텍스트(text/html)·평문·이미지 읽기 및 편집기 마크다운 변환.
+//! `Ctrl+V` 시 Wayland(`wl-paste`) / X11(`xclip`)에서 제공 MIME 타입을 먼저 확인해
+//! `text/html` → `text/plain` → `image/*` 순으로 안전하게 읽는다(바이너리를 텍스트로 붙여넣지 않는다).
 
 use crate::html::Link;
 use std::process::Stdio;
 use std::time::Duration;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 클립보드 이미지 최대 허용 크기(데몬 업로드 한도 100MB 와 맞춤)
+const MAX_CLIPBOARD_IMAGE_BYTES: usize = 100 * 1024 * 1024;
+
+#[derive(Clone, PartialEq, Eq)]
 pub enum ClipContent {
     Html(String),
     Plain(String),
+    /// 클립보드 이미지(스크린샷·이미지 복사). (확장자, 원시 바이트)
+    Image { ext: &'static str, bytes: Vec<u8> },
+}
+
+impl std::fmt::Debug for ClipContent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Html(s) => f.debug_tuple("Html").field(s).finish(),
+            Self::Plain(s) => f.debug_tuple("Plain").field(s).finish(),
+            Self::Image { ext, bytes } => {
+                f.debug_struct("Image").field("ext", ext).field("bytes_len", &bytes.len()).finish()
+            }
+        }
+    }
+}
+
+fn looks_like_binary(bytes: &[u8]) -> bool {
+    // 주요 이미지·바이너리 매직 헤더
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || bytes.starts_with(b"%PDF-")
+        || (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+    {
+        return true;
+    }
+    let sample = &bytes[..bytes.len().min(4096)];
+    if sample.contains(&0) {
+        return true;
+    }
+    if std::str::from_utf8(bytes).is_err() {
+        let ctrl = sample
+            .iter()
+            .filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0c))
+            .count();
+        if ctrl * 50 > sample.len() {
+            return true;
+        }
+    }
+    false
 }
 
 fn decode_clipboard_bytes(bytes: Vec<u8>) -> Option<String> {
@@ -23,6 +67,9 @@ fn decode_clipboard_bytes(bytes: Vec<u8>) -> Option<String> {
         let u16s: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
         String::from_utf16_lossy(&u16s)
     } else {
+        if looks_like_binary(&bytes) {
+            return None;
+        }
         match String::from_utf8(bytes) {
             Ok(s) => s,
             Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
@@ -32,7 +79,7 @@ fn decode_clipboard_bytes(bytes: Vec<u8>) -> Option<String> {
     if cleaned.is_empty() { None } else { Some(cleaned) }
 }
 
-async fn run_clip_cmd(prog: &str, args: &[&str]) -> Option<String> {
+async fn run_clip_bytes(prog: &str, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
     let fut = tokio::process::Command::new(prog)
         .args(args)
         .stdin(Stdio::null())
@@ -40,40 +87,91 @@ async fn run_clip_cmd(prog: &str, args: &[&str]) -> Option<String> {
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .output();
-    let out = tokio::time::timeout(Duration::from_millis(1500), fut).await.ok()?.ok()?;
-    if !out.status.success() {
+    let out = tokio::time::timeout(timeout, fut).await.ok()?.ok()?;
+    if !out.status.success() || out.stdout.is_empty() {
         return None;
     }
-    decode_clipboard_bytes(out.stdout)
+    Some(out.stdout)
 }
 
-/// 시스템 클립보드에서 `text/html` 을 우선 읽고, 없으면 `text/plain` 을 읽는다.
-/// 둘 다 실패하거나 외부 도구가 없으면 `None`(호출자가 `iced::clipboard::read()` 로 폴백).
+async fn run_clip_cmd(prog: &str, args: &[&str]) -> Option<String> {
+    let bytes = run_clip_bytes(prog, args, Duration::from_millis(1500)).await?;
+    decode_clipboard_bytes(bytes)
+}
+
+fn has_mime(types: &[&str], target: &str) -> bool {
+    types.iter().any(|t| t.trim().eq_ignore_ascii_case(target))
+}
+
+fn pick_image_mime(types: &[&str]) -> Option<(&'static str, &'static str)> {
+    const IMAGE_MIMES: [(&str, &str); 5] = [
+        ("image/png", "png"),
+        ("image/jpeg", "jpg"),
+        ("image/webp", "webp"),
+        ("image/gif", "gif"),
+        ("image/bmp", "bmp"),
+    ];
+    IMAGE_MIMES.into_iter().find(|(mime, _)| has_mime(types, mime))
+}
+
+fn pick_plain_mime<'a>(types: &[&str], candidates: &[&'a str]) -> Option<&'a str> {
+    candidates.iter().copied().find(|mime| has_mime(types, mime))
+}
+
+/// 시스템 클립보드에서 제공 MIME 타입을 먼저 조회해 `text/html` → `text/plain` → `image/*` 순으로 읽는다.
+/// 타입 지정 없이 원시 출력을 텍스트로 읽지 않으므로 이미지 클립보드가 텍스트 편집기로 흘러 들어가지 않는다.
+/// 외부 도구가 없거나 빈 클립보드면 `None`(호출자가 `iced::clipboard::read()` 로 폴백).
 pub async fn read_clipboard() -> Option<ClipContent> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        if let Some(html) = run_clip_cmd("wl-paste", &["--no-newline", "--type", "text/html"]).await {
-            return Some(ClipContent::Html(html));
+    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && let Some(list_raw) = run_clip_cmd("wl-paste", &["--list-types"]).await
+    {
+        let types: Vec<&str> = list_raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let img = pick_image_mime(&types);
+        if has_mime(&types, "text/html")
+            && let Some(html) = run_clip_cmd("wl-paste", &["--no-newline", "--type", "text/html"]).await
+        {
+            // 브라우저에서 "이미지 복사" 시 빈 <img> HTML 과 image/* 를 함께 올리는 경우 이미지를 우선 첨부한다.
+            if img.is_none() || !html_to_markup(&html, true).0.trim().is_empty() {
+                return Some(ClipContent::Html(html));
+            }
         }
-        if let Some(plain) = run_clip_cmd("wl-paste", &["--no-newline", "--type", "text/plain;charset=utf-8"]).await {
+        if let Some(plain_mime) = pick_plain_mime(&types, &["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"])
+            && let Some(plain) = run_clip_cmd("wl-paste", &["--no-newline", "--type", plain_mime]).await
+        {
             return Some(ClipContent::Plain(plain));
         }
-        if let Some(plain) = run_clip_cmd("wl-paste", &["--no-newline"]).await {
-            return Some(ClipContent::Plain(plain));
+        if let Some((mime, ext)) = img
+            && let Some(bytes) = run_clip_bytes("wl-paste", &["--no-newline", "--type", mime], Duration::from_millis(5000)).await
+            && bytes.len() <= MAX_CLIPBOARD_IMAGE_BYTES
+        {
+            return Some(ClipContent::Image { ext, bytes });
         }
+        return None;
     }
-    if std::env::var_os("DISPLAY").is_some() {
-        if let Some(html) = run_clip_cmd("xclip", &["-o", "-selection", "clipboard", "-t", "text/html"]).await {
-            return Some(ClipContent::Html(html));
+    if std::env::var_os("DISPLAY").is_some()
+        && let Some(list_raw) = run_clip_cmd("xclip", &["-o", "-selection", "clipboard", "-t", "TARGETS"]).await
+    {
+        let types: Vec<&str> = list_raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let img = pick_image_mime(&types);
+        if has_mime(&types, "text/html")
+            && let Some(html) = run_clip_cmd("xclip", &["-o", "-selection", "clipboard", "-t", "text/html"]).await
+        {
+            if img.is_none() || !html_to_markup(&html, true).0.trim().is_empty() {
+                return Some(ClipContent::Html(html));
+            }
         }
-        if let Some(plain) = run_clip_cmd("xclip", &["-o", "-selection", "clipboard", "-t", "UTF8_STRING"]).await {
+        if let Some(plain_mime) = pick_plain_mime(&types, &["UTF8_STRING", "text/plain;charset=utf-8", "text/plain"])
+            && let Some(plain) = run_clip_cmd("xclip", &["-o", "-selection", "clipboard", "-t", plain_mime]).await
+        {
             return Some(ClipContent::Plain(plain));
         }
-        if let Some(plain) = run_clip_cmd("xclip", &["-o", "-selection", "clipboard"]).await {
-            return Some(ClipContent::Plain(plain));
+        if let Some((mime, ext)) = img
+            && let Some(bytes) = run_clip_bytes("xclip", &["-o", "-selection", "clipboard", "-t", mime], Duration::from_millis(5000)).await
+            && bytes.len() <= MAX_CLIPBOARD_IMAGE_BYTES
+        {
+            return Some(ClipContent::Image { ext, bytes });
         }
-        if let Some(plain) = run_clip_cmd("xsel", &["-ob"]).await {
-            return Some(ClipContent::Plain(plain));
-        }
+        return None;
     }
     None
 }
@@ -799,5 +897,36 @@ mod tests {
         let (md, mentions) = html_to_markup(html, true);
         assert_eq!(mentions, vec![("Ryan".to_string(), "42".to_string())]);
         assert_eq!(md, "@Ryan 확인 부탁합니다.\n1. 첫째\n  - 하위\n2. 둘째");
+    }
+
+    #[test]
+    fn rejects_binary_image_bytes_as_text() {
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x01\x00".to_vec();
+        assert_eq!(decode_clipboard_bytes(png), None);
+
+        let jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+        assert_eq!(decode_clipboard_bytes(jpeg), None);
+
+        let webp = b"RIFF\x24\x00\x00\x00WEBPVP8 ".to_vec();
+        assert_eq!(decode_clipboard_bytes(webp), None);
+
+        let nul_bin = b"abc\x00def".to_vec();
+        assert_eq!(decode_clipboard_bytes(nul_bin), None);
+
+        assert_eq!(decode_clipboard_bytes("안녕하세요".as_bytes().to_vec()), Some("안녕하세요".into()));
+        // UTF-16LE BOM ("Hi")
+        assert_eq!(decode_clipboard_bytes(vec![0xFF, 0xFE, b'H', 0, b'i', 0]), Some("Hi".into()));
+    }
+
+    #[test]
+    fn picks_image_and_plain_mimes() {
+        assert_eq!(pick_image_mime(&["image/png"]), Some(("image/png", "png")));
+        assert_eq!(pick_image_mime(&["image/jpeg", "image/png"]), Some(("image/png", "png")));
+        assert_eq!(pick_image_mime(&["image/webp"]), Some(("image/webp", "webp")));
+        assert_eq!(pick_image_mime(&["text/plain", "text/html"]), None);
+        assert_eq!(
+            pick_plain_mime(&["text/plain", "text/plain;charset=utf-8"], &["text/plain;charset=utf-8", "text/plain"]),
+            Some("text/plain;charset=utf-8")
+        );
     }
 }

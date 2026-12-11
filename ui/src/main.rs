@@ -6499,6 +6499,16 @@ impl App {
                 Some(paste::ClipContent::Plain(plain)) => {
                     Task::done(Message::EditorPasteApply(target, plain, Vec::new()))
                 }
+                Some(paste::ClipContent::Image { ext, bytes }) => {
+                    let Some(gid) = self.tab().pane.clone() else { return Task::none() };
+                    let ko = self.lang == i18n::Lang::Ko;
+                    let msg = if ko { "이미지 올리는 중…" } else { "Uploading image…" };
+                    let _ = self.set_toast(msg.to_string(), 0);
+                    let g = gid.clone();
+                    Task::perform(ipc::upload_clipboard_image(gid, ext, bytes), move |r| {
+                        Message::Uploaded(g.clone(), r)
+                    })
+                }
                 None => iced::clipboard::read().map(move |s| {
                     Message::EditorPasteApply(target, s.unwrap_or_default(), Vec::new())
                 }),

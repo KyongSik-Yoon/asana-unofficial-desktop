@@ -1323,6 +1323,33 @@ pub async fn upload(gid: String, path: String) -> Result<Attachment, String> {
     json_with_timeout("POST", &format!("/v1/tasks/{}/attachments", enc(&gid)), Some(&bytes), LONG_REQUEST_TIMEOUT).await
 }
 
+/// 클립보드 이미지를 사용자 전용 임시 파일(0700/0600)에 저장한 뒤 작업 첨부로 올리고 임시 파일을 정리한다.
+pub async fn upload_clipboard_image(gid: String, ext: &'static str, bytes: Vec<u8>) -> Result<Attachment, String> {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("asana-desktop").join("clipboard");
+    tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = tokio::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).await;
+    }
+    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
+    let path = dir.join(format!("image-{ts}.{ext}"));
+    tokio::fs::write(&path, &bytes).await.map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).await;
+    }
+    let res = upload(gid, path.to_string_lossy().into_owned()).await;
+    let _ = tokio::fs::remove_file(&path).await;
+    res
+}
+
 /// 댓글 반응 사용자 목록 조회(호버 시 지연 조회, 데몬 60초 TTL 캐시)
 pub async fn get_story_reactions(gid: String, emoji_base: String) -> Result<Vec<UserRef>, String> {
     #[derive(Deserialize)]
