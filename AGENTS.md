@@ -42,6 +42,12 @@ Go 데몬(`asanad`: `cmd/`, `internal/`) + Rust iced UI(`asana-ui`: `ui/`). 계�
 - 쓰기 검증: `ASANA_UI_SCENARIO=write`(생성→제목→설명→댓글→완료), `ASANA_UI_SCENARIO=watch ASANA_UI_WATCH_TASK=<gid>`(웹 변경의 실시간 반영).
   실제 계정에 쓰므로 이름이 `[asana-desktop 테스트]` 로 시작하는 작업만 만들고 끝나면 지운다.
 
+## iced 함정
+
+- **소수 배율(1.5배) 화면의 SVG 아이콘**: 찌그러지거나 흐리면 원인은 둘 중 하나다. 배율 1·2 캡처로는 안 보이므로 1.5배 모니터(또는 헤드리스 출력 scale=1.5)에서 확인한다.
+  - 아이콘 크기 × 배율이 정수가 아니면(19 × 1.5 = 28.5) 그린 그림(29픽셀)과 놓는 자리(28픽셀)가 어긋난다. 아이콘 크기는 짝수만 쓴다.
+  - `iced_wgpu 0.14.0` 의 `src/shader/image.wgsl` 은 귀퉁이를 `round`(.5 는 짝수 쪽)로 따로 맞춰서, 반 픽셀 자리에 놓인 그림이 1픽셀 늘거나 준다(선 한 줄이 빠져 흐려진다). `floor(x + 0.5)` 로 패치해야 고쳐진다. 고친 예: 형제 저장소 `slack-desktop-linux` 의 `patches/iced_wgpu`(커밋 `6421bcb`).
+
 ## 릴리즈
 
 - Actions → Release → Run workflow 에 버전(예: `0.4.1`)을 넣는다(`gh workflow run release.yml -f version=0.4.1`).
