@@ -60,11 +60,16 @@ fn due_label(w: DueWindow, ko: bool) -> &'static str {
     }
 }
 
-/// 툴바 버튼: 꺼져 있으면 회색 글자 버튼, 걸려 있으면 파란 칩 + ×
-fn tool<'a>(app: &'a App, icon: Icon, label: String, active: bool, open: Menu, clear: Option<Message>) -> Element<'a, Message> {
+/// 툴바 버튼: 꺼져 있으면 회색 글자 버튼, 걸려 있으면 파란 칩 + ×.
+/// `compact` 면 아이콘만 남기고(걸려 있으면 파란 바탕) 이름은 툴팁으로 보인다. 지우기는 패널 안의 Clear 로 한다.
+fn tool<'a>(app: &'a App, icon: Icon, label: String, active: bool, open: Menu, clear: Option<Message>, compact: bool) -> Element<'a, Message> {
     let pal = app.pal;
     let fg = if active { pal.primary_text } else { pal.text_weak };
-    let main = button(row![icon.view(12.0, fg), t(label, ty::SMALL, fg, theme::regular())].spacing(4).align_y(Alignment::Center).height(Length::Fill))
+    let mut face = row![icon.view(12.0, fg)].spacing(4).align_y(Alignment::Center).height(Length::Fill);
+    if !compact {
+        face = face.push(t(label.clone(), ty::SMALL, fg, theme::regular()));
+    }
+    let main = button(face)
         .on_press(Message::ViewMenu(if app.view_menu == Some(open) { None } else { Some(open) }))
         .height(Length::Fixed(28.0))
         .padding([0, 8])
@@ -78,6 +83,10 @@ fn tool<'a>(app: &'a App, icon: Icon, label: String, active: bool, open: Menu, c
         } else {
             Box::new(widgets::ghost_style(pal, 6.0, fg))
         });
+    if compact {
+        // 메뉴가 열려 있을 때 툴팁이 그 위를 덮지 않게 한다
+        return if app.view_menu.is_some() { main.into() } else { widgets::tip_top(pal, main, label) };
+    }
     match clear.filter(|_| active) {
         Some(msg) => {
             let ko = app.lang == crate::i18n::Lang::Ko;
@@ -424,7 +433,7 @@ fn group_panel<'a>(app: &'a App, o: &ViewOpts) -> Element<'a, Message> {
 }
 
 /// 툴바 오른쪽 Filter · Sort · Group (Options·검색은 pages.rs)
-pub fn tools(app: &App) -> Element<'_, Message> {
+pub fn tools(app: &App, compact: bool) -> Element<'_, Message> {
     let s = app.s;
     let ko = app.lang == crate::i18n::Lang::Ko;
     let o = app.view_opts();
@@ -436,18 +445,18 @@ pub fn tools(app: &App) -> Element<'_, Message> {
     let sort_open = matches!(m, Some(Menu::Sort | Menu::SortField | Menu::SortDir));
     let group_open = matches!(m, Some(Menu::Group | Menu::GroupField | Menu::GroupDir));
     let filter = popover(
-        tool(app, Icon::Filter, filter_label, n > 0, Menu::Filter, Some(Message::ViewSet(Change::ClearFilters))),
+        tool(app, Icon::Filter, filter_label, n > 0, Menu::Filter, Some(Message::ViewSet(Change::ClearFilters)), compact),
         filter_open.then(|| filter_panel(app, &o)),
         close.clone(),
     );
     let sort = popover(
-        tool(app, Icon::Sort, if o.sort.is_some() { l(ko, "Sorts: 1", "정렬: 1").to_string() } else { s.sort.to_string() }, o.sort.is_some(), Menu::Sort, Some(Message::ViewSet(Change::Sort(None)))),
+        tool(app, Icon::Sort, if o.sort.is_some() { l(ko, "Sorts: 1", "정렬: 1").to_string() } else { s.sort.to_string() }, o.sort.is_some(), Menu::Sort, Some(Message::ViewSet(Change::Sort(None))), compact),
         sort_open.then(|| sort_panel(app, &o)),
         close.clone(),
     );
     let grouped = o.group != GroupKey::Sections;
     let group = popover(
-        tool(app, Icon::Group, if grouped { l(ko, "Groups: 1", "그룹: 1").to_string() } else { s.group.to_string() }, grouped, Menu::Group, Some(Message::ViewSet(Change::Group(GroupKey::Sections)))),
+        tool(app, Icon::Group, if grouped { l(ko, "Groups: 1", "그룹: 1").to_string() } else { s.group.to_string() }, grouped, Menu::Group, Some(Message::ViewSet(Change::Group(GroupKey::Sections))), compact),
         group_open.then(|| group_panel(app, &o)),
         close,
     );
@@ -572,11 +581,11 @@ fn options_panel<'a>(app: &'a App, o: &ViewOpts, my: bool) -> Element<'a, Messag
     container(body).width(Length::Fixed(320.0)).style(widgets::menu_style(pal)).into()
 }
 
-pub fn options(app: &App) -> Element<'_, Message> {
+pub fn options(app: &App, compact: bool) -> Element<'_, Message> {
     let o = app.view_opts();
     let my = app.list_key() == "my";
     let open = matches!(app.view_menu, Some(Menu::Options | Menu::OptionsColumns));
-    let b = tool(app, Icon::Options, app.s.options.to_string(), false, Menu::Options, None);
+    let b = tool(app, Icon::Options, app.s.options.to_string(), false, Menu::Options, None, compact);
     popover(b, open.then(|| options_panel(app, &o, my)), Message::ViewMenu(None)).into()
 }
 

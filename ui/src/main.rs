@@ -26,6 +26,7 @@ mod calendar;
 mod dialogs;
 #[allow(dead_code)]
 mod export;
+mod fit;
 mod search;
 mod shell;
 #[allow(dead_code)]
@@ -2994,6 +2995,7 @@ impl App {
             }
             Message::Navigate(page) => self.navigate(page),
             Message::SetMode(m) => {
+                self.view_menu = None;
                 self.tab_mut().mode = m;
                 if m == ListMode::Overview
                     && let Page::Project { gid, .. } = self.tab().page.clone()

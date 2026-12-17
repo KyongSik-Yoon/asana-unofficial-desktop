@@ -284,6 +284,8 @@ pub enum Menu {
     /// 열 머리글 ▾ 메뉴(None = 이름 열)
     Column(Option<ColId>),
     AddTask,
+    /// 좁아서 다 못 보인 보기 탭 목록("N more ▾")
+    MoreTabs,
 }
 
 #[derive(Debug, Clone, PartialEq)]
