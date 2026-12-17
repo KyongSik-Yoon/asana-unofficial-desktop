@@ -23,7 +23,7 @@ import (
 )
 
 // version can be overridden at build time via -ldflags "-X main.version=...".
-var version = "v0.4.11"
+var version = "v0.4.12"
 
 const usage = `usage: asanad [serve | demo | doctor | version | service install | service uninstall]`
 
