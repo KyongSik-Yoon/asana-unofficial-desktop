@@ -16,9 +16,8 @@ enum TabTarget {
     Browser(String),
 }
 
+/// 보기 탭 줄. 다 안 들어가면 뒤쪽 탭부터 "N more ▾" 메뉴로 옮긴다(지금 보는 탭은 늘 줄에 남는다).
 fn view_tabs<'a>(app: &'a App, tabs: Vec<(&'a str, TabTarget)>) -> Element<'a, Message> {
-    let pal = app.pal;
-    let current = app.tab().mode;
     let add_view_url = tabs
         .iter()
         .find_map(|(_, t)| match t {
@@ -26,15 +25,43 @@ fn view_tabs<'a>(app: &'a App, tabs: Vec<(&'a str, TabTarget)>) -> Element<'a, M
             TabTarget::Mode(_) => None,
         })
         .unwrap_or_else(|| "https://app.asana.com/0/home".into());
+    let current = app.tab().mode;
+    let tabs: Vec<(&'a str, bool, Message)> = tabs
+        .into_iter()
+        .map(|(label, target)| match target {
+            TabTarget::Mode(m) => (label, m == current, Message::SetMode(m)),
+            TabTarget::Browser(url) => (label, false, Message::OpenUrl(url)),
+        })
+        .collect();
+    let active = tabs.iter().position(|(_, on, _)| *on);
+    let variants = (1..=tabs.len()).rev().map(|n| {
+        let shown = shown_tabs(tabs.len(), n, active);
+        view_tab_row(app, &tabs, &shown, &add_view_url)
+    });
+    crate::fit::fit(variants.collect()).into()
+}
+
+/// 탭 `total` 개 중 줄에 남길 `n` 개. 지금 보는 탭이 밀려나면 마지막 자리와 바꾼다.
+fn shown_tabs(total: usize, n: usize, active: Option<usize>) -> Vec<usize> {
+    let mut shown: Vec<usize> = (0..n.min(total)).collect();
+    if let (Some(a), Some(last)) = (active, shown.last_mut())
+        && a > *last
+    {
+        *last = a;
+    }
+    shown
+}
+
+fn view_tab_row<'a>(app: &'a App, tabs: &[(&'a str, bool, Message)], shown: &[usize], add_view_url: &str) -> Element<'a, Message> {
+    let pal = app.pal;
+    let ko = app.lang == crate::i18n::Lang::Ko;
     let mut r = row![].spacing(4).align_y(Alignment::Center);
-    for (label, target) in tabs {
-        let (active, msg) = match target {
-            TabTarget::Mode(m) => (m == current, Message::SetMode(m)),
-            TabTarget::Browser(url) => (false, Message::OpenUrl(url)),
-        };
+    for &i in shown {
+        let (label, active, msg) = &tabs[i];
+        let active = *active;
         r = r.push(
-            button(t(label, (14.0, 20.0), if active { pal.selected_text } else { pal.text_weak }, theme::medium()))
-                .on_press(msg)
+            button(t(*label, (14.0, 20.0), if active { pal.selected_text } else { pal.text_weak }, theme::medium()))
+                .on_press(msg.clone())
                 .height(Length::Fixed(28.0))
                 .padding([4, 8])
                 .style(move |_, status| button::Style {
@@ -52,10 +79,34 @@ fn view_tabs<'a>(app: &'a App, tabs: Vec<(&'a str, TabTarget)>) -> Element<'a, M
                 }),
         );
     }
-    let ko = app.lang == crate::i18n::Lang::Ko;
+    let hidden: Vec<usize> = (0..tabs.len()).filter(|i| !shown.contains(i)).collect();
+    if !hidden.is_empty() {
+        use crate::viewopts::Menu;
+        let open = app.view_menu == Some(Menu::MoreTabs);
+        let label = if ko { format!("{}개 더", hidden.len()) } else { format!("{} more", hidden.len()) };
+        let more = button(row![t(label, (14.0, 20.0), pal.text_weak, theme::medium()), Icon::ChevronDown.view(12.0, pal.icon)].spacing(4).align_y(Alignment::Center))
+            .on_press(Message::ViewMenu(if open { None } else { Some(Menu::MoreTabs) }))
+            .height(Length::Fixed(28.0))
+            .padding([4, 8])
+            .style(widgets::ghost_style(pal, 6.0, pal.text_weak));
+        let menu = open.then(|| {
+            let items = hidden.iter().map(|&i| {
+                let (label, _, msg) = &tabs[i];
+                button(container(t(*label, ty::BODY, pal.text, theme::regular())).center_y(Length::Fill))
+                    .on_press(msg.clone())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(32.0))
+                    .padding([0, 10])
+                    .style(widgets::ghost_style(pal, 6.0, pal.text))
+                    .into()
+            });
+            container(column(items).padding(4)).width(Length::Fixed(180.0)).style(widgets::menu_style(pal)).into()
+        });
+        r = r.push(crate::popover::popover(more, menu, Message::ViewMenu(None)));
+    }
     r = r.push(widgets::tip_top(
         pal,
-        widgets::icon_button(pal, Icon::Plus, 16.0, 28.0, Message::OpenUrl(add_view_url)),
+        widgets::icon_button(pal, Icon::Plus, 16.0, 28.0, Message::OpenUrl(add_view_url.to_string())),
         if ko { "탭 추가" } else { "Add tab" },
     ));
     r.into()
@@ -168,27 +219,58 @@ fn my_tasks_menu<'a>(app: &'a App, url: String) -> Element<'a, Message> {
 }
 
 fn small_button<'a>(app: &'a App, icon: Icon, label: &'a str, msg: Message) -> Element<'a, Message> {
-    let pal = app.pal;
-    button(row![icon.view(12.0, pal.text), t(label, ty::SMALL, pal.text, theme::medium())].spacing(4).align_y(Alignment::Center).height(Length::Fill))
-        .on_press(msg)
-        .height(Length::Fixed(28.0))
-        .padding([0, 8])
-        .style(widgets::secondary_style(pal))
-        .into()
+    header_button(app, icon, label, msg, false, true)
 }
 
-fn primary_small_button<'a>(app: &'a App, icon: Icon, label: &'a str, msg: Message) -> Element<'a, Message> {
+/// 높이 28 머리글 버튼. `labeled` 가 아니면 아이콘만 있는 정사각형(이름은 부르는 쪽이 툴팁으로 단다).
+fn header_button<'a>(app: &'a App, icon: Icon, label: &'a str, msg: Message, primary: bool, labeled: bool) -> Element<'a, Message> {
     let pal = app.pal;
-    button(row![icon.view(12.0, Color::WHITE), t(label, ty::SMALL, Color::WHITE, theme::medium())].spacing(4).align_y(Alignment::Center).height(Length::Fill))
-        .on_press(msg)
-        .height(Length::Fixed(28.0))
-        .padding([0, 10])
-        .style(widgets::primary_style(pal))
-        .into()
+    let fg = if primary { Color::WHITE } else { pal.text };
+    let b = if labeled {
+        button(row![icon.view(12.0, fg), t(label, ty::SMALL, fg, theme::medium())].spacing(4).align_y(Alignment::Center).height(Length::Fill)).padding([0, if primary { 10 } else { 8 }])
+    } else {
+        button(container(icon.view(12.0, fg)).center(Length::Fill)).padding(0).width(Length::Fixed(28.0))
+    };
+    let b = b.on_press(msg).height(Length::Fixed(28.0));
+    if primary { b.style(widgets::primary_style(pal)).into() } else { b.style(widgets::secondary_style(pal)).into() }
 }
 
-/// 웹 실측: 프로젝트는 팀 브레드크럼 + 멤버 아바타 스택 + 파란 Share + Customize
-fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs: Option<Element<'a, Message>>, link: Option<String>, project: Option<&'a str>) -> Element<'a, Message> {
+/// 제목 줄을 얼마나 줄여 그릴지. 폭이 줄면 `HEADER_STEPS` 차례로 넘어간다.
+#[derive(Debug, Clone, Copy)]
+struct HeaderStep {
+    /// 제목 글자 예산(라틴 글자 수, `widgets::ellipsize`)
+    title: usize,
+    customize: bool,
+    status: bool,
+    share: bool,
+    /// 보일 멤버 아바타 수(0 이면 묶음째 숨긴다 — 같은 창을 Share 가 연다)
+    avatars: usize,
+    spacing: f32,
+}
+
+/// 아주 긴 제목부터 자르고, 덜 쓰는 글자(Customize → 상태 → Share)와 아바타를 접은 뒤 제목을 더 줄인다.
+const HEADER_STEPS: [HeaderStep; 12] = {
+    const fn h(title: usize, customize: bool, status: bool, share: bool, avatars: usize, spacing: f32) -> HeaderStep {
+        HeaderStep { title, customize, status, share, avatars, spacing }
+    }
+    [
+        h(usize::MAX / 10, true, true, true, 4, 12.0),
+        h(60, true, true, true, 4, 12.0),
+        h(40, true, true, true, 4, 12.0),
+        h(40, false, true, true, 4, 12.0),
+        h(40, false, false, true, 4, 12.0),
+        h(40, false, false, false, 4, 12.0),
+        h(40, false, false, false, 1, 8.0),
+        h(26, false, false, false, 1, 8.0),
+        h(16, false, false, false, 1, 8.0),
+        h(16, false, false, false, 0, 8.0),
+        h(7, false, false, false, 0, 4.0),
+        h(4, false, false, false, 0, 4.0),
+    ]
+};
+
+/// 제목 줄 하나(`step` 만큼 줄여서). 폭에 맞는 것을 고르는 일은 `page_header` 의 `fit` 이 한다.
+fn title_row<'a>(app: &'a App, icon: Element<'a, Message>, title: &str, link: Option<String>, project: Option<&'a str>, step: HeaderStep) -> Element<'a, Message> {
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
     let open = app.header_menu.is_some();
@@ -203,14 +285,16 @@ fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs
         (_, Some(url)) => crate::popover::popover(caret_anchor, open.then(|| my_tasks_menu(app, url)), Message::HeaderMenu(false)).into(),
         _ => Icon::ChevronDown.view(16.0, pal.icon).into(),
     };
-    let mut title_row = row![icon, t(title.clone(), ty::H5, pal.text, theme::medium()), caret]
-        .spacing(12)
+    let name = t(ellipsize(title, step.title), ty::H5, pal.text, theme::medium());
+    let name = widgets::tip_if_truncated(pal, name, title, step.title, iced::widget::tooltip::Position::Bottom);
+    let mut title_row = row![icon, name, caret]
+        .spacing(step.spacing)
         .align_y(Alignment::Center)
         .height(Length::Fixed(28.0));
     if let (Some(gid0), Some(url)) = (project, link.clone()) {
         let fav = app.sidebar.favorites.iter().any(|p| p.gid == gid0);
         let local = app.local.is_starred(gid0);
-        let pref = app.projects.get(gid0).map(|p| crate::ipc::ProjectRef { gid: p.gid.clone(), name: p.name.clone(), color: p.color.clone(), icon: p.icon.clone() }).unwrap_or_else(|| crate::ipc::ProjectRef { gid: gid0.to_string(), name: title.clone(), ..Default::default() });
+        let pref = app.projects.get(gid0).map(|p| crate::ipc::ProjectRef { gid: p.gid.clone(), name: p.name.clone(), color: p.color.clone(), icon: p.icon.clone() }).unwrap_or_else(|| crate::ipc::ProjectRef { gid: gid0.to_string(), name: title.to_string(), ..Default::default() });
         let star_msg = if fav { Message::OpenUrl(url) } else { Message::ToggleLocalStar(pref) };
         let star_btn = button(container(Icon::PStar.view(14.0, if fav || local { pal.warning_text } else { pal.icon })).center(Length::Fill))
             .on_press(star_msg)
@@ -234,12 +318,16 @@ fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs
             Some(st) => (crate::dialogs::status_color(app, &st.status_type), crate::dialogs::status_label(app, &st.status_type)),
             None => (pal.text_weak, if ko { "상태 설정" } else { "Set status" }),
         };
-        title_row = title_row.push(
-            button(row![container(space()).width(Length::Fixed(8.0)).height(Length::Fixed(8.0)).style(move |_| container::Style { background: Some(Background::Color(dot)), border: Border { radius: 4.0.into(), ..Border::default() }, ..Default::default() }), t(label, ty::SMALL, if status.is_some() { pal.text } else { pal.text_weak }, theme::regular())].spacing(6).align_y(Alignment::Center))
-                .on_press(Message::OpenDialog(crate::dialogs::Kind::Status, gid0.to_string()))
-                .padding([2, 8])
-                .style(widgets::ghost_style(pal, 6.0, pal.text_weak)),
-        );
+        let dot = container(space()).width(Length::Fixed(8.0)).height(Length::Fixed(8.0)).style(move |_| container::Style { background: Some(Background::Color(dot)), border: Border { radius: 4.0.into(), ..Border::default() }, ..Default::default() });
+        let mut face = row![dot].spacing(6).align_y(Alignment::Center).height(Length::Fixed(18.0));
+        if step.status {
+            face = face.push(t(label, ty::SMALL, if status.is_some() { pal.text } else { pal.text_weak }, theme::regular()));
+        }
+        let status_btn = button(face)
+            .on_press(Message::OpenDialog(crate::dialogs::Kind::Status, gid0.to_string()))
+            .padding([2, 8])
+            .style(widgets::ghost_style(pal, 6.0, pal.text_weak));
+        title_row = title_row.push(if step.status { status_btn.into() } else { widgets::tip_bottom(pal, status_btn, label) });
     }
     if let Some(url) = link {
         title_row = title_row.push(space::horizontal());
@@ -247,14 +335,15 @@ fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs
         if let Some(gid0) = project
             && let Some(p) = app.projects.get(gid0)
             && !p.members.is_empty()
+            && step.avatars > 0
         {
             let mut av = row![].spacing(-5.0).align_y(Alignment::Center);
-            for m in p.members.iter().take(4) {
+            for m in p.members.iter().take(step.avatars) {
                 av = av.push(app.avatar(&m.gid, &m.name, m.photo.as_deref(), 24.0));
             }
-            if p.members.len() > 4 {
+            if p.members.len() > step.avatars {
                 av = av.push(
-                    container(t(format!("+{}", p.members.len() - 4), (10.0, 14.0), pal.text_weak, theme::medium()))
+                    container(t(format!("+{}", p.members.len() - step.avatars), (10.0, 14.0), pal.text_weak, theme::medium()))
                         .center(Length::Fixed(24.0))
                         .style(move |_| container::Style {
                             background: Some(Background::Color(pal.bg_medium)),
@@ -270,23 +359,34 @@ fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs
                     .style(row_style(Color::TRANSPARENT, None)),
             );
         }
-        match project {
-            Some(g) => title_row = title_row.push(primary_small_button(app, Icon::Share, app.s.share, Message::OpenDialog(crate::dialogs::Kind::Members, g.to_string()))),
-            None => title_row = title_row.push(widgets::tip_bottom(
+        let (share_msg, customize_msg) = match project {
+            Some(g) => (Message::OpenDialog(crate::dialogs::Kind::Members, g.to_string()), Message::OpenDialog(crate::dialogs::Kind::Customize, g.to_string())),
+            None => (Message::OpenUrl(url.clone()), Message::OpenUrl(url)),
+        };
+        let share = header_button(app, Icon::Share, app.s.share, share_msg, project.is_some(), step.share);
+        title_row = title_row.push(match project {
+            Some(_) if step.share => share,
+            Some(_) => widgets::tip_bottom(pal, share, app.s.share),
+            None => widgets::tip_bottom(
                 pal,
-                small_button(app, Icon::Share, app.s.share, Message::OpenUrl(url.clone())),
+                share,
                 if ko {
                     "팀원과 이 공간을 공유하여 함께 업무를 정리할 수 있습니다."
                 } else {
                     "Share this space with teammates to let them organize your work."
                 },
-            )),
-        }
-        match project {
-            Some(g) => title_row = title_row.push(small_button(app, Icon::Customize, app.s.customize, Message::OpenDialog(crate::dialogs::Kind::Customize, g.to_string()))),
-            None => title_row = title_row.push(small_button(app, Icon::Customize, app.s.customize, Message::OpenUrl(url))),
-        }
+            ),
+        });
+        let customize = header_button(app, Icon::Customize, app.s.customize, customize_msg, false, step.customize);
+        title_row = title_row.push(if step.customize { customize } else { widgets::tip_bottom(pal, customize, app.s.customize) });
     }
+    title_row.into()
+}
+
+/// 웹 실측: 프로젝트는 팀 브레드크럼 + 멤버 아바타 스택 + 파란 Share + Customize
+fn page_header<'a>(app: &'a App, icon: impl Fn() -> Element<'a, Message>, title: String, tabs: Option<Element<'a, Message>>, link: Option<String>, project: Option<&'a str>) -> Element<'a, Message> {
+    let pal = app.pal;
+    let title_row = crate::fit::fit(HEADER_STEPS.iter().map(|&step| title_row(app, icon(), &title, link.clone(), project, step)).collect());
 
     let mut col = column![].spacing(6).padding(Padding { top: 10.0, left: 24.0, right: 24.0, bottom: 6.0 });
     // 프로젝트 팀 브레드크럼(웹 실측: 제목 위 작은 팀 이름, 클릭 시 인앱 팀 페이지로 이동, 툴팁 없음)
@@ -312,7 +412,13 @@ fn page_header<'a>(app: &'a App, icon: Element<'a, Message>, title: String, tabs
     column![col, widgets::divider(pal.border)].into()
 }
 
+/// 목록 툴바. 좁아지면 Filter·Sort·Group → Options → 작업 추가 순서로 글자를 접고 아이콘만 남긴다.
 fn toolbar<'a>(app: &'a App, project_gid: Option<&'a str>) -> Element<'a, Message> {
+    let steps = [(true, true, true), (false, true, true), (false, false, true), (false, false, false)];
+    crate::fit::fit(steps.into_iter().map(|(tools, options, add)| toolbar_row(app, project_gid, tools, options, add)).collect()).into()
+}
+
+fn toolbar_row<'a>(app: &'a App, project_gid: Option<&'a str>, tools_label: bool, options_label: bool, add_text: bool) -> Element<'a, Message> {
     let pal = app.pal;
     let s = app.s;
     let ko = app.lang == crate::i18n::Lang::Ko;
@@ -323,6 +429,13 @@ fn toolbar<'a>(app: &'a App, project_gid: Option<&'a str>) -> Element<'a, Messag
     };
     // 웹: 내 작업은 파란 분할 버튼, 프로젝트 목록/보드는 흰 테두리 분할 버튼
     let add_open = app.view_menu == Some(crate::viewopts::Menu::AddTask);
+    let add_face = |fg: Color| {
+        let mut face = row![Icon::Plus.view(12.0, fg)].spacing(4).align_y(Alignment::Center).height(Length::Fill);
+        if add_text {
+            face = face.push(t(add_label.clone(), ty::SMALL, fg, theme::medium()));
+        }
+        face
+    };
     let add: Element<Message> = if is_project {
         let drop_btn = button(container(Icon::ChevronDown.view(12.0, pal.icon)).center(Length::Fill))
             .on_press(Message::ViewMenu(if add_open { None } else { Some(crate::viewopts::Menu::AddTask) }))
@@ -340,7 +453,7 @@ fn toolbar<'a>(app: &'a App, project_gid: Option<&'a str>) -> Element<'a, Messag
             widgets::tip_top(pal, drop_btn, if ko { "더보기" } else { "More actions" })
         };
         row![
-            button(row![Icon::Plus.view(12.0, pal.text), t(add_label, ty::SMALL, pal.text, theme::medium())].spacing(4).align_y(Alignment::Center).height(Length::Fill))
+            button(add_face(pal.text))
                 .on_press(Message::Create)
                 .height(Length::Fixed(28.0))
                 .padding([0, 8])
@@ -369,7 +482,7 @@ fn toolbar<'a>(app: &'a App, project_gid: Option<&'a str>) -> Element<'a, Messag
             widgets::tip_top(pal, drop_btn, if ko { "더보기" } else { "More actions" })
         };
         row![
-            button(row![Icon::Plus.view(12.0, Color::WHITE), t(add_label, ty::SMALL, Color::WHITE, theme::medium())].spacing(4).align_y(Alignment::Center).height(Length::Fill))
+            button(add_face(Color::WHITE))
                 .on_press(Message::Create)
                 .height(Length::Fixed(28.0))
                 .padding([0, 8])
@@ -389,9 +502,9 @@ fn toolbar<'a>(app: &'a App, project_gid: Option<&'a str>) -> Element<'a, Messag
     row![
         add,
         space::horizontal(),
-        crate::toolbar::tools(app),
+        crate::toolbar::tools(app, !tools_label),
         container(widgets::vline(pal.border_strong, 16.0)).padding([0, 4]),
-        crate::toolbar::options(app),
+        crate::toolbar::options(app, !options_label),
         widgets::tip_top(
             pal,
             widgets::icon_button(pal, Icon::Search, 14.0, 28.0, Message::Find),
@@ -425,7 +538,7 @@ fn error_note<'a>(app: &'a App, err: &'a str, retry: Message) -> Element<'a, Mes
 pub fn my_tasks(app: &App) -> Element<'_, Message> {
     let s = app.s;
     let me = app.me.as_ref();
-    let icon = match me {
+    let icon = || match me {
         Some(m) => app.avatar(&m.gid, &m.name, m.photo.as_deref(), 28.0),
         None => app.empty_avatar(28.0),
     };
@@ -651,7 +764,7 @@ pub fn project<'a>(app: &'a App, gid: &'a str, name: &'a str) -> Element<'a, Mes
     let color = data.and_then(|d| d.color.as_deref());
     let base = format!("https://app.asana.com/0/{gid}");
     let icon_name = data.and_then(|d| d.icon.as_deref());
-    let icon = crate::shell::project_icon(color, icon_name, 28.0, 16.0, 6.0);
+    let icon = || crate::shell::project_icon(color, icon_name, 28.0, 16.0, 6.0);
     let tabs = view_tabs(
         app,
         vec![
@@ -2041,28 +2154,30 @@ pub fn search<'a>(app: &'a App, title: &'a str, query: &'a str, created_by_me: b
     let pal = app.pal;
     let ko = app.lang == crate::i18n::Lang::Ko;
     let web_url = crate::search::web_url(query, created_by_me);
-    let count_badge: Element<Message> = match &app.search_page_tasks {
-        Some(l) => t(
-            if ko { format!("{}건", l.tasks.len()) } else { format!("{} {}", l.tasks.len(), crate::i18n::en_plural(l.tasks.len(), "result", "results")) },
-            ty::SMALL,
-            pal.text_weak,
-            theme::regular(),
-        )
-        .into(),
-        None => space().width(0).into(),
+    let count = match &app.search_page_tasks {
+        Some(l) if ko => format!("{}건", l.tasks.len()),
+        Some(l) => format!("{} {}", l.tasks.len(), crate::i18n::en_plural(l.tasks.len(), "result", "results")),
+        None => String::new(),
     };
-    let head = column![
+    let open_label = if ko { "브라우저에서 열기" } else { "Open in browser" };
+    let head_row = |(chars, labeled): (usize, bool)| -> Element<'a, Message> {
+        let open = header_button(app, Icon::Open, open_label, Message::OpenUrl(web_url.clone()), false, labeled);
+        let name = t(ellipsize(title, chars), ty::H5, pal.text, theme::medium());
         row![
             Icon::Search.view(20.0, pal.icon),
-            t(title, ty::H5, pal.text, theme::medium()),
-            count_badge,
+            widgets::tip_if_truncated(pal, name, title, chars, iced::widget::tooltip::Position::Bottom),
+            t(count.clone(), ty::SMALL, pal.text_weak, theme::regular()),
             space::horizontal(),
             widgets::icon_button(pal, Icon::Refresh, 14.0, 28.0, Message::Refresh),
-            small_button(app, Icon::Open, if ko { "브라우저에서 열기" } else { "Open in browser" }, Message::OpenUrl(web_url.clone())),
+            if labeled { open } else { widgets::tip_bottom(pal, open, open_label) },
         ]
         .spacing(10)
         .align_y(Alignment::Center)
-        .padding(Padding { top: 14.0, bottom: 12.0, left: 24.0, right: 24.0 }),
+        .padding(Padding { top: 14.0, bottom: 12.0, left: 24.0, right: 24.0 })
+        .into()
+    };
+    let head = column![
+        crate::fit::fit([(60, true), (40, true), (40, false), (24, false), (10, false)].into_iter().map(head_row).collect()),
         widgets::divider(pal.border),
     ];
 
@@ -2090,16 +2205,19 @@ pub fn search<'a>(app: &'a App, title: &'a str, query: &'a str, created_by_me: b
             .center(Length::Fill)
             .into(),
             Some(l) => {
-                let bar = row![
-                    space::horizontal(),
-                    crate::toolbar::tools(app),
-                    container(widgets::vline(pal.border_strong, 16.0)).padding([0, 4]),
-                    crate::toolbar::options(app),
-                ]
-                .spacing(4)
-                .padding(Padding { top: 10.0, bottom: 10.0, left: 24.0, right: 24.0 })
-                .align_y(Alignment::Center);
-                column![bar, list::view(app, l, Kind::Search)].into()
+                let bar = |compact: bool| {
+                    row![
+                        space::horizontal(),
+                        crate::toolbar::tools(app, compact),
+                        container(widgets::vline(pal.border_strong, 16.0)).padding([0, 4]),
+                        crate::toolbar::options(app, compact),
+                    ]
+                    .spacing(4)
+                    .padding(Padding { top: 10.0, bottom: 10.0, left: 24.0, right: 24.0 })
+                    .align_y(Alignment::Center)
+                    .into()
+                };
+                column![crate::fit::fit(vec![bar(false), bar(true)]), list::view(app, l, Kind::Search)].into()
             }
         }
     };
@@ -3057,3 +3175,30 @@ pub fn profile<'a>(app: &'a App, gid: &'a str, fallback_name: &'a str) -> Elemen
     column![head, body].into()
 }
 
+
+#[cfg(test)]
+mod narrow_tests {
+    use super::*;
+
+    /// 끌어서 줄일 수 있는 가장 좁은 목록에서도 마지막 단계는 눌리지 않고 들어간다(아이콘 버튼까지).
+    #[test]
+    fn last_steps_fit_the_narrowest_list() {
+        use crate::viewopts::{Change, Completion, GroupKey, SortKey};
+        let room = crate::shell::LIST_MIN - 48.0;
+        for title in ["가나다라마바사아", "WWWWWWWWWWWW"] {
+            let (mut app, _) = App::new();
+            let members = (0..10).map(|i| crate::ipc::UserRef { gid: format!("u{i}"), name: format!("User {i}"), photo: None }).collect();
+            app.projects.insert("p9".into(), crate::ipc::TaskList { gid: "p9".into(), name: title.into(), members, ..Default::default() });
+            let _ = app.update(Message::Navigate(Page::Project { gid: "p9".into(), name: title.into() }));
+            for c in [Change::Completion(Completion::Completed), Change::Sort(Some(SortKey::DueDate)), Change::Group(GroupKey::Assignee)] {
+                let _ = app.update(Message::ViewSet(c));
+            }
+            let icon = crate::shell::project_icon(None, None, 28.0, 16.0, 6.0);
+            let header = title_row(&app, icon, title, Some("https://app.asana.com/0/p9".into()), Some("p9"), HEADER_STEPS[HEADER_STEPS.len() - 1]);
+            let w = crate::fit::natural_width(header);
+            assert!(w <= room, "제목 줄 {w} > {room} ({title})");
+            let w = crate::fit::natural_width(toolbar_row(&app, Some("p9"), false, false, false));
+            assert!(w <= room + 48.0, "툴바 {w}");
+        }
+    }
+}

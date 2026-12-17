@@ -4521,3 +4521,81 @@ fn name_budget_leaves_room_for_counts_and_assignee_at_min_width() {
     assert!(126.0 + sub as f32 * 7.5 + 24.0 + 12.0 <= w + 24.0, "subtask name {sub} chars overflow");
     assert_eq!(list::subtask_name_chars(600.0), 60);
 }
+
+/// 작업 패널 경계를 끌어 목록이 좁아져도 머리글·탭·툴바 글자가 눌려 잘리지 않는다(들어갈 때만 글자, 아니면 아이콘·메뉴).
+#[test]
+fn narrow_header_never_clips_labels() {
+    use crate::ipc::UserRef;
+    use crate::viewopts::{Change, Completion, GroupKey, SortKey};
+    let long = "엄청나게 긴 이름을 가진 한국어 프로젝트 제목입니다 그래도 잘리면 안 됩니다";
+    for lang in [crate::i18n::Lang::En, crate::i18n::Lang::Ko] {
+        for (title, filtered) in [("Alpha", false), (long, true)] {
+            let mut app = fixture();
+            app.lang = lang;
+            app.s = crate::i18n::strings(lang);
+            let members = (0..10).map(|i| UserRef { gid: format!("u{i}"), name: format!("User {i}"), photo: None }).collect();
+            app.projects.insert("p9".into(), TaskList { gid: "p9".into(), name: title.into(), members, ..Default::default() });
+            let _ = app.update(Message::Navigate(Page::Project { gid: "p9".into(), name: title.into() }));
+            let _ = app.update(Message::SetMode(crate::ListMode::Dashboard));
+            if filtered {
+                for c in [Change::Completion(Completion::Completed), Change::Sort(Some(SortKey::DueDate)), Change::Group(GroupKey::Assignee)] {
+                    let _ = app.update(Message::ViewSet(c));
+                }
+            }
+            let ko = lang == crate::i18n::Lang::Ko;
+            let s = app.s;
+            let mut labels: Vec<&str> = vec![s.share, s.customize, s.options, s.add_task, s.overview, s.dashboard, s.messages, s.knowledge, if ko { "상태 설정" } else { "Set status" }];
+            if filtered {
+                labels.extend(if ko { ["필터: 1", "정렬: 1", "그룹: 1"] } else { ["Filters: 1", "Sorts: 1", "Groups: 1"] });
+            } else {
+                labels.extend([s.filter, s.sort, s.group]);
+            }
+            let side = shell::PANEL_W + 1.0;
+            let measure = |app: &App, list_w: f32| -> Vec<Option<iced::Rectangle>> {
+                let mut ui = Simulator::with_size(iced::Settings::default(), (side + list_w, 1000.0), shell::view(app));
+                // 사이드바에도 같은 글자가 있을 수 있어 본문 쪽만 본다
+                labels.iter().map(|l| ui.find(*l).ok().map(|t| t.bounds()).filter(|b| b.x > side)).collect()
+            };
+            app.width = side + 2400.0;
+            let wide = measure(&app, 2400.0);
+            assert!(wide.iter().all(Option::is_some), "넓으면 다 보인다: {wide:?}");
+            let mut list_w = shell::LIST_MIN;
+            while list_w <= 1300.0 {
+                app.width = side + list_w;
+                let got = measure(&app, list_w);
+                for ((label, w), g) in labels.iter().zip(&wide).zip(&got) {
+                    if let (Some(w), Some(g)) = (w, g) {
+                        assert!(g.width >= w.width - 0.5, "{label} 잘림: {} < {} (목록 폭 {list_w})", g.width, w.width);
+                        assert!(g.x + g.width <= side + list_w, "{label} 밖으로 나감(목록 폭 {list_w})");
+                    }
+                }
+                assert!(got[5].is_some(), "지금 보는 탭은 늘 보인다(목록 폭 {list_w})");
+                list_w += 20.0;
+            }
+        }
+    }
+}
+
+#[test]
+fn hidden_view_tabs_open_from_more_menu() {
+    let mut app = fixture();
+    app.projects.insert("p9".into(), TaskList { gid: "p9".into(), name: "Alpha".into(), ..Default::default() });
+    let _ = app.update(Message::Navigate(Page::Project { gid: "p9".into(), name: "Alpha".into() }));
+    app.width = shell::PANEL_W + 1.0 + shell::LIST_MIN;
+    let press = |app: &App, label: &str| -> Vec<Message> {
+        let mut ui = Simulator::with_size(iced::Settings::default(), (app.width, 1000.0), shell::view(app));
+        ui.click(label).unwrap_or_else(|_| panic!("{label} not clickable"));
+        ui.into_messages().collect()
+    };
+    let more = {
+        let mut ui = Simulator::with_size(iced::Settings::default(), (app.width, 1000.0), shell::view(&app));
+        assert!(ui.find("Dashboard").is_err(), "좁으면 뒤쪽 탭은 숨는다");
+        (1..8).map(|n| format!("{n} more")).find(|l| ui.find(l.as_str()).is_ok()).expect("more tab")
+    };
+    let msgs = press(&app, &more);
+    apply(&mut app, msgs);
+    let msgs = press(&app, "Dashboard");
+    apply(&mut app, msgs);
+    assert_eq!(app.tab().mode, crate::ListMode::Dashboard);
+    assert!(app.view_menu.is_none(), "고르면 메뉴가 닫힌다");
+}

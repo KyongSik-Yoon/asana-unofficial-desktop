@@ -14,6 +14,7 @@
 //!   트레이 "창 열기"로 다시 연다, 를 세 번 되풀이하고 끈다(쓴다 — 데모·테스트 작업만). 창이 없는 단계는 캡처가 없다.
 //!   다시 여는 창은 지금 보고 있는 작업 공간에 뜨므로 사용자 화면이 아닌 곳에서 돌린다: `sh scripts/verify/nested.sh <명령>`.
 //! - ASANA_UI_SCENARIO=proj ASANA_UI_PROJECT=<gid>: 프로젝트 목록·보드·열 메뉴·카드 hover·제목 메뉴 캡처(서버에 쓰지 않음).
+//! - ASANA_UI_SCENARIO=narrow ASANA_UI_PROJECT=<gid> ASANA_UI_WATCH_TASK=<gid>: 작업 패널을 넓혀 가며 좁아진 목록의 머리글·탭·툴바 캡처(서버에 쓰지 않음).
 //! - ASANA_UI_SCENARIO=live [ASANA_UI_LIVE_TEXT=<"\n" 로 줄 나눈 글>]: 첫 작업 댓글 칸에 표시 문법을 입력만 해 실시간 서식 캡처(보내지 않음).
 //!   ASANA_UI_WATCH_TASK=<gid> 를 주면 그 작업을 열고 설명 편집기에도 같은 글을 넣어 찍은 뒤 지워 저장한다(실제 계정에 쓴다 — 테스트 작업만).
 //! - ASANA_UI_SHOT_CMD=<cmd>: 캡처를 iced 대신 외부 명령으로(인자: 단계 이름, 환경: ASANA_UI_PID=이 프로세스). text_editor 내용까지 찍으려면 grim 사용
@@ -34,6 +35,8 @@ pub const HIDE_STEPS: &[&str] = &["p0-open", "h1-edit-close", "h2-hidden", "h3-r
 pub const INBOX_STEPS: &[&str] = &["i0-inbox", "i1-filter", "i2-compact"];
 pub const RICH_STEPS: &[&str] = &["r0-open", "r1-edited", "r2-reload"];
 pub const PROJ_STEPS: &[&str] = &["j0-list", "j1-board", "j2-column-menu", "j3-card-hover", "j4-header-menu", "j5-timeline"];
+/// 이름 끝의 숫자 = 목록에 남길 폭
+pub const NARROW_STEPS: &[&str] = &["n0-open", "n1-project-900", "n2-project-700", "n3-project-560", "n4-project-440", "n5-project-320", "n6-project-320-tabs", "n7-my-tasks-560", "n8-my-tasks-320"];
 pub const SHELL_STEPS: &[&str] = &["s0-home", "s1-create", "s2-work-plus", "s3-profile", "s4-project-menu"];
 pub const LIVE_STEPS: &[&str] = &["l0-open", "l1-typed", "l2-notes", "l3-notes-cleared"];
 pub const VIEWS_STEPS: &[&str] = &["c0-my-tasks", "c1-calendar", "c1b-calendar-pane", "c1c-calendar-month-pane", "c1d-calendar-month", "c2-dashboard"];
@@ -59,6 +62,7 @@ pub fn steps() -> &'static [&'static str] {
         Ok("inbox") => INBOX_STEPS,
         Ok("rich") => RICH_STEPS,
         Ok("proj") => PROJ_STEPS,
+        Ok("narrow") => NARROW_STEPS,
         Ok("shell") => SHELL_STEPS,
         Ok("views") => VIEWS_STEPS,
         Ok("hover") => HOVER_STEPS,
@@ -177,6 +181,21 @@ pub fn run_step(app: &mut crate::App, i: usize) -> iced::Task<crate::Message> {
                 (Ok(p), Ok(g)) => Task::batch([app.navigate(Page::Project { gid: p, name: String::new() }), app.update(Message::OpenTask(g))]),
                 _ => Task::none(),
             }
+        }
+        "n0-open" => match std::env::var("ASANA_UI_PROJECT") {
+            Ok(g) => app.navigate(Page::Project { gid: g, name: String::new() }),
+            Err(_) => Task::none(),
+        },
+        "n6-project-320-tabs" => app.update(Message::ViewMenu(Some(viewopts::Menu::MoreTabs))),
+        s if s.starts_with("n") && s.rsplit('-').next().is_some_and(|w| w.parse::<f32>().is_ok()) => {
+            let list_w: f32 = s.rsplit('-').next().and_then(|w| w.parse().ok()).unwrap_or(crate::shell::LIST_MIN);
+            let nav = if s.contains("my-tasks") && app.tab().page != Page::MyTasks { app.navigate(Page::MyTasks) } else { Task::none() };
+            let open = match std::env::var("ASANA_UI_WATCH_TASK") {
+                Ok(g) => app.update(Message::OpenTask(g)),
+                Err(_) => Task::none(),
+            };
+            app.local.pane_w = Some(app.width - crate::shell::panel_w(app) - 2.0 - list_w);
+            Task::batch([nav, open])
         }
         "c0-my-tasks" => app.navigate(Page::MyTasks),
         "c1-calendar" => app.update(Message::SetMode(ListMode::Calendar)),
