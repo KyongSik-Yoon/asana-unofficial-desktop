@@ -779,6 +779,7 @@ pub struct App {
     pub inbox_more_error: Option<String>,
     pub inbox_refreshing_for_more: bool,
     pub inbox_more_recovered: bool,
+    pub list_scroll_x: f32,
     pub settings_open: bool,
     pub shortcuts_open: bool,
     pub my_tasks_all_completed: bool,
@@ -830,6 +831,8 @@ pub enum Message {
     ProjectLoaded(String, Result<ipc::TaskList, String>),
     InboxLoaded(Result<ipc::InboxPage, String>),
     InboxScrolled(iced::widget::scrollable::Viewport),
+    ListBodyScrolled(iced::widget::scrollable::Viewport),
+    ListHeadScrolled(iced::widget::scrollable::Viewport),
     InboxLoadMore,
     InboxMoreLoaded(Result<ipc::InboxPage, String>),
     InboxToggleBundle(String),
@@ -1415,6 +1418,7 @@ impl App {
             inbox_more_error: None,
             inbox_refreshing_for_more: false,
             inbox_more_recovered: false,
+            list_scroll_x: 0.0,
             settings_open: false,
             shortcuts_open: false,
             my_tasks_all_completed: false,
@@ -2595,7 +2599,22 @@ impl App {
         tab.pane = None;
         self.draft = None;
         self.highlighted_comment = None;
-        Task::batch([flush, self.load_page()])
+        let reset_x = if self.list_scroll_x != 0.0 {
+            self.list_scroll_x = 0.0;
+            Task::batch([
+                iced::widget::operation::scroll_to(
+                    list::LIST_HEAD_SCROLL_ID,
+                    iced::widget::scrollable::AbsoluteOffset { x: Some(0.0), y: None },
+                ),
+                iced::widget::operation::scroll_to(
+                    list::LIST_BODY_SCROLL_ID,
+                    iced::widget::scrollable::AbsoluteOffset { x: Some(0.0), y: None },
+                ),
+            ])
+        } else {
+            Task::none()
+        };
+        Task::batch([flush, reset_x, self.load_page()])
     }
 
     pub(crate) fn update(&mut self, msg: Message) -> Task<Message> {
@@ -2837,6 +2856,28 @@ impl App {
                     Task::none()
                 }
             },
+            Message::ListBodyScrolled(vp) => {
+                let x = vp.absolute_offset().x;
+                if (x - self.list_scroll_x).abs() > 0.5 {
+                    self.list_scroll_x = x;
+                    return iced::widget::operation::scroll_to(
+                        list::LIST_HEAD_SCROLL_ID,
+                        iced::widget::scrollable::AbsoluteOffset { x: Some(x), y: None },
+                    );
+                }
+                Task::none()
+            }
+            Message::ListHeadScrolled(vp) => {
+                let x = vp.absolute_offset().x;
+                if (x - self.list_scroll_x).abs() > 0.5 {
+                    self.list_scroll_x = x;
+                    return iced::widget::operation::scroll_to(
+                        list::LIST_BODY_SCROLL_ID,
+                        iced::widget::scrollable::AbsoluteOffset { x: Some(x), y: None },
+                    );
+                }
+                Task::none()
+            }
             Message::InboxScrolled(vp) => {
                 let remaining = vp.content_bounds().height - (vp.absolute_offset().y + vp.bounds().height);
                 if vp.content_bounds().height > vp.bounds().height
@@ -3044,7 +3085,22 @@ impl App {
                 self.story_edit = None;
                 self.story_reply = None;
                 self.highlighted_comment = None;
-                flush
+                let reset_x = if self.list_scroll_x != 0.0 {
+                    self.list_scroll_x = 0.0;
+                    Task::batch([
+                        iced::widget::operation::scroll_to(
+                            list::LIST_HEAD_SCROLL_ID,
+                            iced::widget::scrollable::AbsoluteOffset { x: Some(0.0), y: None },
+                        ),
+                        iced::widget::operation::scroll_to(
+                            list::LIST_BODY_SCROLL_ID,
+                            iced::widget::scrollable::AbsoluteOffset { x: Some(0.0), y: None },
+                        ),
+                    ])
+                } else {
+                    Task::none()
+                };
+                Task::batch([flush, reset_x])
             }
             Message::TogglePaneFullscreen => {
                 if self.tab().pane.is_some() {
@@ -6890,6 +6946,17 @@ impl App {
 
     fn after_tab_switch(&mut self) -> Task<Message> {
         self.pane_fullscreen = false;
+        self.list_scroll_x = 0.0;
+        let reset_x = Task::batch([
+            iced::widget::operation::scroll_to(
+                list::LIST_HEAD_SCROLL_ID,
+                iced::widget::scrollable::AbsoluteOffset { x: Some(0.0), y: None },
+            ),
+            iced::widget::operation::scroll_to(
+                list::LIST_BODY_SCROLL_ID,
+                iced::widget::scrollable::AbsoluteOffset { x: Some(0.0), y: None },
+            ),
+        ]);
         if let Some(gid) = self.tab().pane.clone()
             && let Some(d) = self.details.get(&gid).cloned()
         {
@@ -6898,7 +6965,7 @@ impl App {
         } else {
             self.draft = None;
         }
-        self.load_page()
+        Task::batch([reset_x, self.load_page()])
     }
 
     fn on_changed(&mut self, c: ipc::Changed) -> Task<Message> {

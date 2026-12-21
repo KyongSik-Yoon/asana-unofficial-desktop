@@ -1406,7 +1406,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         .into(),
         Some(dr) if dr.notes_rich && !dr.notes_editing => button(match app.rich.get(&format!("notes:{}", d.row.gid)) {
             Some(blocks) => crate::html::view_with_images(app, blocks, Some(&d.inline_images)),
-            None => t(d.notes.as_str(), ty::BODY_LOOSE, pal.text, theme::regular()).into(),
+            None => t(d.notes.as_str(), ty::BODY_LOOSE, pal.text, theme::regular()).wrapping(iced::widget::text::Wrapping::Word).into(),
         })
         .on_press(Message::EditNotes)
         .width(Length::Fill)
@@ -1838,7 +1838,7 @@ fn body<'a>(app: &'a App, d: &'a TaskDetail) -> Element<'a, Message> {
         .spacing(4)
         .padding(Padding { top: 16.0, left: 24.0, right: 24.0, bottom: 32.0 });
 
-    scrollable(content).id(PANE_SCROLL_ID).height(Length::Fill).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)).into()
+    scrollable(content).id(PANE_SCROLL_ID).width(Length::Fill).height(Length::Fill).direction(crate::shell::thin_scrollbar()).style(crate::shell::scroll_style(app.pal)).into()
 }
 
 /// 댓글 한 개(웹 실측): 이름 · 시간 (edited), 본문(인라인 이미지·표·알약 포함), 반응 알약.

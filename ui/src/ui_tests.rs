@@ -2266,14 +2266,22 @@ fn pane_picker_arrow_keys_do_not_move_task_list() {
     assert_eq!(app.pane_picker.as_ref().unwrap().selected, 1);
 }
 
-fn assert_scroll_preserved_on_pane_toggle(app: &mut App, anchor_label: &str, scroll_over_label: &str, task_gid: &str) {
+fn assert_scroll_preserved_on_pane_toggle_at(
+    app: &mut App,
+    width: f32,
+    height: f32,
+    anchor_label: &str,
+    scroll_over_label: &str,
+    task_gid: &str,
+    expect_horizontal_switch: bool,
+) {
     use iced_test::core::{Event, Font, Size, clipboard, mouse, renderer::Headless, widget};
     use iced_test::futures::futures::executor;
     use iced_test::renderer::Renderer;
     use iced_test::runtime::{UserInterface, user_interface};
     use iced_test::selector::Selector;
 
-    let size = Size::new(1920.0, 900.0);
+    let size = Size::new(width, height);
     app.width = size.width;
     let mut renderer = executor::block_on(Renderer::new(
         Font::with_name("Fira Sans"),
@@ -2291,6 +2299,12 @@ fn assert_scroll_preserved_on_pane_toggle(app: &mut App, anchor_label: &str, scr
             _ => panic!("selector not found: {label}"),
         }
     };
+
+    if expect_horizontal_switch {
+        let l = app.current_list().expect("list").clone();
+        let (_, _, scroll_w) = list::layout_probe(app, &l, list::Kind::Project);
+        assert!(scroll_w.is_none(), "expected no horizontal scroll before opening pane, got {scroll_w:?}");
+    }
 
     let mut ui = UserInterface::build(shell::view(app), size, user_interface::Cache::default(), &mut renderer);
     let y_before = find_box(&mut ui, &renderer, anchor_label).y;
@@ -2314,6 +2328,11 @@ fn assert_scroll_preserved_on_pane_toggle(app: &mut App, anchor_label: &str, scr
     // 닫혀 있던 우측 상세 패널을 열어도 좌측 목록 스크롤 위치가 최상단으로 초기화되지 않는다
     let cache = ui.into_cache();
     let _ = app.update(Message::OpenTask(task_gid.into()));
+    if expect_horizontal_switch {
+        let l = app.current_list().expect("list").clone();
+        let (_, _, scroll_w) = list::layout_probe(app, &l, list::Kind::Project);
+        assert!(scroll_w.is_some(), "expected horizontal scroll after opening pane");
+    }
     let mut ui = UserInterface::build(shell::view(app), size, cache, &mut renderer);
     let y_opened = find_box(&mut ui, &renderer, anchor_label).y;
     assert!((y_opened - y_scrolled).abs() < 1.0, "opening pane reset scroll: scrolled={y_scrolled}, opened={y_opened}");
@@ -2321,9 +2340,18 @@ fn assert_scroll_preserved_on_pane_toggle(app: &mut App, anchor_label: &str, scr
     // 우측 상세 패널을 다시 닫아도 스크롤 위치가 유지된다
     let cache = ui.into_cache();
     let _ = app.update(Message::ClosePane);
+    if expect_horizontal_switch {
+        let l = app.current_list().expect("list").clone();
+        let (_, _, scroll_w) = list::layout_probe(app, &l, list::Kind::Project);
+        assert!(scroll_w.is_none(), "expected no horizontal scroll after closing pane, got {scroll_w:?}");
+    }
     let mut ui = UserInterface::build(shell::view(app), size, cache, &mut renderer);
     let y_closed = find_box(&mut ui, &renderer, anchor_label).y;
     assert!((y_closed - y_scrolled).abs() < 1.0, "closing pane reset scroll: scrolled={y_scrolled}, closed={y_closed}");
+}
+
+fn assert_scroll_preserved_on_pane_toggle(app: &mut App, anchor_label: &str, scroll_over_label: &str, task_gid: &str) {
+    assert_scroll_preserved_on_pane_toggle_at(app, 1920.0, 900.0, anchor_label, scroll_over_label, task_gid, false);
 }
 
 #[test]
@@ -2332,7 +2360,7 @@ fn opening_and_closing_pane_preserves_list_scroll() {
     app.my_tasks.as_mut().unwrap().tasks = (0..40).map(|i| row(&format!("t{i:02}"), &format!("Task {i:02}"))).collect();
     assert_scroll_preserved_on_pane_toggle(&mut app, "Task 12", "Task 05", "t12");
 
-    // 프로젝트 목록(커스텀 필드·narrow 전환 포함)에서도 동일하게 스크롤 위치가 유지된다
+    // 프로젝트 목록에서도 동일하게 스크롤 위치가 유지된다
     let mut app = fixture();
     let _ = app.update(Message::Navigate(Page::Project { gid: "p1".into(), name: "Proj".into() }));
     app.projects.insert(
@@ -2346,6 +2374,222 @@ fn opening_and_closing_pane_preserves_list_scroll() {
         },
     );
     assert_scroll_preserved_on_pane_toggle(&mut app, "Proj task 12", "Proj task 05", "pt12");
+
+    // 1280px 창 + 커스텀 필드 3개 프로젝트: 상세 패널 여닫을 때 scroll_table_w 가 None -> Some -> None 으로 바뀌어도 세로 스크롤이 유지된다
+    let mut app = fixture();
+    let _ = app.update(Message::Navigate(Page::Project { gid: "p2".into(), name: "CF Proj".into() }));
+    app.projects.insert(
+        "p2".into(),
+        TaskList {
+            gid: "p2".into(),
+            name: "CF Proj".into(),
+            sections: vec![Ref { gid: "s1".into(), name: "Sec".into() }],
+            custom_field_settings: (0..3)
+                .map(|i| crate::ipc::CustomField {
+                    gid: format!("cf{i}"),
+                    name: format!("필드 {i}"),
+                    kind: "text".into(),
+                    ..Default::default()
+                })
+                .collect(),
+            tasks: (0..40).map(|i| row(&format!("ct{i:02}"), &format!("CF task {i:02}"))).collect(),
+            ..Default::default()
+        },
+    );
+    assert_scroll_preserved_on_pane_toggle_at(&mut app, 1280.0, 900.0, "CF task 12", "CF task 05", "ct01", true);
+}
+
+#[test]
+fn details_button_keeps_full_width_with_long_korean_row() {
+    use iced_test::core::{Font, Size, renderer::Headless, widget};
+    use iced_test::futures::futures::executor;
+    use iced_test::renderer::Renderer;
+    use iced_test::runtime::{UserInterface, user_interface};
+    use iced_test::selector::Selector;
+
+    let mut renderer = executor::block_on(Renderer::new(
+        Font::with_name("Fira Sans"),
+        iced::Settings::default().default_text_size,
+        std::env::var("ICED_TEST_BACKEND").ok().as_deref(),
+    ))
+    .expect("headless renderer");
+
+    for width in [1280.0f32, 1400.0, 1600.0] {
+        let mut app = fixture();
+        app.width = width;
+        let _ = app.update(Message::Navigate(Page::Project { gid: "p1".into(), name: "APM 독립 프로젝트".into() }));
+        let mut task = row("t_long", "토큰관리 - apm 서버에서 등록, 삭제를 지원하기 위한 매우 긴 한국어 작업 제목");
+        task.parent = Some(Ref { gid: "parent1".into(), name: "클라라 서버와의 자연스러운 통합을 위한 상위 작업".into() });
+        task.num_likes = 3;
+        task.num_subtasks = 4;
+        task.section_gid = Some("s1".into());
+        app.counts.insert(
+            "t_long".into(),
+            crate::ipc::Counts { comments: 15, attachments: 2, open_subtasks: 4, cover_image: String::new() },
+        );
+        let proj = TaskList {
+            gid: "p1".into(),
+            name: "APM 독립 프로젝트".into(),
+            sections: vec![Ref { gid: "s1".into(), name: "설치".into() }],
+            tasks: vec![task],
+            ..Default::default()
+        };
+        app.projects.insert("p1".into(), proj.clone());
+        let _ = app.update(Message::OpenTask("t_long".into()));
+        app.hovered = Some("t_long".into());
+
+        let (name_w, _, _) = list::layout_probe(&app, &proj, list::Kind::Project);
+        let size = Size::new(width, 900.0);
+        let mut ui = UserInterface::build(shell::view(&app), size, user_interface::Cache::default(), &mut renderer);
+
+        use widget::Operation;
+        let mut op = Selector::find(widget::Id::from("details-btn-t_long"));
+        ui.operate(&renderer, &mut widget::operation::black_box(&mut op));
+        let bounds = match op.finish() {
+            widget::operation::Outcome::Some(Some(found)) => found.visible_bounds().expect("details btn bounds"),
+            _ => panic!("width {width}: details-btn-t_long not found"),
+        };
+        assert!((bounds.width - 24.0).abs() <= 0.5, "width {width}: details button width {} != 24.0", bounds.width);
+        let name_col_right = (shell::panel_w(&app) + 1.0) + 24.0 + name_w;
+        assert!(
+            bounds.x + bounds.width <= name_col_right + 0.5,
+            "width {width}: details button right {} overflows name col right {name_col_right}",
+            bounds.x + bounds.width
+        );
+    }
+}
+
+#[test]
+fn list_scrollbars_stay_in_viewport_and_sync_horizontal_scroll() {
+    use iced_test::core::{Event, Font, Rectangle, Size, Vector, clipboard, mouse, renderer::Headless, widget};
+    use iced_test::futures::futures::executor;
+    use iced_test::renderer::Renderer;
+    use iced_test::runtime::{UserInterface, user_interface};
+
+    struct FindScrollable {
+        target: widget::Id,
+        found: Option<(Rectangle, Rectangle, Vector)>,
+    }
+    impl widget::Operation<()> for FindScrollable {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn widget::Operation<()>)) {
+            operate(self);
+        }
+        fn scrollable(
+            &mut self,
+            id: Option<&widget::Id>,
+            bounds: Rectangle,
+            content_bounds: Rectangle,
+            translation: Vector,
+            _state: &mut dyn widget::operation::Scrollable,
+        ) {
+            if id == Some(&self.target) {
+                self.found = Some((bounds, content_bounds, translation));
+            }
+        }
+    }
+
+    let mut app = fixture();
+    let size = Size::new(1280.0, 900.0);
+    app.width = size.width;
+    let _ = app.update(Message::Navigate(Page::Project { gid: "p1".into(), name: "CF Proj".into() }));
+    let proj = TaskList {
+        gid: "p1".into(),
+        name: "CF Proj".into(),
+        sections: vec![Ref { gid: "s1".into(), name: "Sec".into() }],
+        custom_field_settings: (0..3)
+            .map(|i| crate::ipc::CustomField {
+                gid: format!("cf{i}"),
+                name: format!("필드 {i}"),
+                kind: "text".into(),
+                ..Default::default()
+            })
+            .collect(),
+        tasks: (0..40).map(|i| row(&format!("t{i:02}"), &format!("Task {i:02}"))).collect(),
+        ..Default::default()
+    };
+    app.projects.insert("p1".into(), proj.clone());
+    app.details.insert(
+        "t01".into(),
+        TaskDetail {
+            row: row("t01", "Task 01"),
+            notes: "body".into(),
+            ..Default::default()
+        },
+    );
+    let _ = app.update(Message::OpenTask("t01".into()));
+
+    let (_, _, scroll_w) = list::layout_probe(&app, &proj, list::Kind::Project);
+    assert!(scroll_w.is_some(), "expected horizontal scroll mode at 1280px with 3 CFs and open pane");
+
+    let mut renderer = executor::block_on(Renderer::new(
+        Font::with_name("Fira Sans"),
+        iced::Settings::default().default_text_size,
+        std::env::var("ICED_TEST_BACKEND").ok().as_deref(),
+    ))
+    .expect("headless renderer");
+
+    let query = |ui: &mut UserInterface<'_, Message, iced::Theme, Renderer>, renderer: &Renderer, id: &'static str| {
+        let mut op = FindScrollable { target: widget::Id::new(id), found: None };
+        ui.operate(renderer, &mut widget::operation::black_box(&mut op));
+        op.found.unwrap_or_else(|| panic!("scrollable not found: {id}"))
+    };
+
+    let mut ui = UserInterface::build(shell::view(&app), size, user_interface::Cache::default(), &mut renderer);
+    let (body_bounds, body_content, _) = query(&mut ui, &renderer, list::LIST_BODY_SCROLL_ID);
+    let (_, _, _) = query(&mut ui, &renderer, list::LIST_HEAD_SCROLL_ID);
+    let (pane_bounds, _, _) = query(&mut ui, &renderer, pane::PANE_SCROLL_ID);
+
+    let avail = list::avail_table_width(&app);
+    assert!(body_bounds.width <= avail + 1.0, "body bounds {} exceed avail {avail}", body_bounds.width);
+    assert!(body_content.width > body_bounds.width, "expected horizontal overflow: {} <= {}", body_content.width, body_bounds.width);
+    assert!(body_content.height > body_bounds.height, "expected vertical overflow: {} <= {}", body_content.height, body_bounds.height);
+    assert!(pane_bounds.width <= shell::pane_w(&app) + 1.0, "pane bounds {} exceed pane_w {}", pane_bounds.width, shell::pane_w(&app));
+
+    // 가로 스크롤 시 ListBodyScrolled 가 발생하고 app.list_scroll_x 가 갱신되며 head 오프셋 동기화 Task 를 돌려준다
+    let mut msgs = Vec::new();
+    let mut clip = clipboard::Null;
+    let _ = ui.update(
+        &[Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x: -120.0, y: 0.0 } })],
+        mouse::Cursor::Available(body_bounds.center()),
+        &mut renderer,
+        &mut clip,
+        &mut msgs,
+    );
+    let scrolled_msg = msgs.into_iter().find(|m| matches!(m, Message::ListBodyScrolled(_))).expect("expected ListBodyScrolled");
+    let cache = ui.into_cache();
+    let task = app.update(scrolled_msg);
+    assert!(app.list_scroll_x > 50.0, "expected list_scroll_x > 50, got {}", app.list_scroll_x);
+    assert!(task.units() > 0, "expected scroll_to task for head sync");
+
+    // head 에 동기화 scroll_to 를 적용하면 head 와 body 의 x 오프셋이 일치한다
+    let mut ui = UserInterface::build(shell::view(&app), size, cache, &mut renderer);
+    let target_x = app.list_scroll_x;
+    struct SyncX {
+        target: widget::Id,
+        x: f32,
+    }
+    impl widget::Operation<()> for SyncX {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn widget::Operation<()>)) {
+            operate(self);
+        }
+        fn scrollable(
+            &mut self,
+            id: Option<&widget::Id>,
+            _bounds: Rectangle,
+            _content_bounds: Rectangle,
+            _translation: Vector,
+            state: &mut dyn widget::operation::Scrollable,
+        ) {
+            if id == Some(&self.target) {
+                state.scroll_to(widget::operation::scrollable::AbsoluteOffset { x: Some(self.x), y: None });
+            }
+        }
+    }
+    let mut sync_op = SyncX { target: widget::Id::new(list::LIST_HEAD_SCROLL_ID), x: target_x };
+    ui.operate(&renderer, &mut widget::operation::black_box(&mut sync_op));
+    let (_, _, head_tr) = query(&mut ui, &renderer, list::LIST_HEAD_SCROLL_ID);
+    let (_, _, body_tr) = query(&mut ui, &renderer, list::LIST_BODY_SCROLL_ID);
+    assert!((head_tr.x - body_tr.x).abs() < 1.0, "head x {} != body x {}", head_tr.x, body_tr.x);
 }
 
 #[test]

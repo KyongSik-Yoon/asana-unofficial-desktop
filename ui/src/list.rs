@@ -11,6 +11,8 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 
 pub const ADD_INPUT_ID: &str = "add-task-input";
 pub const RENAME_ID: &str = "rename-task-input";
+pub const LIST_HEAD_SCROLL_ID: &str = "list-head-scroll";
+pub const LIST_BODY_SCROLL_ID: &str = "list-body-scroll";
 pub const SECTION_INPUT_ID: &str = "add-section-input";
 pub const SECTION_RENAME_ID: &str = "rename-section-input";
 pub const CF_EDIT_ID: &str = "cf-edit-input";
@@ -421,22 +423,42 @@ fn grid<'a>(app: &'a App, list: &'a TaskList, kind: Kind) -> Element<'a, Message
                 .into(),
         });
     }
-    let table_col = column![
-        head,
-        scrollable(body.padding(Padding { bottom: 120.0, ..Padding::ZERO }))
-            .height(Length::Fill)
-            .direction(crate::shell::thin_scrollbar())
-            .style(crate::shell::scroll_style(app.pal)),
-    ];
-    let inner: Element<Message> = match layout.scroll_table_w {
-        Some(w) => scrollable(table_col.width(Length::Fixed(w)).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(6).scroller_width(6).margin(1)))
-            .style(crate::shell::scroll_style(app.pal))
-            .into(),
-        None => table_col.into(),
+    // 가로 스크롤 유무(None/Some)와 무관하게 head/body 두 scrollable 트리 구조를 고정해
+    // 상세 패널을 여닫아도 body 의 세로 스크롤 위치(offset_y)가 유지되고,
+    // 세로 스크롤바가 뷰포트 오른쪽 가장자리 안에 항상 남도록 한다.
+    let (table_w, head_dir, body_dir) = match layout.scroll_table_w {
+        Some(w) => (
+            Length::Fixed(w),
+            scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden()),
+            scrollable::Direction::Both {
+                vertical: scrollable::Scrollbar::new().width(6).scroller_width(6).margin(1),
+                horizontal: scrollable::Scrollbar::new().width(6).scroller_width(6).margin(1),
+            },
+        ),
+        None => (
+            Length::Fill,
+            scrollable::Direction::Vertical(scrollable::Scrollbar::hidden()),
+            crate::shell::thin_scrollbar(),
+        ),
     };
+    let head_scroll = scrollable(head.width(table_w))
+        .id(LIST_HEAD_SCROLL_ID)
+        .width(Length::Fill)
+        .height(Length::Shrink)
+        .direction(head_dir)
+        .on_scroll(Message::ListHeadScrolled)
+        .style(crate::shell::scroll_style(app.pal));
+    let body_scroll = scrollable(
+        body.width(table_w)
+            .padding(Padding { bottom: 120.0, ..Padding::ZERO }),
+    )
+    .id(LIST_BODY_SCROLL_ID)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .direction(body_dir)
+    .on_scroll(Message::ListBodyScrolled)
+    .style(crate::shell::scroll_style(app.pal));
+    let inner = column![head_scroll, body_scroll].width(Length::Fill).height(Length::Fill);
     container(inner)
         .padding(Padding { left: 0.0, right: 24.0, ..Padding::ZERO })
         .into()
@@ -994,20 +1016,29 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
     } else {
         space().width(20).into()
     };
-    let mut name = row![
+    let mut left_part = row![
         space().width(28),
         expander,
         status_mark(app, task, 16.0),
         space().width(8),
     ]
     .align_y(Alignment::Center);
+    let row_sec_open = app.row_section_menu.as_deref() == Some(task.gid.as_str());
+    let sections = app.current_list().map(|l| l.sections.as_slice()).unwrap_or(&[]);
+    let show_actions = renaming.is_none() && (hovered || selected || row_sec_open);
+    let actions_w = if show_actions {
+        if !sections.is_empty() { 62.0 } else { 36.0 }
+    } else {
+        0.0
+    };
+    let parent_max = ((layout.name_w - 220.0) / 14.0).floor().clamp(0.0, 24.0) as usize;
+    let shown_parent = task.parent.as_ref().filter(|_| parent_max >= 1).map(|p| format!("‹ {}", ellipsize(&p.name, parent_max)));
+    let parent_w = shown_parent.as_deref().map_or(0.0, |s| 8.0 + 14.0 + crate::widgets::text_units(s) as f32 * 0.75);
     // 웹: 이름을 누르면 그 자리에서 편집, Enter 저장 + 아래 새 줄
     let known = app.counts.get(&task.gid);
     let subs = known.map(|c| c.open_subtasks).unwrap_or(task.num_subtasks);
-    let name_max = row_name_chars(
-        layout.name_w,
-        counts_width(&[task.num_likes, known.map_or(0, |c| c.comments), subs, known.map_or(0, |c| c.attachments)]),
-    );
+    let counts_w = counts_width(&[task.num_likes, known.map_or(0, |c| c.comments), subs, known.map_or(0, |c| c.attachments)]);
+    let name_max = row_name_chars(layout.name_w, counts_w + parent_w + actions_w);
     let name_el: Element<Message> = match renaming {
         Some(value) => text_input("", value)
             .id(RENAME_ID)
@@ -1032,29 +1063,40 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
             .style(row_style(Color::TRANSPARENT, None))
             .into(),
     };
-    name = name.push(name_el);
-    if let Some(p) = &task.parent {
-        name = name.push(space().width(8));
-        name = name.push(t(format!("‹ {}", ellipsize(&p.name, 24)), (14.0, 20.0), pal.text_weak, theme::regular()));
+    left_part = left_part.push(name_el);
+    if let Some(p_text) = shown_parent {
+        left_part = left_part.push(space().width(8));
+        left_part = left_part.push(t(p_text, (14.0, 20.0), pal.text_weak, theme::regular()));
     }
     // 웹: 👍 · 💬 · ⧉(미완료 하위 작업) · 📎. 하위작업 수만 "View subtasks" 툴팁.
     let mut counts = row![].spacing(8).align_y(Alignment::Center);
+    let mut has_counts = false;
     if task.num_likes > 0 {
         counts = counts.push(like_count(app, task));
+        has_counts = true;
     }
     if let Some(c) = known.filter(|c| c.comments > 0) {
         counts = counts.push(count(app, c.comments, Icon::Comment2));
+        has_counts = true;
     }
     if subs > 0 {
         counts = counts.push(count_tip(app, subs, Icon::Subtask, if ko { "하위 작업 보기" } else { "View subtasks" }));
+        has_counts = true;
     }
     if let Some(c) = known.filter(|c| c.attachments > 0) {
         counts = counts.push(count(app, c.attachments, Icon::Attach));
+        has_counts = true;
     }
-    name = name.push(space().width(8)).push(counts).push(space::horizontal());
-    let row_sec_open = app.row_section_menu.as_deref() == Some(task.gid.as_str());
-    let sections = app.current_list().map(|l| l.sections.as_slice()).unwrap_or(&[]);
-    if hovered || selected || row_sec_open {
+    if has_counts {
+        left_part = left_part.push(space().width(8)).push(counts);
+    }
+    // 좌측(이름·상위 작업·카운트)은 남은 폭(Fill) 안에서 잘리고, 우측 액션 버튼은 항상 고정 크기를 확보한다.
+    let mut name_cell = row![
+        container(left_part).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).clip(true),
+    ]
+    .align_y(Alignment::Center);
+    if show_actions {
+        name_cell = name_cell.push(space().width(4));
         if !sections.is_empty() {
             let move_btn = button(container(Icon::Sort.view_hover(14.0, pal.icon, pal.icon_hover)).center(Length::Fill))
                 .on_press(Message::RowSectionMenu(if row_sec_open { None } else { Some(task.gid.clone()) }))
@@ -1095,8 +1137,8 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
                 }
                 container(col).width(Length::Fixed(240.0)).style(widgets::menu_style(pal)).into()
             });
-            name = name.push(crate::popover::popover(move_anchor, menu, Message::RowSectionMenu(None)));
-            name = name.push(space().width(2));
+            name_cell = name_cell.push(crate::popover::popover(move_anchor, menu, Message::RowSectionMenu(None)));
+            name_cell = name_cell.push(space().width(2));
         }
         let details_btn = button(container(Icon::ChevronRight.view_hover(14.0, pal.icon, pal.icon_hover)).center(Length::Fill))
             .on_press(Message::OpenTask(task.gid.clone()))
@@ -1104,8 +1146,10 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
             .height(Length::Fixed(24.0))
             .padding(0)
             .style(widgets::ghost_style(pal, 4.0, pal.icon));
-        name = name.push(widgets::tip_top(pal, details_btn, if ko { "상세" } else { "Details" }));
-        name = name.push(space().width(8));
+        #[cfg(test)]
+        let details_btn = container(details_btn).id(iced::widget::Id::from(format!("details-btn-{}", task.gid)));
+        name_cell = name_cell.push(widgets::tip_top(pal, details_btn, if ko { "상세" } else { "Details" }));
+        name_cell = name_cell.push(space().width(8));
     }
     // 끌기 손잡이(행에 마우스가 있을 때만, 툴팁 없음)
     let handle: Element<Message> = if hovered && app.dragging.is_none() && app.view_opts().custom_order() {
@@ -1116,7 +1160,7 @@ fn task_row<'a>(app: &'a App, task: &'a TaskRow, layout: &TableLayout<'a>) -> El
     } else {
         space().width(GUTTER).into()
     };
-    let mut r = row![handle, container(name).width(layout.name_len).height(Length::Fill).center_y(Length::Fill).clip(true)];
+    let mut r = row![handle, container(name_cell).width(layout.name_len).height(Length::Fill).center_y(Length::Fill).clip(true)];
     let ws_name = app.me.as_ref().map(|m| m.workspace.name.as_str()).unwrap_or("");
     let dim_text = if task.completed { pal.text_weak } else { pal.text };
     for &(c, w) in &layout.cols {

@@ -25,7 +25,7 @@ fn char_units(c: char) -> usize {
     }
 }
 
-fn text_units(s: &str) -> usize {
+pub(crate) fn text_units(s: &str) -> usize {
     s.chars().map(char_units).sum()
 }
 
